@@ -564,6 +564,58 @@ describe('undo', () => {
     expect(ben.lines).toEqual(ann.lines);
   });
 
+  it('leaves out what both have taken out, also where one of them was writing in the rest of the line', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);
+    for (const person of [ann, ben]) {
+      person.goTo(2, 0);
+      person.backspace();
+    }
+    ann.goTo(1, 3);
+    ann.type(' and');
+    ann.enter();
+    ann.cut(2);
+    expect(ann.lines.map((l) => l.text)).toEqual(['one', 'two and', 'four']);
+    ben.goTo(1, 0);
+    ben.backspace();
+    ben.cut(0);
+    expect(ben.lines.map((l) => l.text)).toEqual(['four']);
+    room.settle();
+    expect(room.text).toBe('onetwo and / four');
+    expect(ben.lines).toEqual(ann.lines);
+  });
+
+  it('joins all of a line that is still there only because a colleague was writing in it', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three '], ['4', 'four'], ['5', 'five'], ['6', 'six']);
+    for (const offset of [6, 10]) {
+      ann.goTo(3, 0);
+      ann.backspace();
+      expect(ann.caret).toMatchObject({ row: 2, offset });
+    }
+    room.settle();
+    // Ben joins the line to the one above, which Ann cuts while she writes in it. Then Ben cuts all of it.
+    ben.goTo(2, 0);
+    ben.backspace();
+    while (ben.send());
+    ann.goTo(2, 10);
+    ann.type(' and ');
+    ann.cut(1);
+    while (ann.send());
+    room.tidy();
+    ben.cut(1);
+    room.settle();
+    expect(room.text).toBe('one / three four and five / six');
+    ben.undo.pause();
+    ben.goTo(1, 0);
+    ben.backspace();
+    expect(ben.picture).toBe('one|three four and five / six');
+    room.settle();
+    expect(room.text).toBe('onethree four and five / six');
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('one / three four and five / six');
+    expect(ann.lines).toEqual(ben.lines);
+  });
+
   it('takes back Enter, a joined line and a changed element', () => {
     const { room, ann } = two(['1', 'hello world'], ['2', 'two']);
     ann.goTo(0, 5);

@@ -8,6 +8,7 @@ import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import type { Point, SavedSelection, ScriptBinding } from './sync/binding';
 import { positionOf } from './sync/lines';
+import { hearCaret } from './steady';
 
 export interface Collaborator {
   clientId: number;
@@ -142,13 +143,17 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
         const people = located(view.state);
         if (!sameAs(people, collaborators(view.state))) view.dispatch(view.state.tr.setMeta(presenceKey, people).setMeta('addToHistory', false));
       };
-      presence.on('change', show);
+      const changed = () => {
+        if (!view.isDestroyed) hearCaret(view);
+        show();
+      };
+      presence.on('change', changed);
       return {
         update(_view, previous) {
           if (view.state.doc !== previous.doc) show();
           tell(view);
         },
-        destroy: () => presence.off('change', show),
+        destroy: () => presence.off('change', changed),
       };
     },
   });

@@ -73,6 +73,8 @@ const KEEP = 'keep-line';
 
 export interface BindingOptions {
   now?: () => number;
+  /** Lets the editor know where the caret is by now, before somebody else's changes go in. */
+  hear?: (host: Host) => void;
   /** Runs a change of the page and keeps what somebody is looking at where it is. */
   steady?: (host: Host, work: () => void) => void;
 }
@@ -163,6 +165,7 @@ export class ScriptBinding {
     if (!host || this.held) return;
     this.byUndo = !this.others;
     if (this.others) {
+      this.options.hear?.(host);
       this.others = false;
       this.keepLine(host.state);
     }

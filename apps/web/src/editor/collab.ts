@@ -9,7 +9,7 @@ import { SCRIPT_FORMAT, ScriptDoc, runsText, type ScriptLine } from '@writers-ro
 import { api } from '../api';
 import { BrowserCopy, strayCopies } from './browserCopy';
 import type { Presence } from './presence';
-import { keepSteady } from './steady';
+import { hearCaret, keepSteady } from './steady';
 import { ScriptBinding } from './sync/binding';
 import { ScriptUndo } from './sync/undo';
 
@@ -130,7 +130,7 @@ export class OpenScript {
     private away: Away | null,
   ) {
     this.script = new ScriptDoc(doc);
-    this.binding = new ScriptBinding(this.script, { steady: (host, work) => keepSteady(host as EditorView, work) });
+    this.binding = new ScriptBinding(this.script, { hear: (host) => hearCaret(host as EditorView), steady: (host, work) => keepSteady(host as EditorView, work) });
     this.undo = new ScriptUndo(this.binding);
     this.inCopy = this.script.lines.length > 0;
     this.awayKept = Boolean(away);

@@ -361,7 +361,20 @@ export class Pen {
       script.forget();
       script.layout();
     }
-    for (const parts of lines.values()) for (const part of parts) if (!part.line && part.ids.length) this.hold(part);
+    // The first of a line's parts that is missing can be the reason why others are, so take one after the other.
+    for (let again = true; again; ) {
+      again = false;
+      for (const [head, parts] of lines) {
+        for (const part of parts) {
+          if (part.line === head.line || !part.ids.length || !this.hold(part)) continue;
+          again = true;
+          break;
+        }
+      }
+      if (!again) break;
+      script.forget();
+      script.layout();
+    }
     if (!deeds) return;
     const switched = new Set(deeds.slice(first, after).flatMap((deed) => (deed.did === 'off' ? [String(deed.start)] : [])));
     const added = deeds.splice(after);

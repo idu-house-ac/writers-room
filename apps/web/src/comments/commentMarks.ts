@@ -4,6 +4,7 @@ import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { CommentThread } from '@writers-room/shared';
 import type { ScriptDoc } from '@writers-room/shared/script';
+import { hearCaret } from '../editor/steady';
 import { commentRanges, type CommentRange } from './anchors';
 
 export interface CommentMarksState {
@@ -51,6 +52,7 @@ export function commentMarksPlugin(script: ScriptDoc): Plugin<CommentMarksState>
             timer = setTimeout(() => {
               timer = null;
               if (!commentMarksKey.getState(view.state)?.dirty) return;
+              hearCaret(view);
               view.dispatch(view.state.tr.setMeta(commentMarksKey, { recompute: true }).setMeta('addToHistory', false));
             }, LOOK_AGAIN_MS);
           }
@@ -68,10 +70,9 @@ export function commentMarksPlugin(script: ScriptDoc): Plugin<CommentMarksState>
           const range = st.ranges.get(t.id);
           return range && t.status === 'open' && pos >= range.from && pos <= range.to;
         });
-        if (hit) {
-          view.dispatch(view.state.tr.setMeta(commentMarksKey, { activeId: hit.id }));
-          window.dispatchEvent(new CustomEvent('wr:open-thread', { detail: hit.id }));
-        }
+        // A moment later: with a quick tap the editor hears of the caret's new place only after this,
+        // and would put it back to the old one if anything were drawn now.
+        if (hit) setTimeout(() => window.dispatchEvent(new CustomEvent('wr:open-thread', { detail: hit.id })));
         return false;
       },
     },

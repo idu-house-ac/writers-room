@@ -1,7 +1,17 @@
-// Lines and page breaks come and go above the place somebody is looking at, because colleagues write
-// there. This keeps that place where it is on the screen.
+// The page changes while somebody is working in it, because colleagues write. This keeps the place that
+// is being looked at where it is on the screen, and the caret where this person has just put it.
 import type { EditorView } from '@tiptap/pm/view';
 import { allLines, findLine } from './sync/lines';
+
+/**
+ * To be called before the page draws something that this person did not do. A browser tells the editor
+ * of a new caret or selection a moment after the click or the key press. If something is drawn before
+ * that, the editor puts the caret back to where it was: the click or the arrow key is lost, and a
+ * selection that is being made with the mouse begins anew. So the editor is told right now.
+ */
+export function hearCaret(view: EditorView): void {
+  view.dom.ownerDocument.dispatchEvent(new Event('selectionchange'));
+}
 
 /** Something in view that stays put: how high it is now, and a way to measure it again. */
 interface Landmark {

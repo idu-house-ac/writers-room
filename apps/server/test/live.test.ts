@@ -374,7 +374,12 @@ describe('when a backup was put back', () => {
     await everybodyLeft();
     expect(await storedText(ctx, project.id)).toBe(before);
     project = (await request(owner, 'GET', `/api/projects/${project.id}`)).json().project;
-    const fresh = await open(owner);
+    let fresh = await open(owner);
+    // As long as the script from before is not put away yet, a page has to try again.
+    for (; fresh.refused; fresh = await open(owner)) {
+      expect(fresh.refused).toBe('permission-denied');
+      await wait(20);
+    }
     expect(fresh.reads).toBe(before);
   });
 

@@ -456,7 +456,7 @@ export class LayoutKeeper {
         let last = groups.length - 1;
         while (group && last >= 0 && groups[last] !== group && !groups[last]!.shown) last--;
         // Joined to a line that somebody took out at the same moment, without having seen that: it stays a line.
-        if (group && groups[last] === group && (tookOut(group.head, segment) || (group.shown && !this.isAlong(segment, group)))) {
+        if (group && groups[last] === group && (group.shown || tookOut(group.head, segment)) && !this.isAlong(segment, group)) {
           group.parts = [...group.parts, segment];
           group.ids = joinIds(group.ids, ids);
           group.held ||= isHeld(segment);
@@ -481,7 +481,7 @@ export class LayoutKeeper {
   /**
    * Whether a line between the beginning of this line and a segment that is joined to it was taken out
    * with all of that segment's text. Then somebody joined it at the same moment, which does not bring
-   * it back.
+   * it back, whatever becomes of the line that it was joined to.
    */
   private isAlong(segment: Segment, group: Group): boolean {
     if (!segment.ids.length || isHeld(segment)) return false;

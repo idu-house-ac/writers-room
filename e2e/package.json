@@ -1,0 +1,15 @@
+{
+  "name": "@writers-room/e2e",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "browser": "playwright test",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "^22.20.5",
+    "typescript": "^5.9.3"
+  }
+}

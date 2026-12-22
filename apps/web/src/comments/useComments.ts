@@ -3,6 +3,7 @@ import type { Editor } from '@tiptap/core';
 import type { CommentThread } from '@writers-room/shared';
 import { api } from '../api';
 import type { OpenScript } from '../editor/collab';
+import { hearCaret } from '../editor/steady';
 import { commentMarksKey } from './commentMarks';
 
 /** Loads the project's threads, keeps the editor highlights in sync, refreshes when anyone changes them. */
@@ -12,7 +13,9 @@ export function useComments(projectId: string, editor: Editor | null, script: Op
   const [activeId, setActiveId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(commentMarksKey, { threads, activeId }));
+    if (!editor || editor.isDestroyed) return;
+    hearCaret(editor.view);
+    editor.view.dispatch(editor.state.tr.setMeta(commentMarksKey, { threads, activeId }));
   }, [editor, threads, activeId]);
 
   /** Counts what is asked for and what is changed here, so that an older answer does not replace a newer one. */

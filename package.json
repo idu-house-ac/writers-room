@@ -12,6 +12,7 @@
     "dev": "pnpm -r --parallel --filter ./apps/* dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
+    "test:browser": "pnpm --filter @writers-room/e2e browser",
     "typecheck": "pnpm -r typecheck",
     "migrate": "pnpm --filter @writers-room/server migrate",
     "cli": "pnpm --filter @writers-room/server cli"

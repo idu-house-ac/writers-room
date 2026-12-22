@@ -392,6 +392,8 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       // Words that are whole in that version. What is left of two others can look like one by accident.
       const kept = new Set([...lettersIn(script, chosen.map(({ ids = [] }) => ({ ids })))].flatMap(([w, n]) => (n >= w.text.length ? [w.text] : [])));
       for (const [w] of lettersIn(script, script.layout().segments)) if (!kept.has(w.text)) w.erased = true;
+      // Some have come back before, as other letters.
+      for (const { runs } of script.lines) for (const w of wordsIn(runsText(runs))) if (!kept.has(w) && words.has(w)) words.get(w)!.erased = true;
       for (const w of kept) if (words.has(w)) words.get(w)!.copied = true;
       // Without numbers it is a guess which of two equal letters is the old one, and somebody can be writing there.
       if (!numbered) {

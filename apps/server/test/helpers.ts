@@ -29,9 +29,10 @@ export interface TestAppOptions {
   keepData?: boolean;
   /** Count requests, as in real life. */
   rateLimit?: boolean;
+  log?: { write(line: string): void };
 }
 
-export async function createTestApp({ live: liveOptions, env, keepData = false, rateLimit = false }: TestAppOptions = {}): Promise<TestContext> {
+export async function createTestApp({ live: liveOptions, env, keepData = false, rateLimit = false, log }: TestAppOptions = {}): Promise<TestContext> {
   const config = loadConfig({
     NODE_ENV: 'test',
     DATABASE_URL: TEST_DATABASE_URL,
@@ -51,7 +52,7 @@ export async function createTestApp({ live: liveOptions, env, keepData = false, 
     log: (message, error) => complaints.push(error instanceof Error ? `${message}: ${error.message}` : message),
     ...liveOptions,
   });
-  const app = await buildApp({ config, db, mailer, rateLimit, live }, { logger: false });
+  const app = await buildApp({ config, db, mailer, rateLimit, live }, { log: log ?? null });
   await app.ready();
   let listening: Promise<unknown> | null = null;
   return {

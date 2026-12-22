@@ -32,8 +32,8 @@ export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
     ];
   };
 
-  // For whoever watches over the server: Docker, and the update, which goes back when this does not turn out well.
-  app.get('/health', async (_request, reply) => {
+  // For whoever watches over the server: Docker, which asks all the time, and the update, which goes back when this does not turn out well.
+  app.get('/health', { logLevel: 'warn' }, async (_request, reply) => {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<string[]>((resolve) => {
       timer = setTimeout(resolve, HEALTH_MS, ['The database does not answer.']);

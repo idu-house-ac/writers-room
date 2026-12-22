@@ -3,51 +3,59 @@
 //   pnpm cli set-password --email a@b.c --password newsecret
 //   pnpm cli list-users
 import { parseArgs } from 'node:util';
-import { hashPassword } from './auth/password';
+import { hashPassword, MIN_PASSWORD_LENGTH } from './auth/password';
 import { loadConfig } from './config';
-import { createDb, migrate } from './db';
+import { createDb, migrate, type Db } from './db';
 import { createUser, findUserByEmail, normaliseEmail } from './users';
 
-const { positionals, values } = parseArgs({
-  allowPositionals: true,
-  options: { email: { type: 'string' }, name: { type: 'string' }, password: { type: 'string' } },
-});
-const command = positionals[0];
-const config = loadConfig();
-const db = createDb(config.DATABASE_URL);
-await migrate(db);
+/** Something that the person who typed the command can put right. */
+class Refusal extends Error {}
 
-try {
+async function run(db: Db, command: string | undefined, { email, name, password }: { email?: string; name?: string; password?: string }): Promise<string> {
+  const longEnough = (text: string) => {
+    if (text.length < MIN_PASSWORD_LENGTH) throw new Refusal(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+    return text;
+  };
   switch (command) {
     case 'create-user': {
-      if (!values.email || !values.name || !values.password) throw new Error('create-user needs --email, --name and --password');
-      if (values.password.length < 8) throw new Error('Password must be at least 8 characters');
-      if (await findUserByEmail(db, values.email)) throw new Error(`An account for ${values.email} already exists`);
-      const user = await createUser(db, { email: values.email, name: values.name, password: values.password });
-      console.log(`Created ${user.email} (${user.id})`);
-      break;
+      if (!email || !name || !password) throw new Refusal('create-user needs --email, --name and --password.');
+      if (await findUserByEmail(db, email)) throw new Refusal(`There is already an account for ${email}.`);
+      const user = await createUser(db, { email, name, password: longEnough(password) });
+      return `Created the account ${user.email}.`;
     }
     case 'set-password': {
-      if (!values.email || !values.password) throw new Error('set-password needs --email and --password');
-      if (values.password.length < 8) throw new Error('Password must be at least 8 characters');
-      const { rowCount } = await db.query('update users set password_hash = $2 where email = $1', [
-        normaliseEmail(values.email),
-        await hashPassword(values.password),
+      if (!email || !password) throw new Refusal('set-password needs --email and --password.');
+      const { rows } = await db.query<{ id: string }>('update users set password_hash = $2 where email = $1 returning id', [
+        normaliseEmail(email),
+        await hashPassword(longEnough(password)),
       ]);
-      if (!rowCount) throw new Error(`No account for ${values.email}`);
-      await db.query('delete from sessions where user_id = (select id from users where email = $1)', [normaliseEmail(values.email)]);
-      console.log(`Password updated for ${values.email}; existing sessions signed out.`);
-      break;
+      if (!rows[0]) throw new Refusal(`There is no account for ${email}. The command list-users shows all of them.`);
+      await db.query('delete from sessions where user_id = $1', [rows[0].id]);
+      return `${email} has a new password and is signed out everywhere.`;
     }
     case 'list-users': {
       const { rows } = await db.query<{ email: string; name: string; created_at: Date }>('select email, name, created_at from users order by created_at');
-      for (const r of rows) console.log(`${r.email}\t${r.name}\t${r.created_at.toISOString()}`);
-      if (!rows.length) console.log('No accounts yet.');
-      break;
+      return rows.map((r) => `${r.email}\t${r.name}\t${r.created_at.toISOString()}`).join('\n') || 'There are no accounts yet.';
     }
     default:
-      console.log('Commands: create-user, set-password, list-users');
+      throw new Refusal('Commands: create-user, set-password, list-users.');
   }
+}
+
+let db: Db | undefined;
+try {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: { email: { type: 'string' }, name: { type: 'string' }, password: { type: 'string' } },
+  });
+  db = createDb(loadConfig().DATABASE_URL);
+  await migrate(db);
+  console.log(await run(db, positionals[0], values));
+} catch (err) {
+  // An option that does not exist, or one without its value.
+  const typed = err instanceof Refusal || (err as { code?: string }).code?.startsWith('ERR_PARSE_ARGS');
+  console.error(typed ? (err as Error).message : err);
+  process.exitCode = 1;
 } finally {
-  await db.end();
+  await db?.end();
 }

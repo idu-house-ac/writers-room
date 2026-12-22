@@ -56,4 +56,5 @@ process.on('SIGINT', () => void stop());
 process.on('SIGTERM', () => void stop());
 
 await app.listen({ port: config.PORT, host: config.HOST });
-app.log.info(`Mail transport: ${config.mailTransport}${config.SMTP_HOST ? ` (${config.SMTP_HOST}:${config.SMTP_PORT})` : ''}`);
+if (config.mailTransport === 'smtp') app.log.info(`Emails are sent through ${config.SMTP_HOST}:${config.SMTP_PORT}`);
+else app.log.info(`No mail server is set (SMTP_HOST), so emails are ${config.NODE_ENV === 'production' ? 'not sent. Invitations can be passed on with the link in the Share dialog.' : 'only shown here.'}`);

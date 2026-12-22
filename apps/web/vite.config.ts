@@ -19,5 +19,5 @@ export default defineConfig({
       '/collab': { target: apiTarget, ws: true, changeOrigin: false },
     },
   },
-  build: { outDir: 'dist', sourcemap: true },
+  build: { outDir: 'dist' },
 });

@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cookieFrom, createProject, createTestApp, makeUser, refuseQueries, type TestContext, type TestUser } from './helpers';
+import { cookieFrom, createProject, createTestApp, makeUser, refuseQueries, tokenFromMail, type TestContext, type TestUser } from './helpers';
 
 const PASSWORD = 'password123';
 
@@ -10,13 +10,14 @@ describe('the server as it runs on the internet', () => {
   let ctx: TestContext;
   let dir: string;
   let ann: TestUser;
+  let log = '';
 
   beforeAll(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'writers-room-'));
     await mkdir(path.join(dir, 'assets'));
     await writeFile(path.join(dir, 'index.html'), '<!doctype html><title>Writers Room</title>');
     await writeFile(path.join(dir, 'assets', 'app-123.js'), 'console.log(1)');
-    ctx = await createTestApp({ env: { APP_ORIGIN: 'https://writers.example.com', WEB_DIST: dir }, rateLimit: true });
+    ctx = await createTestApp({ env: { APP_ORIGIN: 'https://writers.example.com', WEB_DIST: dir }, rateLimit: true, log: { write: (line) => void (log += line) } });
     ann = await makeUser(ctx, 'ann@example.com', 'Ann');
   });
   afterAll(async () => {
@@ -52,6 +53,22 @@ describe('the server as it runs on the internet', () => {
     expect([file.statusCode, file.headers['cache-control']]).toEqual([200, fresh]);
     expect((await ctx.app.inject('/assets/app-122.js')).statusCode).toBe(404);
     expect((await ctx.app.inject('/api/nothing')).json()).toEqual({ error: { code: 'not_found', message: 'Not found.' } });
+  });
+
+  it('keeps no keys in its log, and does not note down every time that somebody asks how it is', async () => {
+    const project = await createProject(ctx, ann.cookie, 'With a guest');
+    const { json } = await ctx.app.inject({ method: 'POST', url: `/api/projects/${project.id}/invites`, headers: { cookie: ann.cookie }, payload: { email: 'guest@example.com', role: 'reader' } });
+    const key = tokenFromMail(ctx, 'invite');
+    expect(json().link).toMatch(new RegExp(`/invite/${key}$`));
+    await ctx.app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: ann.email } });
+    const reset = tokenFromMail(ctx, 'reset-password');
+    log = '';
+    for (const url of [`/invite/${key}`, `/api/auth/invites/${key}`, `/reset-password/${reset}?from=mail`, '/api/health', '/api/nothing']) await ctx.app.inject(url);
+    await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${key}/accept`, payload: {} });
+    expect(log).not.toContain(key);
+    expect(log).not.toContain(reset);
+    const asked = log.trim().split('\n').flatMap((line) => (JSON.parse(line) as { req?: { method: string; url: string } }).req ?? []);
+    expect(asked.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /invite/…', 'GET /api/auth/invites/…', 'GET /reset-password/…?from=mail', 'GET /api/nothing', 'POST /api/auth/invites/…/accept']);
   });
 
   it('counts what an address asks for, except the files of the app', async () => {

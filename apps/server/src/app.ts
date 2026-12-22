@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
@@ -31,15 +31,18 @@ export interface AppContext {
 /** The longest message a browser may send at once. A long script that was written without a connection is far shorter. */
 const MAX_MESSAGE = 32 * 1024 * 1024;
 
-export async function buildApp(ctx: AppContext, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
+/** What the log says about a request. In a link to an invitation or a new password the last part is a key, which must not be kept. */
+const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: url.replace(/(\/(?:invites?|reset-password)\/)[^/?#]+/g, '$1…'), remoteAddress: ip });
+
+/** `log`: where to write the log instead of to the terminal; null = nowhere. */
+export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: string): void } | null } = {}): Promise<FastifyInstance> {
   const dev = ctx.config.NODE_ENV === 'development';
   const app = Fastify({
-    logger:
-      opts.logger === false
-        ? false
-        : dev
-          ? { level: 'info', transport: { target: 'pino-pretty', options: { translateTime: 'HH:MM:ss', ignore: 'pid,hostname' } } }
-          : { level: 'info' },
+    logger: log !== null && {
+      level: 'info',
+      serializers: { req: logged as never },
+      ...(log ? { stream: log } : dev && { transport: { target: 'pino-pretty', options: { translateTime: 'HH:MM:ss', ignore: 'pid,hostname' } } }),
+    },
     trustProxy: true,
   });
 

@@ -1,0 +1,247 @@
+{
+ "about": "A script the way it was stored until December 2026, as written in a browser: its Yjs state (base64), a comment on two words, and the version from when the page was closed. The words were made bold after the comment.",
+ "state": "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",
+ "comment": {
+  "anchorStart": "APGbtP4NkgJB",
+  "anchorEnd": "APGbtP4NnAJB",
+  "quotedText": "other half"
+ },
+ "version": {
+  "content": {
+   "type": "doc",
+   "content": [
+    {
+     "type": "sceneHeading",
+     "content": [
+      {
+       "text": "INT. LAUNDROMAT - NIGHT",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "action",
+     "content": [
+      {
+       "text": "Fluorescent light. Twelve machines, one running. NADIA OKORO, 34, sits on a folding table with a phone she has decided not to look at.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "action",
+     "content": [
+      {
+       "text": "The door chimes. TOMAS, 60s, enters with a single sock.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "content": [
+      {
+       "text": "TOMAS",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "parenthetical",
+     "content": [
+      {
+       "text": "(holding it up)",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "dialogue",
+     "content": [
+      {
+       "text": "I believe one of yours has the ",
+       "type": "text"
+      },
+      {
+       "text": "other half",
+       "type": "text",
+       "marks": [
+        {
+         "type": "bold"
+        }
+       ]
+      },
+      {
+       "text": " of my life in it.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "content": [
+      {
+       "text": "NADIA",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "dialogue",
+     "content": [
+      {
+       "text": "That machine eats things. I have written to the owner. Twice.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "content": [
+      {
+       "text": "TOMAS",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "dialogue",
+     "content": [
+      {
+       "text": "And what did he say?",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "content": [
+      {
+       "text": "NADIA",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "dialogue",
+     "content": [
+      {
+       "text": "You are the owner.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "action",
+     "content": [
+      {
+       "text": "Tomas considers the sock.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "transition",
+     "content": [
+      {
+       "text": "CUT TO:",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "sceneHeading",
+     "content": [
+      {
+       "text": "EXT. LAUNDROMAT - CONTINUOUS",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "action",
+     "content": [
+      {
+       "text": "Rain. Tomas drags a chair under the awning and sits as if this were the plan.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "content": [
+      {
+       "text": "TOMAS (V.O.)",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "dialogue",
+     "content": [
+      {
+       "text": "Every business has a moment when it becomes a family. Mine became one when the change machine broke.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "sceneHeading",
+     "content": [
+      {
+       "text": "INT. NADIA'S APARTMENT - DAY",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "action",
+     "content": [
+      {
+       "text": "Unpacked boxes. A will on the kitchen counter under a mug. Nadia reads the first line and turns the page face down.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "content": [
+      {
+       "text": "WILL",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "dialogue",
+     "content": [
+      {
+       "text": "You will have to read it eventually.",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "character",
+     "content": [
+      {
+       "text": "NADIA",
+       "type": "text"
+      }
+     ]
+    },
+    {
+     "type": "dialogue",
+     "content": [
+      {
+       "text": "I will read it when it stops being true.",
+       "type": "text"
+      }
+     ]
+    }
+   ]
+  },
+  "contentHash": "d22017b1b722be8ff5818407ade6933bfd36e5bca60aa237db6d4f40f8ca9f18",
+  "state": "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"
+ }
+}

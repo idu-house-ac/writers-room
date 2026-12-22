@@ -4,7 +4,6 @@ import type { Config } from '../config';
 import type { Queryable } from '../db';
 import { randomToken } from './password';
 
-export const SESSION_COOKIE = 'wr_session';
 const SESSION_DAYS = 30;
 const TOUCH_AFTER_MS = 60 * 60 * 1000; // extend the session at most once an hour
 
@@ -16,6 +15,14 @@ export interface UserRow {
   colour: string;
   created_at: Date;
 }
+
+const PLAIN_COOKIE = 'wr_session';
+
+/**
+ * Browsers only take a cookie with this prefix from this very address over HTTPS, so that no other
+ * site under the same domain can put its own in the place of somebody's session.
+ */
+export const sessionCookie = (config: Config): string => (config.cookieSecure ? `__Host-${PLAIN_COOKIE}` : PLAIN_COOKIE);
 
 export function toCurrentUser(row: UserRow): CurrentUser {
   return {
@@ -63,24 +70,36 @@ export async function deleteAllSessions(db: Queryable, userId: string): Promise<
   await db.query('delete from sessions where user_id = $1', [userId]);
 }
 
+const cookieOptions = (config: Config) => ({ httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/' }) as const;
+
 export function setSessionCookie(reply: FastifyReply, config: Config, sessionId: string): void {
-  reply.setCookie(SESSION_COOKIE, sessionId, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: config.cookieSecure,
-    path: '/',
-    maxAge: SESSION_DAYS * 24 * 60 * 60,
-    signed: true,
-  });
+  reply.setCookie(sessionCookie(config), sessionId, { ...cookieOptions(config), maxAge: SESSION_DAYS * 24 * 60 * 60, signed: true });
 }
 
 export function clearSessionCookie(reply: FastifyReply, config: Config): void {
-  reply.clearCookie(SESSION_COOKIE, { path: '/', httpOnly: true, sameSite: 'lax', secure: config.cookieSecure });
+  for (const name of new Set([sessionCookie(config), PLAIN_COOKIE])) reply.clearCookie(name, cookieOptions(config));
 }
 
-export function readSessionId(request: FastifyRequest): string | null {
-  const raw = request.cookies[SESSION_COOKIE];
-  if (!raw) return null;
-  const unsigned = request.unsignCookie(raw);
-  return unsigned.valid ? unsigned.value : null;
+function readCookie(request: FastifyRequest, name: string): string | null {
+  const raw = request.cookies[name];
+  const unsigned = raw ? request.unsignCookie(raw) : null;
+  return unsigned?.valid ? unsigned.value : null;
+}
+
+export const readSessionId = (request: FastifyRequest, config: Config): string | null => readCookie(request, sessionCookie(config));
+
+/**
+ * Until December 2026 the cookie had its plain name everywhere. Whoever was signed in then stays
+ * signed in: their cookie counts for as long as a session can have lasted, and gets its new name.
+ */
+export async function readEarlierSessionId(db: Queryable, request: FastifyRequest, config: Config): Promise<string | null> {
+  if (sessionCookie(config) === PLAIN_COOKIE || request.cookies[sessionCookie(config)]) return null;
+  const id = readCookie(request, PLAIN_COOKIE);
+  if (!id) return null;
+  const { rows } = await db.query<{ id: string }>(
+    `select s.id from sessions s, schema_migrations m
+      where s.id = $1 and m.name = '006_script_format.sql' and s.created_at < m.applied_at and now() < m.applied_at + ($2 || ' days')::interval`,
+    [id, String(SESSION_DAYS)],
+  );
+  return rows[0]?.id ?? null;
 }

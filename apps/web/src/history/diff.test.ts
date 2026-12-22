@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diffScripts, diffWords, jsonToBlocks } from './diff';
+import { diffScripts, diffWords } from './diff';
 
 const b = (type: string, text: string) => ({ type: type as 'action', text });
 
@@ -36,8 +36,5 @@ describe('diffScripts', () => {
   it('treats a type change as remove + add', () => {
     const d = diffScripts([b('action', 'BOB')], [b('character', 'BOB')]);
     expect(d.map((x) => x.op)).toEqual(['del', 'add']);
-  });
-  it('reads snapshot JSON', () => {
-    expect(jsonToBlocks({ type: 'doc', content: [{ type: 'action', content: [{ type: 'text', text: 'Hi ' }, { type: 'text', text: 'there', marks: [{ type: 'bold' }] }] }] })).toEqual([{ type: 'action', text: 'Hi there' }]);
   });
 });

@@ -1,9 +1,11 @@
 // The one pagination engine. The page view, the page count and (from M6) the PDF all call this.
-import { columnChars, linesPerPage, type ElementType, type FormatProfile } from './elements';
+import { columnChars, linesPerPage, shownText, typedOffset, type ElementType, type FormatProfile } from './elements';
+import { characterName } from './script';
 import { wrapText, type WrappedLine } from './wrap';
 
 export interface ScriptBlock {
   type: ElementType;
+  /** As it was typed. Whether it is shown in capitals is up to the format profile. */
   text: string;
 }
 
@@ -53,7 +55,9 @@ function measure(blocks: ScriptBlock[], profile: FormatProfile, cache?: Map<stri
     const key = cache ? `${b.type}\u0000${b.text}` : '';
     let lines = cache?.get(key);
     if (!lines) {
-      lines = wrapText(b.text, columnChars(profile, b.type));
+      const shown = shownText(profile, b.type, b.text);
+      lines = wrapText(shown, columnChars(profile, b.type));
+      if (shown.length !== b.text.length) lines = lines.map((line) => ({ ...line, start: typedOffset(b.text, line.start), end: typedOffset(b.text, line.end) }));
       cache?.set(key, lines);
     }
     return { index, type: b.type, lines, blankBefore: rule.blankLinesBefore };
@@ -66,10 +70,10 @@ export function endsSentence(line: string): boolean {
 }
 
 /** Character name for a CONT'D cue: the nearest character block above a dialogue, without its extension. */
-function cueFor(blocks: ScriptBlock[], dialogueIndex: number): string {
+function cueFor(blocks: ScriptBlock[], dialogueIndex: number, profile: FormatProfile): string {
   for (let i = dialogueIndex - 1; i >= 0; i--) {
     const b = blocks[i]!;
-    if (b.type === 'character') return b.text.replace(/\s*\(.*?\)\s*$/, '').trim();
+    if (b.type === 'character') return characterName(shownText(profile, b.type, b.text));
     if (b.type !== 'parenthetical') break;
   }
   return '';
@@ -202,7 +206,7 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
         for (const m of head) pushWhole(m);
         const rest = pushHead(body, upto, bodyRule.splittable === 'sentence');
         newPage();
-        const cue = bodyRule.splittable === 'sentence' ? `${cueFor(blocks, body.index)} ${profile.continuation.contd}`.trim() : undefined;
+        const cue = bodyRule.splittable === 'sentence' ? `${cueFor(blocks, body.index, profile)} ${profile.continuation.contd}`.trim() : undefined;
         // Continue the remainder, possibly across several more pages.
         let remainder = rest;
         let offset = upto;

@@ -1,9 +1,10 @@
 import { buildApp } from './app';
 import { bootstrapOwner } from './bootstrap';
 import { loadConfig } from './config';
+import { convertScripts } from './convert';
 import { createDb, migrate } from './db';
+import { LiveScripts } from './live';
 import { createMailer } from './mail';
-import { createCollabServer } from './collab';
 
 const config = loadConfig();
 const db = createDb(config.DATABASE_URL);
@@ -22,21 +23,37 @@ for (let attempt = 1; ; attempt++) {
 
 const applied = await migrate(db);
 if (applied.length) console.log(`Applied migrations: ${applied.join(', ')}`);
+await convertScripts(db, console.log);
 
-const collab = createCollabServer({ config, db });
-const app = await buildApp({ config, db, mailer: createMailer(config, (m) => app.log.info(m)), rateLimit: true, collab });
+const live = new LiveScripts(db);
+const app = await buildApp({ config, db, mailer: createMailer(config, (m) => app.log.info(m)), rateLimit: true, live });
 await bootstrapOwner(db, config, (m) => app.log.info(m));
 
-await app.listen({ port: config.PORT, host: config.HOST });
-app.log.info('Collaboration WebSocket mounted at /collab');
-app.log.info(`Mail transport: ${config.mailTransport}${config.SMTP_HOST ? ` (${config.SMTP_HOST}:${config.SMTP_PORT})` : ''}`);
+/** Docker waits 30 seconds after asking this program to stop, and then ends it. */
+const STOP_MS = 25_000;
+let stopping = false;
 
-const shutdown = async () => {
-  collab.stopSnapshots();
-  collab.closeConnections();
-  await app.close();
-  await db.end();
+async function stop(): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  app.log.info('Stopping: storing the scripts that are open');
+  setTimeout(() => {
+    app.log.error('Stopping took too long');
+    process.exit(1);
+  }, STOP_MS).unref();
+  try {
+    await live.stop();
+    await app.close();
+    await db.end();
+  } catch (err) {
+    app.log.error(err, 'Something went wrong while stopping');
+    process.exit(1);
+  }
+  app.log.info('Stopped');
   process.exit(0);
-};
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+}
+process.on('SIGINT', () => void stop());
+process.on('SIGTERM', () => void stop());
+
+await app.listen({ port: config.PORT, host: config.HOST });
+app.log.info(`Mail transport: ${config.mailTransport}${config.SMTP_HOST ? ` (${config.SMTP_HOST}:${config.SMTP_PORT})` : ''}`);

@@ -47,25 +47,25 @@ function suggestionsFor(state: EditorState): Suggestion[] {
   }
 
   if (info.type === 'sceneHeading') {
-    const upper = text.toUpperCase();
-    const m = upper.match(/^(INT\.\/EXT\.|EXT\.\/INT\.|INT\.|EXT\.|I\/E\.?|EST\.)\s+(.*)$/);
+    // Places are counted in the text as it was typed; capitals can be longer.
+    const m = text.match(/^((?:INT\.\/EXT\.|EXT\.\/INT\.|INT\.|EXT\.|I\/E\.?|EST\.)\s+)(.*)$/i);
     if (!m) {
+      const upper = text.toUpperCase();
       if (!upper) return [];
       return PREFIXES.filter((p) => p.startsWith(upper) && p !== upper).map((label) => ({ label, replaceFrom: 0 }));
     }
-    const restStart = m[1]!.length + (upper.length - m[1]!.length - m[2]!.length);
-    const rest = m[2]!;
+    const [, prefix, rest] = m as unknown as [string, string, string];
     const dash = rest.lastIndexOf(' - ');
     if (dash >= 0) {
-      const after = rest.slice(dash + 3);
-      const from = restStart + dash + 3;
-      return TIMES_OF_DAY.filter((t) => t.startsWith(after) && t !== after).map((label) => ({ label, replaceFrom: from }));
+      const after = rest.slice(dash + 3).toUpperCase();
+      return TIMES_OF_DAY.filter((t) => t.startsWith(after) && t !== after).map((label) => ({ label, replaceFrom: prefix.length + dash + 3 }));
     }
+    const typed = rest.toUpperCase();
     return extractLocations(blocks)
       .map((l) => l.location)
-      .filter((loc) => loc.startsWith(rest) && loc !== rest)
+      .filter((loc) => loc.startsWith(typed) && loc !== typed)
       .slice(0, MAX)
-      .map((label) => ({ label, replaceFrom: restStart }));
+      .map((label) => ({ label, replaceFrom: prefix.length }));
   }
   return [];
 }
@@ -82,7 +82,13 @@ export function acceptSuggestion(): Command {
   };
 }
 
-export function autocompletePlugin(profile: FormatProfile): Plugin<AutocompleteState> {
+/** `step`: called before each thing that is a step of its own for Undo. */
+export function autocompletePlugin(profile: FormatProfile, step: () => void): Plugin<AutocompleteState> {
+  const accept = (view: EditorView) => {
+    step();
+    acceptSuggestion()(view.state, view.dispatch);
+    step();
+  };
   return new Plugin<AutocompleteState>({
     key: autocompleteKey,
     state: {
@@ -100,7 +106,9 @@ export function autocompletePlugin(profile: FormatProfile): Plugin<AutocompleteS
         const info = currentBlock(state);
         if (prev.dismissed !== null && info && info.node.textContent === prev.dismissed) return { ...prev, items: [] };
         const items = suggestionsFor(state);
-        return { items, index: 0, dismissed: null };
+        // A colleague's letter elsewhere does not change what is picked here.
+        const same = items.length === prev.items.length && items.every(({ label }, i) => label === prev.items[i]!.label);
+        return { items, index: same ? prev.index : 0, dismissed: null };
       },
     },
     props: {
@@ -116,10 +124,10 @@ export function autocompletePlugin(profile: FormatProfile): Plugin<AutocompleteS
             return true;
           case 'Tab':
             // Fill in the name, then do what Tab normally does after a filled line (a parenthetical).
-            acceptSuggestion()(view.state, view.dispatch);
+            accept(view);
             return tabCommand(profile)(view.state, view.dispatch);
           case 'Enter':
-            acceptSuggestion()(view.state, view.dispatch);
+            accept(view);
             return enterCommand(profile)(view.state, view.dispatch);
           case 'Escape':
             view.dispatch(view.state.tr.setMeta(autocompleteKey, { dismiss: true }));
@@ -128,13 +136,13 @@ export function autocompletePlugin(profile: FormatProfile): Plugin<AutocompleteS
         return false;
       },
     },
-    view: (view) => new AutocompleteView(view),
+    view: (view) => new AutocompleteView(view, accept),
   });
 }
 
 class AutocompleteView {
   private el: HTMLDivElement;
-  constructor(private view: EditorView) {
+  constructor(view: EditorView, accept: (view: EditorView) => void) {
     this.el = document.createElement('div');
     this.el.className = 'autocomplete';
     this.el.setAttribute('role', 'listbox');
@@ -148,7 +156,7 @@ class AutocompleteView {
       const st = autocompleteKey.getState(view.state);
       if (!st) return;
       view.dispatch(view.state.tr.setMeta(autocompleteKey, { move: index - st.index }));
-      acceptSuggestion()(view.state, view.dispatch);
+      accept(view);
       view.focus();
     });
     this.update(view);

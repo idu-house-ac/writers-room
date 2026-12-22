@@ -1,18 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import * as Y from 'yjs';
-import WebSocket from 'ws';
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
-import { createProject, createTestApp, makeUser, type TestContext } from './helpers';
-import { SCRIPT_FIELD } from '../src/docs';
+import type { CommentThread, ProjectDetail } from '@writers-room/shared';
+import { idToText } from '@writers-room/shared/script';
+import { addMember, createProject, createTestApp, makeUser, until, wait, type TestContext, type TestUser } from './helpers';
+import { openPage, type Page } from './page';
 
 let ctx: TestContext;
-let owner: Awaited<ReturnType<typeof makeUser>>;
-let writer: Awaited<ReturnType<typeof makeUser>>;
-let commenter: Awaited<ReturnType<typeof makeUser>>;
-let reader: Awaited<ReturnType<typeof makeUser>>;
-let stranger: Awaited<ReturnType<typeof makeUser>>;
+let owner: TestUser;
+let writer: TestUser;
+let commenter: TestUser;
+let reader: TestUser;
+let stranger: TestUser;
+let project: ProjectDetail;
 let projectId: string;
-let port: number;
 
 beforeAll(async () => {
   ctx = await createTestApp();
@@ -21,12 +20,11 @@ beforeAll(async () => {
   commenter = await makeUser(ctx, 'commenter@example.com', 'Commenter');
   reader = await makeUser(ctx, 'reader@example.com', 'Reader');
   stranger = await makeUser(ctx, 'stranger@example.com', 'Stranger');
-  projectId = (await createProject(ctx, owner.cookie, 'Notes')).id;
-  for (const [u, role] of [[writer, 'writer'], [commenter, 'commenter'], [reader, 'reader']] as const) {
-    await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, $3)`, [projectId, u.id, role]);
-  }
-  await ctx.app.listen({ port: 0, host: '127.0.0.1' });
-  port = (ctx.app.server.address() as { port: number }).port;
+  project = await createProject(ctx, owner.cookie, 'Notes');
+  projectId = project.id;
+  await addMember(ctx, projectId, writer.id, 'writer');
+  await addMember(ctx, projectId, commenter.id, 'commenter');
+  await addMember(ctx, projectId, reader.id, 'reader');
 });
 afterAll(() => ctx.close());
 
@@ -34,7 +32,7 @@ const get = (url: string, cookie: string) => ctx.app.inject({ method: 'GET', url
 const post = (url: string, cookie: string, payload?: Record<string, unknown>) => ctx.app.inject({ method: 'POST', url, headers: { cookie }, payload });
 const patch = (url: string, cookie: string, payload?: Record<string, unknown>) => ctx.app.inject({ method: 'PATCH', url, headers: { cookie }, payload });
 const del = (url: string, cookie: string) => ctx.app.inject({ method: 'DELETE', url, headers: { cookie } });
-const anchor = { anchorStart: 'AAEC', anchorEnd: 'AAED', quotedText: 'pours coffee' };
+const anchor = { anchorStart: idToText([1, 2]), anchorEnd: idToText([1, 13]), quotedText: 'pours coffee' };
 
 describe('comment threads', () => {
   let threadId: string;
@@ -103,9 +101,20 @@ describe('comment threads', () => {
     expect((await get(`/api/projects/${projectId}/comments`, owner.cookie)).json().threads).toEqual([]);
   });
 
+  it('attaches to other words, for everybody', async () => {
+    const thread: CommentThread = (await post(`/api/projects/${projectId}/comments`, commenter.cookie, { ...anchor, body: 'Which coffee?' })).json().thread;
+    const other = { anchorStart: idToText([7, 1]), anchorEnd: idToText([7, 4]), quotedText: 'mug' };
+    const url = `/api/projects/${projectId}/comments/${thread.id}`;
+    expect((await patch(url, reader.cookie, other)).statusCode).toBe(403);
+    expect((await patch(url, owner.cookie, { anchorStart: other.anchorStart })).statusCode).toBe(400);
+    expect((await patch(url, owner.cookie, other)).json().thread).toMatchObject({ ...other, status: 'open' });
+    await del(`${url}/replies/${thread.comments[0]!.id}`, owner.cookie);
+  });
+
   it('validates input', async () => {
     expect((await post(`/api/projects/${projectId}/comments`, owner.cookie, { ...anchor, body: '   ' })).statusCode).toBe(400);
     expect((await post(`/api/projects/${projectId}/comments`, owner.cookie, { body: 'no anchors' })).statusCode).toBe(400);
+    expect((await post(`/api/projects/${projectId}/comments`, owner.cookie, { ...anchor, anchorEnd: 'AAED', body: 'hi' })).statusCode).toBe(400);
     expect((await post(`/api/projects/${projectId}/comments/00000000-0000-0000-0000-000000000000/replies`, owner.cookie, { body: 'hi' })).statusCode).toBe(404);
   });
 });
@@ -124,13 +133,20 @@ describe('the permissions table, enforced by the server', () => {
       const ok = (code: number, allowed: boolean) => expect(allowed ? code < 300 : code === 403, `${role} got ${code}`).toBe(true);
       ok((await get(`/api/projects/${projectId}`, cookie)).statusCode, canRead);
       ok((await get(`/api/projects/${projectId}/comments`, cookie)).statusCode, canRead);
-      ok((await get(`/api/projects/${projectId}/doc`, cookie)).statusCode, canRead);
+      ok((await get(`/api/projects/${projectId}/snapshots`, cookie)).statusCode, canRead);
       ok((await post(`/api/projects/${projectId}/comments`, cookie, { ...anchor, body: 'hello' })).statusCode, canComment);
       ok((await patch(`/api/projects/${projectId}`, cookie, { title: 'Notes' })).statusCode, canEdit);
       ok((await post(`/api/projects/${projectId}/duplicate`, cookie)).statusCode, canDuplicate);
       ok((await get(`/api/projects/${projectId}/invites`, cookie)).statusCode, canManage);
       ok((await post(`/api/projects/${projectId}/archive`, cookie)).statusCode, canManage);
       if (canManage) await post(`/api/projects/${projectId}/unarchive`, cookie);
+
+      const page = await openPage(ctx, cookie, project);
+      expect(Boolean(page.synced)).toBe(canRead);
+      page.add(`written by the ${role}`);
+      await wait(100);
+      expect((await ctx.live.read(projectId)).lines.some(({ runs }) => runs[0]?.text === `written by the ${role}`)).toBe(canEdit);
+      page.close();
     });
   }
 
@@ -138,49 +154,38 @@ describe('the permissions table, enforced by the server', () => {
     expect((await get(`/api/projects/${projectId}/comments`, stranger.cookie)).statusCode).toBe(404);
     expect((await post(`/api/projects/${projectId}/comments`, stranger.cookie, { ...anchor, body: 'x' })).statusCode).toBe(404);
   });
+});
 
-  it("a Commenter's script edit is dropped by the collaboration server", async () => {
-    const connect = (cookie: string) => {
-      class CookieSocket extends WebSocket {
-        constructor(url: string, protocols?: string | string[]) {
-          super(url, protocols, { headers: { cookie } });
-        }
-      }
-      const document = new Y.Doc();
-      const websocketProvider = new HocuspocusProviderWebsocket({ url: `ws://127.0.0.1:${port}/collab`, WebSocketPolyfill: CookieSocket });
-      const provider = new HocuspocusProvider({ websocketProvider, name: projectId, document, token: 'cookie' });
-      const synced = new Promise<void>((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error('not synced')), 5000);
-        provider.on('synced', () => {
-          clearTimeout(t);
-          resolve();
-        });
-      });
-      provider.attach();
-      const text = () => document.getXmlFragment(SCRIPT_FIELD).toString();
-      const insert = (s: string) => {
-        const el = new Y.XmlElement('action');
-        el.insert(0, [new Y.XmlText(s)]);
-        document.getXmlFragment(SCRIPT_FIELD).push([el]);
-      };
-      return { synced, text, insert, destroy: () => { provider.destroy(); websocketProvider.destroy(); } };
-    };
-    const w = connect(writer.cookie);
-    await w.synced;
-    const c = connect(commenter.cookie);
-    await c.synced;
-    c.insert('a commenter trying to write');
-    w.insert('the writer writing');
-    const t0 = Date.now();
-    while (!w.text().includes('the writer writing') && Date.now() - t0 < 4000) await new Promise((r) => setTimeout(r, 25));
-    await new Promise((r) => setTimeout(r, 200));
-    expect(w.text()).toContain('the writer writing');
-    expect(w.text()).not.toContain('a commenter trying to write');
-    const stored = await get(`/api/projects/${projectId}/doc`, owner.cookie);
-    const ydoc = new Y.Doc();
-    Y.applyUpdate(ydoc, new Uint8Array(stored.rawPayload));
-    expect(ydoc.getXmlFragment(SCRIPT_FIELD).toString()).not.toContain('a commenter trying to write');
-    w.destroy();
-    c.destroy();
+describe('comments whose words are gone', () => {
+  const threads = async (): Promise<CommentThread[]> => (await get(`/api/projects/${projectId}/comments`, owner.cookie)).json().threads;
+  const comment = async (page: Page, row: number, from: number, to: number, body: string): Promise<CommentThread> =>
+    (await post(`/api/projects/${projectId}/comments`, owner.cookie, { ...page.anchors(row, from, to), body })).json().thread;
+  const everybodyLeft = () => until('nobody is connected any more', () => !ctx.live.presence([projectId])[projectId]);
+
+  it('find them again when somebody typed or pasted them anew', async () => {
+    const page = await openPage(ctx, owner.cookie, project);
+    page.write('INT. CAFE - DAY', 'Ann pours coffee into a mug.', 'Ben waits.', 'It rains.');
+    page.mark(1);
+    await until('it is stored', () => page.savedUpTo === 1);
+    const [long, short, twice] = [await comment(page, 1, 4, 16, 'long'), await comment(page, 2, 0, 3, 'short'), await comment(page, 3, 3, 8, 'twice')];
+    expect([long, short, twice].map(({ quotedText }) => quotedText)).toEqual(['pours coffee', 'Ben', 'rains']);
+    // The lines go, and other lines with the same words come.
+    page.write('INT. CAFE - DAY');
+    page.add('It rains.').add('BEN waits.').add('And it rains.').add('Ann  POURS coffee into a mug.');
+    page.mark(2);
+    await until('it is stored', () => page.savedUpTo === 2);
+    page.close();
+    await everybodyLeft();
+    await until('the comments have been looked after', async () => (await threads()).find(({ id }) => id === long.id)!.anchorStart !== long.anchorStart);
+    const again = await openPage(ctx, owner.cookie, project);
+    const now = Object.fromEntries((await threads()).map(({ id, anchorStart, anchorEnd }) => [id, { anchorStart, anchorEnd }]));
+    const { quotedText: _a, ...coffee } = again.anchors(4, 5, 17);
+    const { quotedText: _b, ...ben } = again.anchors(2, 0, 3);
+    expect(now[long.id]).toEqual(coffee);
+    expect(now[short.id]).toEqual(ben);
+    // There are two of these, and nobody knows which one was meant.
+    expect(now[twice.id]).toEqual({ anchorStart: twice.anchorStart, anchorEnd: twice.anchorEnd });
+    again.close();
+    await everybodyLeft();
   });
 });

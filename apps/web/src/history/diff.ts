@@ -1,6 +1,6 @@
 // Compare two versions of a script: block-level alignment, then word-level changes inside blocks that
 // were replaced. Output is rendered with underline (added) and strikethrough (removed) as well as colour.
-import type { ElementType, ScriptBlock, ScriptJson } from '@writers-room/shared';
+import type { ElementType, ScriptBlock } from '@writers-room/shared';
 
 export type Op = 'same' | 'add' | 'del';
 
@@ -16,10 +16,6 @@ export interface DiffBlock {
   pieces: WordPiece[];
   oldText: string;
   newText: string;
-}
-
-export function jsonToBlocks(json: ScriptJson): ScriptBlock[] {
-  return (json.content ?? []).map((b) => ({ type: b.type as ElementType, text: (b.content ?? []).map((c) => c.text ?? '').join('') }));
 }
 
 function lcs<T>(a: T[], b: T[], eq: (x: T, y: T) => boolean): { keepA: boolean[]; keepB: boolean[] } {

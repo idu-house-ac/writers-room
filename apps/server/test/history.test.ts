@@ -1,0 +1,246 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { CommentThread, ProjectDetail, SnapshotDetail, SnapshotSummary } from '@writers-room/shared';
+import { type ScriptLine } from '@writers-room/shared/script';
+import { hashOf, withIds, type VersionLine } from '../src/snapshots';
+import { addMember, createProject, createTestApp, makeUser, refuseQueries, until, wait, type TestContext, type TestUser } from './helpers';
+import { openPage, storedText, type Page } from './page';
+
+let ctx: TestContext;
+let owner: TestUser;
+let writer: TestUser;
+let commenter: TestUser;
+let project: ProjectDetail;
+
+beforeAll(async () => {
+  ctx = await createTestApp();
+  owner = await makeUser(ctx, 'owner@example.com', 'Olive');
+  writer = await makeUser(ctx, 'writer@example.com', 'Will');
+  commenter = await makeUser(ctx, 'commenter@example.com', 'Cam');
+  project = await createProject(ctx, owner.cookie, 'History');
+  await addMember(ctx, project.id, writer.id, 'writer');
+  await addMember(ctx, project.id, commenter.id, 'commenter');
+});
+afterAll(() => ctx.close());
+
+const url = (path = '') => `/api/projects/${project.id}/snapshots${path}`;
+const get = (user: TestUser, path?: string) => ctx.app.inject({ method: 'GET', url: url(path), headers: { cookie: user.cookie } });
+const post = (user: TestUser, path?: string, payload?: object) => ctx.app.inject({ method: 'POST', url: url(path), headers: { cookie: user.cookie }, ...(payload && { payload }) });
+const versions = async (): Promise<SnapshotSummary[]> => (await get(owner)).json().snapshots;
+const version = async (id: string): Promise<SnapshotDetail> => (await get(owner, `/${id}`)).json().snapshot;
+const reading = async (id: string) => (await version(id)).blocks.map(({ text }) => text).join(' / ');
+const everybodyLeft = () => until('nobody is connected any more', () => !ctx.live.presence([project.id])[project.id]);
+const leave = async (...pages: Page[]) => {
+  for (const page of pages) page.close();
+  await everybodyLeft();
+  await wait(50);
+};
+
+const line = (text: string, id?: string, element: ScriptLine['element'] = 'action'): VersionLine => ({ ...(id && { id }), element, runs: text ? [{ text }] : [] });
+
+describe('lines of versions that have no ids', () => {
+  const now = [line('INT. A - DAY', 'a', 'sceneHeading'), line('One.', 'b'), line('', 'c'), line('Two.', 'd'), line('', 'e'), line('Three.', 'f')] as ScriptLine[];
+  const ids = (...version: VersionLine[]) => {
+    let fresh = 0;
+    return withIds(version, now).map(({ id }) => (now.some((other) => other.id === id) ? id : `new${++fresh}`));
+  };
+
+  it('are the lines of the script that read the same and stand in the same order', () => {
+    expect(ids(...now.map(({ id: _, ...rest }) => rest))).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    expect(ids(line('INT. A - DAY', undefined, 'sceneHeading'), line('One, but different.'), line(''), line('Two.'))).toEqual(['a', 'new1', 'c', 'd']);
+    // Another kind of line is another line.
+    expect(ids(line('INT. A - DAY'), line('One.'))).toEqual(['new1', 'b']);
+  });
+
+  it('are new when they only look alike', () => {
+    expect(ids(line('Three.'), line('Two.'), line('One.'))).toHaveLength(3);
+    expect(new Set(ids(line(''), line(''), line(''), line(''))).size).toBe(4);
+    expect(ids()).toEqual([]);
+    expect(withIds([line('x')], [])[0]!.id).toBeTruthy();
+  });
+
+  it('keep the ids that they have', () => {
+    expect(withIds([line('One.', 'mine')], now)[0]!.id).toBe('mine');
+  });
+});
+
+describe('the version history', () => {
+  let draft: SnapshotSummary;
+
+  it('has a version from when the last person left, but none that reads like the one before', async () => {
+    const page = await openPage(ctx, owner.cookie, project);
+    page.write('INT. START - DAY', 'First version of the scene.');
+    await until('it is stored', async () => (await storedText(ctx, project.id)) === page.reads);
+    expect(await versions()).toEqual([]);
+    await leave(page);
+    await until('there is a version', async () => (await versions()).length === 1);
+    const [first] = await versions();
+    expect(first).toMatchObject({ kind: 'auto', name: null, pageCount: 1, createdBy: null, authors: [{ name: 'Olive' }] });
+
+    const again = await openPage(ctx, writer.cookie, project);
+    again.write('INT. START - DAY', 'First version of the scene!');
+    again.write('INT. START - DAY', 'First version of the scene.');
+    await wait(100);
+    await leave(again);
+    expect(await versions()).toHaveLength(1);
+  });
+
+  it('gets a named draft from Owners and Writers, with the words that were just written', async () => {
+    expect((await post(commenter, '', { name: 'No' })).statusCode).toBe(403);
+    expect((await post(owner, '', { name: '  ' })).statusCode).toBe(400);
+    const page = await openPage(ctx, writer.cookie, project);
+    page.add('Written this very moment.');
+    page.mark(1);
+    await until('the words have arrived', async () => (await ctx.live.read(project.id)).lines.length === 3);
+    const res = await post(owner, '', { name: 'Draft 1 – table read' });
+    expect(res.statusCode).toBe(201);
+    draft = res.json().snapshots[0];
+    expect(draft).toMatchObject({ kind: 'named', name: 'Draft 1 – table read', createdBy: { name: 'Olive' } });
+    expect(await version(draft.id)).toEqual({
+      ...draft,
+      blocks: [
+        { type: 'action', text: 'INT. START - DAY' },
+        { type: 'action', text: 'First version of the scene.' },
+        { type: 'action', text: 'Written this very moment.' },
+      ],
+    });
+    expect((await get(commenter, `/${draft.id}`)).statusCode).toBe(200);
+    expect((await get(owner, `/${crypto.randomUUID()}`)).statusCode).toBe(404);
+    expect((await get(owner, '/not-an-id')).statusCode).toBe(404);
+    await leave(page);
+  });
+
+  it('goes back to a version for everybody who has the script open, and keeps what was there', async () => {
+    const [a, b] = [await openPage(ctx, owner.cookie, project), await openPage(ctx, commenter.cookie, project)];
+    const heading = a.anchors(0, 5, 10);
+    a.write('INT. START - DAY', 'Second version, quite different.', 'Written this very moment.', 'A brand new fourth line.');
+    await until('both have it', () => b.reads === a.reads);
+    const written = a.reads;
+    const comment = async (anchors: object, body: string): Promise<CommentThread> =>
+      (await ctx.app.inject({ method: 'POST', url: `/api/projects/${project.id}/comments`, headers: { cookie: owner.cookie }, payload: { ...anchors, body } })).json().thread;
+    const kept = await comment(heading, 'on the heading');
+    const loose = await comment(a.anchors(3, 2, 13), 'on the new line');
+
+    expect((await post(commenter, `/${draft.id}/restore`)).statusCode).toBe(403);
+    const res = await post(owner, `/${draft.id}/restore`);
+    expect(res.statusCode).toBe(200);
+    const then = 'INT. START - DAY / First version of the scene. / Written this very moment.';
+    await until('both have the draft', () => a.reads === then && b.reads === then);
+    const { blocks: _, ...summary } = await version(draft.id);
+    expect(a.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary }]);
+    expect(b.heard('restore')).toHaveLength(1);
+    expect(await storedText(ctx, project.id)).toBe(then);
+
+    const [before] = res.json().snapshots as SnapshotSummary[];
+    expect(before).toMatchObject({ kind: 'pre_restore', createdBy: { name: 'Olive' }, authors: [{ name: 'Olive' }] });
+    expect(await reading(before!.id)).toBe(written);
+
+    // The comment on words that are gone waits for them, and the other one is where it was.
+    const threads = (await ctx.app.inject({ method: 'GET', url: `/api/projects/${project.id}/comments`, headers: { cookie: owner.cookie } })).json().threads as CommentThread[];
+    expect(threads.find(({ id }) => id === kept.id)).toMatchObject({ status: 'open', anchorStart: heading.anchorStart });
+    expect(threads.find(({ id }) => id === loose.id)).toMatchObject({ status: 'open', quotedText: 'brand new f' });
+    await leave(a, b);
+    // Going back does not make an automatic version on top.
+    expect((await versions())[0]).toEqual(before);
+
+    // And forward again: the comment has its words back, and nobody is there to see it.
+    expect((await post(owner, `/${before!.id}/restore`)).statusCode).toBe(200);
+    expect(await storedText(ctx, project.id)).toBe(written);
+    const c = await openPage(ctx, owner.cookie, project);
+    const [now] = (await ctx.db.query('select anchor_start, anchor_end from comment_threads where id = $1', [loose.id])).rows;
+    expect(c.anchors(3, 2, 13)).toMatchObject({ anchorStart: now.anchor_start, anchorEnd: now.anchor_end });
+    await leave(c);
+  });
+
+  it('loses nothing that somebody writes while it goes back', async () => {
+    const page = await openPage(ctx, writer.cookie, project);
+    const count = (await versions()).length;
+    // Whatever arrives before the script changes is in the version from before. What comes after is in the script.
+    let n = 0;
+    const typing = setInterval(() => page.add(`typed${n++}.`), 2);
+    await wait(30);
+    const res = await post(owner, `/${draft.id}/restore`);
+    await wait(30);
+    clearInterval(typing);
+    await until('it is stored', async () => (await storedText(ctx, project.id)) === page.reads);
+    const list = res.json().snapshots as SnapshotSummary[];
+    expect(list).toHaveLength(count + 1);
+    const before = await reading(list[0]!.id);
+    const lost = Array.from({ length: n }, (_, i) => `typed${i}.`).filter((word) => !before.includes(word) && !page.reads.includes(word));
+    expect(lost).toEqual([]);
+    expect(n).toBeGreaterThan(10);
+    await leave(page);
+  });
+
+  it('does not go back when the script as it is could not be kept', async () => {
+    const reads = await storedText(ctx, project.id);
+    const repair = refuseQueries(ctx, /insert into snapshots/);
+    expect((await post(owner, `/${draft.id}/restore`)).statusCode).toBe(500);
+    repair();
+    expect(await storedText(ctx, project.id)).toBe(reads);
+    ctx.complaints.length = 0;
+  });
+});
+
+describe('what somebody wrote without a connection', () => {
+  const lines = [line('INT. ON THE TRAIN - DAY', 'x', 'sceneHeading'), line('Written in a tunnel.', 'y')];
+
+  it('is kept as a version of theirs, once', async () => {
+    const res = await post(writer, '/own', { lines });
+    expect(res.json()).toEqual({ kept: true });
+    const [own] = await versions();
+    expect(own).toMatchObject({ kind: 'offline', createdBy: { name: 'Will' }, authors: [{ name: 'Will' }], pageCount: 1 });
+    expect(await reading(own!.id)).toBe('INT. ON THE TRAIN - DAY / Written in a tunnel.');
+    expect((await post(writer, '/own', { lines })).json()).toEqual({ kept: false });
+  });
+
+  it('is not kept when the script reads like that', async () => {
+    const { lines: now } = await ctx.live.read(project.id);
+    expect((await post(writer, '/own', { lines: now })).json()).toEqual({ kept: false });
+  });
+
+  it('is taken from people who may write, and only when it is a script', async () => {
+    expect((await post(commenter, '/own', { lines })).statusCode).toBe(403);
+    const bad = [{}, { lines: 'x' }, { lines: [{ element: 'action', runs: [] }] }, { lines: [{ ...lines[0], element: 'poem' }] }, { lines: [{ ...lines[0], runs: [{ text: 'x', marks: ['blink'] }] }] }, { lines: [{ ...lines[0], ids: [[1, 2]] }] }];
+    for (const body of bad) expect((await post(writer, '/own', body)).statusCode, JSON.stringify(body)).toBe(400);
+  });
+
+  it('can be a very long script', async () => {
+    const long = Array.from({ length: 6_000 }, (_, i) => line(`${i} ${'and so on '.repeat(20)}`, `l${i}`));
+    expect((await post(writer, '/own', { lines: long })).json()).toEqual({ kept: true });
+  });
+});
+
+it('two versions that read the same have the same hash', () => {
+  const runs = [{ text: 'a', marks: ['bold' as const] }, { text: 'b' }];
+  expect(hashOf([{ id: '1', element: 'action', runs }])).toBe(hashOf([{ id: '2', element: 'action', runs, ids: [[1, 2, 2]] }]));
+  expect(hashOf([{ element: 'action', runs }])).not.toBe(hashOf([{ element: 'action', runs: [{ text: 'ab' }] }]));
+  expect(hashOf([{ element: 'action', runs }])).not.toBe(hashOf([{ element: 'dialogue', runs }]));
+});
+
+describe('automatic versions while people write', () => {
+  it('come after a while, when something has changed', async () => {
+    const own = await createTestApp({ live: { checkEvery: 40, versionEvery: 200 } });
+    try {
+      const ann = await makeUser(own, 'ann@example.com', 'Ann');
+      const theirs = await createProject(own, ann.cookie);
+      const count = async () => (await own.db.query('select kind from snapshots')).rows.length;
+      const page = await openPage(own, ann.cookie, theirs);
+      await wait(300);
+      expect(await count()).toBe(0);
+      page.add('one');
+      await until('there is a version', async () => (await count()) === 1);
+      await wait(300);
+      expect(await count()).toBe(1);
+      const repair = refuseQueries(own, /insert into snapshots/);
+      page.add('two');
+      await until('that could not be kept', () => own.complaints.length);
+      expect(own.complaints[0]).toMatch(/no automatic version .* no space left/);
+      repair();
+      await until('it is made up for', async () => (await count()) === 2);
+      own.complaints.length = 0;
+      page.close();
+    } finally {
+      await own.close();
+    }
+  });
+});

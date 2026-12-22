@@ -2,12 +2,14 @@ import type { Editor } from '@tiptap/core';
 import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { currentBlock } from './commands';
 import type { ViewMode } from './pagination';
+import type { ScriptUndo } from './sync/undo';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 export const MOD = isMac ? '⌘' : 'Ctrl';
 
 export function Toolbar(props: {
   editor: Editor | null;
+  undo: ScriptUndo;
   profile: FormatProfile;
   canEdit: boolean;
   mode: ViewMode;
@@ -21,7 +23,12 @@ export function Toolbar(props: {
   canComment: boolean;
   onComment: () => void;
 }) {
-  const { editor, profile, canEdit } = props;
+  const { editor, undo, profile, canEdit } = props;
+  const back = (work: 'undo' | 'redo') => {
+    if (!editor) return;
+    undo[work](editor.state);
+    editor.view.focus();
+  };
   const block = editor ? currentBlock(editor.state) : null;
   const type: ElementType | '' = block?.type ?? '';
   return (
@@ -45,10 +52,10 @@ export function Toolbar(props: {
         ))}
       </select>
       <span className="sep" />
-      <button className="btn btn-ghost btn-sm" disabled={!canEdit} onClick={() => editor?.chain().focus().undo().run()} title={`Undo (${MOD}+Z)`}>
+      <button className="btn btn-ghost btn-sm" disabled={!canEdit || !undo.canUndo} onClick={() => back('undo')} title={`Undo (${MOD}+Z)`}>
         Undo
       </button>
-      <button className="btn btn-ghost btn-sm" disabled={!canEdit} onClick={() => editor?.chain().focus().redo().run()} title={`Redo (${MOD}+Shift+Z)`}>
+      <button className="btn btn-ghost btn-sm" disabled={!canEdit || !undo.canRedo} onClick={() => back('redo')} title={`Redo (${MOD}+Shift+Z)`}>
         Redo
       </button>
       <span className="sep" />

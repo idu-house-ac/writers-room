@@ -77,7 +77,7 @@ export function ProjectCard({
         </div>
         <div className="row between" style={{ alignItems: 'flex-end' }}>
           <span className="small muted">
-            {project.pageCount === null ? 'No script yet' : `${project.pageCount} pages`}
+            {!project.pageCount ? 'No script yet' : project.pageCount === 1 ? '1 page' : `${project.pageCount} pages`}
             <br />
             Edited {timeAgo(project.updatedAt)}
             {project.lastEditedBy ? ` by ${project.lastEditedBy.name}` : ''}

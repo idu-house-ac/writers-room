@@ -2,7 +2,7 @@
    Indents, widths and page geometry are NOT here: pageStyles.ts generates them from the profile. */
 
 .editor-screen { height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--bg); }
-.editor-screen.focus-mode .project-head, .editor-screen.focus-mode .toolbar, .editor-screen.focus-mode .sidebar, .editor-screen.focus-mode .statusbar { display: none; }
+.editor-screen.focus-mode .project-head, .editor-screen.focus-mode .toolbar, .editor-screen.focus-mode .sidebar, .editor-screen.focus-mode .statusbar:not(.alert) { display: none; }
 .editor-screen.focus-mode .editor-body { grid-template-columns: 1fr; }
 .editor-screen.focus-mode .paper-scroll { padding-top: 60px; }
 
@@ -36,7 +36,9 @@
 .list-row:hover .btn { visibility: visible; }
 .sidebar .hint { padding: 16px 12px; color: var(--faint); font-size: 12.5px; }
 
-.paper-scroll { overflow: auto; padding: 28px 24px 120px; }
+.paper-scroll { position: relative; overflow: auto; padding: 28px 24px 120px; }
+.paper-loading { display: grid; justify-items: center; gap: 6px; max-width: 380px; margin: 60px auto; text-align: center; color: var(--muted); }
+.paper-loading .spinner { margin: 0 0 8px; }
 .paper-wrap { zoom: var(--zoom, 1); width: max-content; margin: 0 auto; }
 .paper { background: var(--paper); color: var(--paper-ink); font-family: var(--font-mono); box-shadow: 0 2px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.25); outline: none; caret-color: var(--paper-ink); position: relative; }
 .paper[contenteditable='false'] { caret-color: transparent; }
@@ -66,6 +68,7 @@
 .statusbar .dot.busy { background: var(--accent); }
 .statusbar .dot.bad { background: var(--danger); }
 .statusbar .dot.off { background: var(--faint); }
+.statusbar.alert .save-status { color: var(--text); font-weight: 600; }
 
 .findbar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); flex-wrap: wrap; }
 .findbar .input { width: 220px; padding: 6px 10px; }
@@ -81,10 +84,9 @@
 .presence-chip .avatar { width: 22px; height: 22px; font-size: 10px; border: 0; }
 .scene-item .dots { display: inline-flex; gap: 3px; margin-left: 4px; }
 .scene-item .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.collaboration-carets__caret { position: relative; margin-left: -1px; margin-right: -1px; border-left: 1px solid; border-right: 1px solid; word-break: normal; pointer-events: none; }
-.collaboration-carets__label { position: absolute; top: -1.35em; left: -1px; font: 600 10px/1.4 var(--font-ui); color: #121110; padding: 1px 6px; border-radius: 4px 4px 4px 0; white-space: nowrap; user-select: none; pointer-events: none; }
-.collaboration-carets__selection { pointer-events: none; }
-.statusbar .offline-note { color: var(--accent); }
+.remote-caret { position: relative; margin: 0 -1px; border-left: 2px solid var(--c); word-break: normal; pointer-events: none; }
+.remote-caret-label { position: absolute; top: -1.35em; left: -2px; font: 600 10px/1.4 var(--font-ui); text-transform: none; letter-spacing: 0; font-style: normal; text-decoration: none; background: var(--c); color: #121110; padding: 1px 6px; border-radius: 4px 4px 4px 0; white-space: nowrap; user-select: none; pointer-events: none; }
+.remote-selection { background: color-mix(in srgb, var(--c) 30%, transparent); }
 .is-here { display: inline-flex; align-items: center; gap: 6px; }
 .is-here .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(79, 196, 139, 0.2); }
 
@@ -96,10 +98,9 @@
 .comments-list { overflow: auto; padding: 0 10px 20px; flex: 1; }
 .thread { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: var(--bg); cursor: pointer; }
 .thread.active { border-color: var(--accent); }
-.thread.detached { opacity: 0.75; }
 .thread.composing { border-color: var(--accent); cursor: default; }
 .quote { margin: 0 0 8px; padding: 2px 8px; border-left: 3px solid var(--accent); font-family: var(--font-mono); font-size: 12px; color: var(--muted); white-space: pre-wrap; max-height: 60px; overflow: hidden; }
-.thread.detached .quote { border-left-color: var(--faint); text-decoration: line-through; }
+.thread.loose .quote { border-left-color: var(--faint); }
 .comment { padding: 6px 0; border-top: 1px solid var(--border); }
 .comment:first-of-type { border-top: 0; }
 .comment-body { margin: 4px 0 0 36px; white-space: pre-wrap; font-size: 13.5px; }
@@ -143,3 +144,10 @@
 .side-by-side .preview-paper { zoom: 0.6; width: var(--page-width); }
 .toast { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); z-index: 80; background: var(--surface-2); border: 1px solid var(--accent); color: var(--text); padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); font-size: 13.5px; }
 .dialog.dialog-xl { max-width: min(1400px, calc(100vw - 40px)); }
+
+/* Messages that must not be missed, and the card over a script that is not connected any more */
+.editor-notice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: rgba(224, 176, 74, 0.12); font-size: 13.5px; }
+.editor-notice p { max-width: 900px; padding-top: 5px; }
+.words { font-family: var(--font-mono); font-size: 13px; resize: vertical; }
+.ended { position: fixed; inset: 0; z-index: 45; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, 0.45); overflow: auto; outline: none; }
+.ended-card { width: 100%; max-width: 440px; padding: 24px; box-shadow: var(--shadow); }

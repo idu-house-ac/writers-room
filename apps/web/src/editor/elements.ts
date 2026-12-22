@@ -1,15 +1,21 @@
-// One Tiptap node type per screenplay element. The element's look (indent, width, case) comes from
-// the format profile at render time (see pageStyles.ts), never from these node definitions.
-import { Node, mergeAttributes, type Extensions } from '@tiptap/core';
+// One Tiptap node, `line`, for every line of the script. `element` says which screenplay element it
+// is; `id` is its permanent identity in the shared script (see @writers-room/shared/script). The
+// element is a property and not a node type of its own, so changing it leaves the line, its text
+// and everybody's place in it alone. The look (indent, width, capitals) comes from the format
+// profile at render time (see pageStyles.ts), never from here.
+import { Node, type Extensions } from '@tiptap/core';
 import Bold from '@tiptap/extension-bold';
 import Italic from '@tiptap/extension-italic';
 import Underline from '@tiptap/extension-underline';
+import { Fragment, type Node as PmNode, type Schema } from '@tiptap/pm/model';
 import { ELEMENT_TYPES, type ElementType } from '@writers-room/shared';
+
+export const LINE = 'line';
 
 const Document = Node.create({
   name: 'doc',
   topNode: true,
-  content: 'block+',
+  content: 'line+',
 });
 
 const Text = Node.create({
@@ -17,27 +23,52 @@ const Text = Node.create({
   group: 'inline',
 });
 
-function elementNode(type: ElementType) {
-  return Node.create({
-    name: type,
-    group: 'block',
-    content: 'inline*',
-    parseHTML() {
-      return [{ tag: `p[data-element="${type}"]` }];
-    },
-    renderHTML({ HTMLAttributes }) {
-      return ['p', mergeAttributes(HTMLAttributes, { 'data-element': type, class: `el el-${type}` }), 0];
-    },
-  });
+export function isElementType(name: unknown): name is ElementType {
+  return typeof name === 'string' && (ELEMENT_TYPES as readonly string[]).includes(name);
 }
 
-/** Action comes first so an empty document starts with an action line. */
-const ORDER: ElementType[] = ['action', ...ELEMENT_TYPES.filter((t) => t !== 'action')];
-
-export const elementNodes = ORDER.map(elementNode);
-
-export function isElementType(name: string): name is ElementType {
-  return (ELEMENT_TYPES as readonly string[]).includes(name);
+/** The screenplay element of a line. Anything unknown is shown as action. */
+export function elementOf(node: PmNode): ElementType {
+  return isElementType(node.attrs.element) ? node.attrs.element : 'action';
 }
 
-export const baseExtensions: Extensions = [Document, Text, ...elementNodes, Bold, Italic, Underline];
+/** The content of a pasted line that brings along what was typed (see clipboard.ts). */
+function typedContent(dom: globalThis.Node, schema: Schema): Fragment {
+  const plain = () => Fragment.from(dom.textContent ? schema.text(dom.textContent) : null);
+  try {
+    const content = Fragment.fromJSON(schema, JSON.parse((dom as HTMLElement).dataset.typed!));
+    content.forEach((node) => node.check());
+    return schema.nodes[LINE]!.validContent(content) ? content : plain();
+  } catch {
+    return plain();
+  }
+}
+
+const Line = Node.create({
+  name: LINE,
+  content: 'inline*',
+  // Ctrl+click would otherwise select the line as a thing instead of its words.
+  selectable: false,
+  addAttributes() {
+    return {
+      element: {
+        default: 'action',
+        parseHTML: (el: HTMLElement) => (isElementType(el.dataset.element) ? el.dataset.element : 'action'),
+        renderHTML: ({ element }: Record<string, unknown>) => ({ 'data-element': element, class: `el el-${String(element)}` }),
+      },
+      id: {
+        default: null,
+        parseHTML: (el: HTMLElement) => el.dataset.id ?? null,
+        renderHTML: ({ id }: Record<string, unknown>) => (id ? { 'data-id': id } : {}),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'p[data-typed]', priority: 60, getContent: typedContent }, { tag: 'p' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['p', HTMLAttributes, 0];
+  },
+});
+
+export const baseExtensions: Extensions = [Document, Text, Line, Bold, Italic, Underline];

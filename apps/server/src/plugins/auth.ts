@@ -1,8 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Config } from '../config';
 import type { Db } from '../db';
-import { unauthorized } from '../errors';
-import { loadSession, readSessionId, type UserRow } from '../auth/session';
+import { HttpError, unauthorized } from '../errors';
+import { loadSession, readEarlierSessionId, readSessionId, setSessionCookie, type UserRow } from '../auth/session';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -11,28 +11,36 @@ declare module 'fastify' {
   }
 }
 
+/**
+ * Browsers say which site a page is from that writes something or opens a WebSocket. They send the
+ * session cookie along for pages of other sites under the same domain too, so that alone is not enough.
+ * A request without an Origin does not come from a page.
+ */
+export function refuseOtherSites(request: FastifyRequest, config: Config): void {
+  const { origin } = request.headers;
+  if (origin && origin !== config.APP_ORIGIN && origin !== `${request.protocol}://${request.host}`) {
+    throw new HttpError(403, 'bad_origin', 'Cross-site request blocked.');
+  }
+}
+
 /** Loads the signed-in user from the session cookie on every request, and blocks cross-site writes.
  *  Applied to the root instance (not as an encapsulated plugin) so every route context inherits it. */
 export function setupAuth(app: FastifyInstance, opts: { config: Config; db: Db }): void {
+  const { config, db } = opts;
   app.decorateRequest('user', null);
   app.decorateRequest('sessionId', null);
 
   app.addHook('onRequest', async (request, reply) => {
-    // CSRF: cookies are SameSite=Lax, and any state-changing request that carries an Origin header
-    // must come from our own web origin.
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
-      const origin = request.headers.origin;
-      if (origin && origin !== opts.config.APP_ORIGIN && origin !== `${request.protocol}://${request.host}`) {
-        return reply.code(403).send({ error: { code: 'bad_origin', message: 'Cross-site request blocked.' } });
-      }
-    }
-    const sessionId = readSessionId(request);
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) refuseOtherSites(request, config);
+    let sessionId = readSessionId(request, config);
+    const earlier = sessionId ? null : await readEarlierSessionId(db, request, config);
+    sessionId ??= earlier;
     if (!sessionId) return;
-    const user = await loadSession(opts.db, sessionId);
-    if (user) {
-      request.user = user;
-      request.sessionId = sessionId;
-    }
+    const user = await loadSession(db, sessionId);
+    if (!user) return;
+    request.user = user;
+    request.sessionId = sessionId;
+    if (earlier) setSessionCookie(reply, config, earlier);
   });
 }
 

@@ -1,0 +1,316 @@
+// A writers' room for tests: several people with real editor states, a server, and a network that
+// delivers messages late or not at all. No DOM is needed.
+import { getSchema } from '@tiptap/core';
+import { EditorState, TextSelection, type Plugin, type PluginView, type Transaction } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
+import { Fragment, Slice, type Node as PmNode } from '@tiptap/pm/model';
+import * as Y from 'yjs';
+import { Pen, ScriptDoc, isUntidy, runsText, tidy, type MarkName, type ScriptLine } from '@writers-room/shared/script';
+import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
+import { pasteLines } from '../src/editor/clipboard';
+import { baseExtensions } from '../src/editor/elements';
+import { ScriptBinding, scriptSyncPlugin } from '../src/editor/sync/binding';
+import { lineIdsPlugin } from '../src/editor/sync/ids';
+import { allLines } from '../src/editor/sync/lines';
+import { ScriptUndo } from '../src/editor/sync/undo';
+
+export const schema = getSchema(baseExtensions);
+
+/** The parts of ProseMirror's EditorView that plugins use, without a page behind them. */
+export class TestView {
+  state: EditorState;
+  focused = false;
+  private readonly views: PluginView[] = [];
+
+  constructor(plugins: Plugin[]) {
+    this.state = EditorState.create({ schema, plugins });
+    for (const plugin of plugins) if (plugin.spec.view) this.views.push(plugin.spec.view(this as unknown as EditorView));
+  }
+
+  dispatch(tr: Transaction): void {
+    const previous = this.state;
+    this.state = previous.apply(tr);
+    for (const view of this.views) view.update?.(this as unknown as EditorView, previous);
+  }
+
+  hasFocus(): boolean {
+    return this.focused;
+  }
+}
+
+/** What is on the clipboard after copying: `whole` = one line from its beginning to its end. */
+export interface Copied {
+  slice: Slice;
+  whole: boolean;
+}
+
+export class Person {
+  readonly doc = new Y.Doc();
+  readonly script: ScriptDoc;
+  readonly binding: ScriptBinding;
+  readonly undo: ScriptUndo;
+  readonly view: TestView;
+  online = false;
+  toServer: Uint8Array[] = [];
+  fromServer: Uint8Array[] = [];
+  /** Pretend time, so that tests decide who is "typing right now". */
+  clock = 0;
+
+  constructor(
+    readonly name: string,
+    readonly room: Room,
+    client?: number,
+  ) {
+    if (client) this.doc.clientID = client;
+    this.script = new ScriptDoc(this.doc);
+    this.binding = new ScriptBinding(this.script, { now: () => this.clock });
+    this.undo = new ScriptUndo(this.binding);
+    this.view = new TestView([lineIdsPlugin(this.binding.cutState), scriptSyncPlugin(this.binding)]);
+    this.binding.flush();
+    this.doc.on('update', (update: Uint8Array, origin: unknown) => {
+      if (origin !== 'network' && this.online) this.toServer.push(update);
+    });
+  }
+
+  get state(): EditorState {
+    return this.view.state;
+  }
+
+  connect(): void {
+    this.online = true;
+    this.toServer = [Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(this.room.doc))];
+    this.fromServer = [Y.encodeStateAsUpdate(this.room.doc, Y.encodeStateVector(this.doc))];
+  }
+
+  disconnect(): void {
+    this.online = false;
+    this.toServer = [];
+    this.fromServer = [];
+  }
+
+  /** Let one message through, in each direction it was asked for. */
+  send(): boolean {
+    const update = this.toServer.shift();
+    if (update) Y.applyUpdate(this.room.doc, update, this);
+    return Boolean(update);
+  }
+
+  receive(): boolean {
+    const update = this.fromServer.shift();
+    if (update) Y.applyUpdate(this.doc, update, 'network');
+    return Boolean(update);
+  }
+
+  // --- What a person does at the keyboard ---
+
+  get lines(): { id: string | null; element: ElementType; text: string; pos: number }[] {
+    return allLines(this.state.doc).map((l) => ({ id: l.id, element: l.node.attrs.element as ElementType, text: l.node.textContent, pos: l.pos }));
+  }
+
+  get caret(): { id: string | null; offset: number; row: number; text: string } {
+    const { $head } = this.state.selection;
+    return { id: $head.parent.attrs.id as string | null, offset: $head.parentOffset, row: $head.index(0), text: $head.parent.textContent };
+  }
+
+  /** The script with a | at the caret, as in "one / tw|o". */
+  get picture(): string {
+    const { row, offset } = this.caret;
+    return this.lines.map((l, i) => (i === row ? `${l.text.slice(0, offset)}|${l.text.slice(offset)}` : l.text)).join(' / ');
+  }
+
+  goTo(row: number, offset: number, toRow = row, toOffset = offset): void {
+    const at = (r: number, o: number) => this.lines[r]!.pos + 1 + o;
+    this.view.focused = true;
+    this.view.dispatch(this.state.tr.setSelection(TextSelection.create(this.state.doc, at(row, offset), at(toRow, toOffset))));
+  }
+
+  type(text: string): void {
+    this.view.focused = true;
+    for (const char of text) this.view.dispatch(this.state.tr.insertText(char));
+  }
+
+  enter(): void {
+    const tr = this.state.tr;
+    if (!tr.selection.empty) tr.deleteSelection();
+    const { $from } = tr.selection;
+    if ($from.parentOffset === $from.parent.content.size) {
+      const after = $from.after(1);
+      tr.insert(after, schema.nodes.line!.create({ element: $from.parent.attrs.element === 'sceneHeading' ? 'action' : $from.parent.attrs.element }));
+      tr.setSelection(TextSelection.create(tr.doc, after + 1));
+    } else tr.split($from.pos);
+    this.undo.pause();
+    this.view.dispatch(tr);
+  }
+
+  backspace(): void {
+    const { tr } = this.state;
+    const { $from, empty } = tr.selection;
+    if (!empty) tr.deleteSelection();
+    else if ($from.parentOffset > 0) tr.delete($from.pos - 1, $from.pos);
+    else if ($from.index(0) > 0) {
+      const above = this.state.doc.child($from.index(0) - 1);
+      if (above.content.size) tr.join($from.before(1));
+      else tr.delete($from.before(1) - above.nodeSize, $from.before(1));
+    } else return;
+    this.view.dispatch(tr);
+  }
+
+  setElement(element: ElementType): void {
+    const { $from } = this.state.selection;
+    this.view.dispatch(this.state.tr.setNodeAttribute($from.before(1), 'element', element));
+  }
+
+  /** Switch bold, italic or underline on or off for what is selected. */
+  mark(name: MarkName): void {
+    const { from, to } = this.state.selection;
+    const type = schema.marks[name]!;
+    const { tr } = this.state;
+    if (this.state.doc.rangeHasMark(from, to, type)) tr.removeMark(from, to, type);
+    else tr.addMark(from, to, type.create());
+    this.view.dispatch(tr);
+  }
+
+  /** Copy what is selected; the result can be given to `insert`. */
+  copy(): Copied {
+    this.binding.clip(this.state);
+    const { $from, $to } = this.state.selection;
+    const slice = this.state.selection.content();
+    return { slice, whole: slice.content.childCount === 1 && $from.parentOffset === 0 && $to.parentOffset === $to.parent.content.size };
+  }
+
+  /** Put copied text in place of what is selected. */
+  insert({ slice, whole }: Copied): void {
+    this.view.dispatch(pasteLines(this.state, slice, FEATURE_PROFILE, whole));
+  }
+
+  /** Cut what is selected, as a browser does it. */
+  cutSelected(): Copied {
+    const copied = this.copy();
+    this.view.dispatch(this.state.tr.deleteSelection().setMeta('uiEvent', 'cut'));
+    return copied;
+  }
+
+  /**
+   * Take whole lines out; the result can be given to `paste`. They are selected up to the beginning of
+   * the next line, or only to the end of the last one: then an empty line stays (`leaves`).
+   */
+  cut(row: number, count = 1, leaves = false): PmNode[] {
+    const lines = allLines(this.state.doc).slice(row, row + count);
+    const last = lines[lines.length - 1]!;
+    if (lines.length === this.state.doc.childCount) return [];
+    if (leaves || row + count >= this.state.doc.childCount) this.goTo(row, 0, row + lines.length - 1, last.node.content.size);
+    else this.goTo(row, 0, row + count, 0);
+    if (leaves) this.cutSelected();
+    else {
+      this.binding.clip(this.state);
+      this.view.dispatch(this.state.tr.delete(lines[0]!.pos, last.pos + last.node.nodeSize));
+    }
+    return lines.map((l) => l.node);
+  }
+
+  /** Paste whole lines in front of a line, or in place of it when it is empty. */
+  paste(row: number, nodes: PmNode[]): void {
+    if (!nodes.length) return;
+    const there = this.lines[row];
+    if (!there) {
+      const pos = this.state.doc.content.size;
+      const tr = this.state.tr.insert(pos, nodes);
+      // Afterwards nothing is selected any more.
+      if (!this.state.selection.empty) tr.setSelection(TextSelection.create(tr.doc, pos + 1));
+      return this.view.dispatch(tr);
+    }
+    this.goTo(row, 0);
+    const lines = there.text ? [...nodes, schema.nodes.line!.create()] : nodes;
+    this.insert({ slice: new Slice(Fragment.from(lines), 1, 1), whole: true });
+  }
+
+  /** Ids of a scene's lines, given the row of its heading. */
+  scene(row: number): string[] {
+    const { lines } = this;
+    let end = row + 1;
+    while (end < lines.length && lines[end]!.element !== 'sceneHeading') end++;
+    return lines.slice(row, end).flatMap((l) => (l.id ? [l.id] : []));
+  }
+
+  /** Drag the scene whose heading is in `row` to stand after another line (null = the top). */
+  dragScene(row: number, after: string | null): void {
+    const ids = this.scene(row);
+    this.undo.run((pen) => pen.move(ids, after));
+  }
+}
+
+export class Room {
+  readonly doc = new Y.Doc();
+  readonly script = new ScriptDoc(this.doc);
+  readonly people: Person[] = [];
+
+  /** `tidies`: whether the server tidies up right after a change. It always does when everything has arrived. */
+  constructor(lines: readonly ScriptLine[] = [], tidies = () => false) {
+    if (lines.length) this.doc.transact(() => new Pen(this.script, null, 'placed').rewrite(lines));
+    this.doc.on('afterAllTransactions', () => {
+      if (isUntidy(this.script) && tidies()) this.tidy();
+    });
+    this.doc.on('update', (update: Uint8Array, origin: unknown) => {
+      for (const person of this.people) if (person.online && person !== origin) person.fromServer.push(update);
+    });
+  }
+
+  /** `client` is the person's Yjs id; it decides the order of things written at the same moment. */
+  join(name: string, client?: number): Person {
+    const person = new Person(name, this, client);
+    this.people.push(person);
+    person.connect();
+    this.settle();
+    return person;
+  }
+
+  /** What the server does by itself now and then. Nobody may see anything of it. */
+  tidy(): void {
+    const before = JSON.stringify(this.script.read());
+    this.doc.transact(() => tidy(this.script), 'tidy');
+    if (JSON.stringify(this.script.read()) !== before) throw new Error(`tidying changed the script: ${before}  →  ${JSON.stringify(this.script.read())}`);
+    if (isUntidy(this.script)) throw new Error('tidying left something untidy');
+  }
+
+  /** Deliver everything that is on its way. Repairs must come to rest: two programs may never keep correcting each other. */
+  settle(): void {
+    let answers = 0;
+    for (let busy = true; busy; ) {
+      busy = false;
+      for (const person of this.people) {
+        while (person.send()) busy = true;
+        const before = person.toServer.length;
+        while (person.receive()) busy = true;
+        if (person.toServer.length > before && ++answers > 25) throw new Error('repairs never come to rest');
+      }
+      if (!busy && isUntidy(this.script)) {
+        this.tidy();
+        busy = true;
+      }
+    }
+  }
+
+  /** What everybody keeps up to date must be the same as what they would find by reading everything afresh. */
+  check(): void {
+    for (const script of [this.script, ...this.people.map((p) => p.script)]) {
+      const told = (s: ScriptDoc) => {
+        const { lines, segments, order } = s.layout();
+        return JSON.stringify([
+          lines.map(({ id, element, runs, ids, parts }) => [id, element, runs, ids, parts.map((p) => [p.id, p.offset])]),
+          segments.map((p) => [p.id, p.off, p.twin, p.goneWith?.id, p.extra, p.marks, p.index, p.line?.id]),
+          order.map((p) => [p.id, p.place]),
+        ]);
+      };
+      const reader = new ScriptDoc(script.doc);
+      const [kept, fresh] = [told(script), told(reader)];
+      reader.destroy();
+      if (kept !== fresh) throw new Error(`the layout is out of date: ${kept}\n≠ ${fresh}`);
+    }
+  }
+
+  get text(): string {
+    return this.script.read().map((l) => runsText(l.runs)).join(' / ');
+  }
+}
+
+export const L = (id: string, text: string, element: ElementType = 'action'): ScriptLine => ({ id, element, runs: text ? [{ text }] : [] });

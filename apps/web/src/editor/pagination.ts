@@ -4,6 +4,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/p
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { paginate, type FormatProfile, type PaginationResult, type WrappedLine } from '@writers-room/shared';
 import { docBlocks } from './blocks';
+import { keepSteady } from './steady';
 
 export type ViewMode = 'page' | 'draft';
 
@@ -124,7 +125,7 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
           if (st?.dirty && !timer) {
             timer = setTimeout(() => {
               timer = null;
-              v.dispatch(v.state.tr.setMeta(paginationKey, { recompute: true }).setMeta('addToHistory', false));
+              keepSteady(v, () => v.dispatch(v.state.tr.setMeta(paginationKey, { recompute: true }).setMeta('addToHistory', false)));
             }, RECOMPUTE_DELAY_MS);
           }
           if (!st?.dirty) fill(v);

@@ -1,47 +1,75 @@
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
+import type { AddressInfo } from 'node:net';
+import type { ProjectDetail } from '@writers-room/shared';
 import { buildApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import { createDb, resetDatabase, type Db } from '../src/db';
+import { LiveScripts, type LiveOptions } from '../src/live';
 import { MemoryMailer } from '../src/mail';
 import { createUser } from '../src/users';
-import { createCollabServer } from '../src/collab';
 
 export const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:5433/writers_room_test';
 
 export interface TestContext {
   app: FastifyInstance;
-  collab: ReturnType<typeof createCollabServer>;
+  live: LiveScripts;
   db: Db;
   mailer: MemoryMailer;
   appOrigin: string;
+  /** What the live part had to complain about. A test that expects this takes it out again. */
+  complaints: string[];
+  /** The port that WebSockets connect to. */
+  port(): Promise<number>;
   close(): Promise<void>;
 }
 
-export async function createTestApp(): Promise<TestContext> {
+export interface TestAppOptions {
+  live?: Partial<LiveOptions>;
+  env?: Record<string, string>;
+  keepData?: boolean;
+  /** Count requests, as in real life. */
+  rateLimit?: boolean;
+}
+
+export async function createTestApp({ live: liveOptions, env, keepData = false, rateLimit = false }: TestAppOptions = {}): Promise<TestContext> {
   const config = loadConfig({
     NODE_ENV: 'test',
     DATABASE_URL: TEST_DATABASE_URL,
     SESSION_SECRET: 'test-secret-test-secret-test-secret',
     APP_ORIGIN: 'http://localhost:5173',
     MAIL_TRANSPORT: 'memory',
+    ...env,
   });
   const db = createDb(config.DATABASE_URL);
-  await resetDatabase(db);
+  if (!keepData) await resetDatabase(db);
   const mailer = new MemoryMailer();
-  const collab = createCollabServer({ config, db }, { debounce: 50, maxDebounce: 100, quiet: true, snapshotIntervalMs: 300, snapshotCheckMs: 100 });
-  const app = await buildApp({ config, db, mailer, rateLimit: false, collab }, { logger: false });
+  const complaints: string[] = [];
+  const live = new LiveScripts(db, {
+    debounce: 50,
+    maxDebounce: 100,
+    retries: [50],
+    log: (message, error) => complaints.push(error instanceof Error ? `${message}: ${error.message}` : message),
+    ...liveOptions,
+  });
+  const app = await buildApp({ config, db, mailer, rateLimit, live }, { logger: false });
   await app.ready();
+  let listening: Promise<unknown> | null = null;
   return {
     app,
     db,
     mailer,
+    live,
+    complaints,
     appOrigin: config.APP_ORIGIN,
-    collab,
+    port: async () => {
+      await (listening ??= app.listen({ port: 0, host: '127.0.0.1' }));
+      return (app.server.address() as AddressInfo).port;
+    },
     close: async () => {
-      collab.stopSnapshots();
-      collab.closeConnections();
+      await live.stop(1_000);
       await app.close();
       await db.end();
+      if (complaints.length) throw new Error(`Unexpected complaints:\n${complaints.join('\n')}`);
     },
   };
 }
@@ -50,23 +78,32 @@ export async function createTestApp(): Promise<TestContext> {
 export function cookieFrom(res: LightMyRequestResponse): string {
   const header = res.headers['set-cookie'];
   const list = Array.isArray(header) ? header : header ? [header] : [];
-  const session = list.find((c) => c.startsWith('wr_session='));
+  const session = list.find((c) => /^(__Host-)?wr_session=[^;]/.test(c));
   if (!session) throw new Error('No session cookie in response');
   return session.split(';')[0]!;
 }
 
-export async function makeUser(ctx: TestContext, email: string, name = email.split('@')[0]!, password = 'password123') {
-  const user = await createUser(ctx.db, { email, name, password });
+export type TestUser = Awaited<ReturnType<typeof makeUser>>;
+
+export async function signIn(ctx: TestContext, email: string, password = 'password123'): Promise<string> {
   const res = await ctx.app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { email, password } });
   if (res.statusCode !== 200) throw new Error(`sign-in failed: ${res.body}`);
-  return { ...user, password, cookie: cookieFrom(res) };
+  return cookieFrom(res);
+}
+
+export async function makeUser(ctx: TestContext, email: string, name = email.split('@')[0]!, password = 'password123') {
+  const user = await createUser(ctx.db, { email, name, password });
+  return { ...user, password, cookie: await signIn(ctx, email, password) };
 }
 
 export async function createProject(ctx: TestContext, cookie: string, title = 'Untitled', formatProfile = 'feature') {
   const res = await ctx.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie }, payload: { title, formatProfile } });
   if (res.statusCode !== 201) throw new Error(`create project failed: ${res.body}`);
-  return res.json().project as { id: string; title: string };
+  return res.json().project as ProjectDetail;
 }
+
+export const addMember = (ctx: TestContext, projectId: string, userId: string, role: string) =>
+  ctx.db.query('insert into project_members (project_id, user_id, role) values ($1, $2, $3)', [projectId, userId, role]);
 
 /** Pull the token out of the last emailed link, e.g. .../invite/<token> or .../reset-password/<token>. */
 export function tokenFromMail(ctx: TestContext, pathPart: 'invite' | 'reset-password'): string {
@@ -75,4 +112,22 @@ export function tokenFromMail(ctx: TestContext, pathPart: 'invite' | 'reset-pass
   const match = mail.text.match(new RegExp(`${ctx.appOrigin}/${pathPart}/([A-Za-z0-9_-]+)`));
   if (!match) throw new Error(`No ${pathPart} link in mail:\n${mail.text}`);
   return match[1]!;
+}
+
+export const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export async function until(what: string, condition: () => unknown, ms = 5_000): Promise<void> {
+  const start = Date.now();
+  while (!(await condition())) {
+    if (Date.now() - start > ms) throw new Error(`Waited in vain until ${what}`);
+    await wait(10);
+  }
+}
+
+/** The database refuses statements like this until the returned function is called. */
+export function refuseQueries(ctx: TestContext, like: RegExp): () => void {
+  const { query } = ctx.db;
+  const refusing = (...args: Parameters<typeof query>) => (like.test(String(args[0])) ? Promise.reject(new Error('no space left on device')) : query.apply(ctx.db, args));
+  ctx.db.query = refusing as unknown as typeof query;
+  return () => void (ctx.db.query = query);
 }

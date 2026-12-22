@@ -2,18 +2,26 @@ import { useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import { extractCharacters, extractLocations } from '@writers-room/shared';
-import { docBlocks, moveScene, renameCharacter, sceneRanges } from './blocks';
+import { docBlocks, renameCharacter, sceneMove, sceneRanges } from './blocks';
 import { paginationKey } from './pagination';
 import type { Collaborator } from './presence';
+import type { ScriptUndo } from './sync/undo';
 import { initials } from '../lib/time';
 
 type Tab = 'scenes' | 'characters' | 'locations';
 
-export function Sidebar({ editor, canEdit, people = [] }: { editor: Editor | null; canEdit: boolean; people?: Collaborator[] }) {
-  const [tab, setTab] = useState<Tab>('scenes');
-  const [drag, setDrag] = useState<{ from: number; over: number | null; after: boolean }>({ from: -1, over: null, after: false });
+/** Scenes are told by the line of their heading, because colleagues can change the list meanwhile. */
+interface Drag {
+  scene: string;
+  over: string | null;
+  after: boolean;
+}
 
-  if (!editor) return <aside className="sidebar" />;
+export function Sidebar({ editor, undo, loaded, canEdit, people }: { editor: Editor | null; undo: ScriptUndo; loaded: boolean; canEdit: boolean; people: readonly Collaborator[] }) {
+  const [tab, setTab] = useState<Tab>('scenes');
+  const [drag, setDrag] = useState<Drag | null>(null);
+
+  if (!editor || !loaded) return <aside className="sidebar" />;
   const { blocks } = docBlocks(editor.state.doc);
   const scenes = sceneRanges(editor.state.doc);
   const pagination = paginationKey.getState(editor.state)?.result;
@@ -26,16 +34,10 @@ export function Sidebar({ editor, canEdit, people = [] }: { editor: Editor | nul
     editor.view.focus();
   };
 
-  const drop = (to: number, after: boolean) => {
-    const from = drag.from;
-    setDrag({ from: -1, over: null, after: false });
-    if (from < 0) return;
-    let target = after ? to : to - 1;
-    if (from < to) target = after ? to : to - 1;
-    else target = after ? to + 1 : to;
-    if (target === from) return;
-    const tr = moveScene(editor.state, from, target);
-    if (tr) editor.view.dispatch(tr.scrollIntoView());
+  const drop = (target: string, { scene, after }: Drag) => {
+    setDrag(null);
+    const move = sceneMove(editor.state.doc, scene, target, after ? 'after' : 'before');
+    if (move) undo.run((pen) => pen.move(move.lines, move.behind));
   };
 
   return (
@@ -54,26 +56,26 @@ export function Sidebar({ editor, canEdit, people = [] }: { editor: Editor | nul
           ) : (
             scenes.map((s, i) => (
               <div
-                key={`${s.from}-${s.number}`}
-                className={`scene-item${i === activeScene ? ' active' : ''}${drag.over === i ? (drag.after ? ' drop-after' : ' drop-before') : ''}`}
+                key={s.id ?? 'new'}
+                className={`scene-item${i === activeScene ? ' active' : ''}${drag && drag.over === s.id ? (drag.after ? ' drop-after' : ' drop-before') : ''}`}
                 onClick={() => jump(s.from)}
-                draggable={canEdit}
+                draggable={canEdit && s.id !== null}
                 onDragStart={(e) => {
-                  setDrag({ from: i, over: null, after: false });
+                  if (s.id) setDrag({ scene: s.id, over: null, after: false });
                   e.dataTransfer.effectAllowed = 'move';
                 }}
                 onDragOver={(e) => {
-                  if (drag.from < 0) return;
+                  if (!drag || !s.id) return;
                   e.preventDefault();
                   const rect = e.currentTarget.getBoundingClientRect();
                   const after = e.clientY > rect.top + rect.height / 2;
-                  if (drag.over !== i || drag.after !== after) setDrag({ ...drag, over: i, after });
+                  if (drag.over !== s.id || drag.after !== after) setDrag({ ...drag, over: s.id, after });
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
-                  drop(i, drag.after);
+                  if (drag && s.id) drop(s.id, drag);
                 }}
-                onDragEnd={() => setDrag({ from: -1, over: null, after: false })}
+                onDragEnd={() => setDrag(null)}
                 title={canEdit ? 'Click to jump, drag to reorder' : 'Click to jump'}
               >
                 <span className="num">{s.number}</span>
@@ -114,7 +116,10 @@ export function Sidebar({ editor, canEdit, people = [] }: { editor: Editor | nul
                       const next = prompt(`Rename ${c.name} everywhere in the script to:`, c.name);
                       if (!next || next.trim().toUpperCase() === c.name) return;
                       const tr = renameCharacter(editor.state, c.name, next.trim());
-                      if (tr) editor.view.dispatch(tr);
+                      if (!tr) return;
+                      undo.pause();
+                      editor.view.dispatch(tr);
+                      undo.pause();
                     }}
                   >
                     Rename

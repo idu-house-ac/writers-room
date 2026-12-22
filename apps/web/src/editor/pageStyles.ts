@@ -15,8 +15,9 @@ export function profileCss(profile: FormatProfile): string {
 }`);
   for (const type of ELEMENT_TYPES) {
     const r = profile.elements[type];
-    lines.push(`.paper .el-${type} { margin-left: ${r.leftIn}in; width: ${r.widthIn}in; text-align: ${r.align}; margin-top: calc(${r.blankLinesBefore} * var(--line)); }`);
+    lines.push(`.paper .el-${type} { margin-left: ${r.leftIn}in; width: ${r.widthIn}in; text-align: ${r.align}; margin-top: calc(${r.blankLinesBefore} * var(--line));${r.textCase === 'upper' ? ' text-transform: uppercase;' : ''} }`);
     // Page gaps inside a block must span the full paper width; CONT'D cues sit at the character indent.
+    // Capitals are shown, not stored: see shownText() in the shared package, which measures them.
     lines.push(`.paper .el-${type} .pb-gap { margin-left: ${-r.leftIn}in; width: var(--page-width); }`);
     lines.push(`.paper .el-${type} .pb-contd { margin-left: ${profile.elements.character.leftIn - r.leftIn}in; width: ${profile.elements.character.widthIn}in; }`);
   }

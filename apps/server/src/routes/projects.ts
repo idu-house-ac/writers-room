@@ -12,16 +12,17 @@ import {
   type Role,
   type UserSummary,
 } from '@writers-room/shared';
+import type { ScriptLine } from '@writers-room/shared/script';
 import type { AppContext } from '../app';
 import { hashToken, randomToken } from '../auth/password';
-import type { Queryable } from '../db';
+import { withTransaction, type Queryable } from '../db';
 import { badRequest, conflict, notFound, parseBody } from '../errors';
 import { inviteEmail } from '../mail';
-import { loadDoc, mergeDoc } from '../docs';
-import { notify } from './comments';
+import { newScript, pageCountOf, stateOf } from '../docs';
 import { requireUser } from '../plugins/auth';
 import { requireAction } from '../permissions';
 import { findUserByEmail, normaliseEmail } from '../users';
+import { notify } from './comments';
 
 const INVITE_DAYS = 7;
 
@@ -38,14 +39,15 @@ interface ProjectRow {
   archived_at: Date | null;
   my_role: Role;
   last_editor: UserSummary | null;
-  page_count: number | null;
+  page_count: number;
+  edition: string;
   members: (UserSummary & { role: Role; addedAt: string })[];
 }
 
 const PROJECT_SELECT = `
   select p.id, p.title, p.format_profile, p.created_at, p.updated_at, p.archived_at,
          me.role as my_role,
-         d.page_count,
+         d.page_count, d.edition,
          case when ue.id is null then null else
            json_build_object('id', ue.id, 'name', ue.name, 'email', ue.email, 'avatarUrl', ue.avatar_url, 'colour', ue.colour)
          end as last_editor,
@@ -57,7 +59,7 @@ const PROJECT_SELECT = `
             where m.project_id = p.id), '[]'::json) as members
     from projects p
     join project_members me on me.project_id = p.id and me.user_id = $1
-    left join project_docs d on d.project_id = p.id
+    join project_docs d on d.project_id = p.id
     left join users ue on ue.id = coalesce(p.updated_by, p.created_by)`;
 
 function toSummary(row: ProjectRow): ProjectSummary {
@@ -75,11 +77,26 @@ function toSummary(row: ProjectRow): ProjectSummary {
   };
 }
 
-async function loadProject(db: Queryable, projectId: string, userId: string): Promise<ProjectSummary> {
+async function loadProject(db: Queryable, projectId: string, userId: string): Promise<ProjectDetail> {
   const { rows } = await db.query<ProjectRow>(`${PROJECT_SELECT} where p.id = $2`, [userId, projectId]);
   const row = rows[0];
   if (!row) throw notFound('Project not found.');
-  return toSummary(row);
+  return { ...toSummary(row), edition: row.edition, invites: row.my_role === 'owner' ? await loadPendingInvites(db, projectId) : [] };
+}
+
+/** A new project belongs to whoever makes it. It has a script from the beginning. */
+function createProject(ctx: AppContext, userId: string, project: { title: string; formatProfile: FormatProfileId }, lines: readonly ScriptLine[] = []): Promise<ProjectDetail> {
+  return withTransaction(ctx.db, async (tx) => {
+    const { rows } = await tx.query<{ id: string }>(`insert into projects (title, format_profile, created_by, updated_by) values ($1, $2, $3, $3) returning id`, [
+      project.title,
+      project.formatProfile,
+      userId,
+    ]);
+    const { id } = rows[0]!;
+    await tx.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, userId]);
+    await tx.query('insert into project_docs (project_id, crdt_state, page_count) values ($1, $2, $3)', [id, Buffer.from(stateOf(newScript(lines))), pageCountOf(lines, project.formatProfile)]);
+    return loadProject(tx, id, userId);
+  });
 }
 
 interface InviteRow {
@@ -130,6 +147,24 @@ async function sendInvite(ctx: AppContext, invite: { id: string; email: string; 
   return `${ctx.config.APP_ORIGIN}/invite/${token}`;
 }
 
+/** The role somebody has now, with the members of the project held as they are until the transaction is over. */
+async function memberRole(tx: Queryable, projectId: string, userId: string): Promise<Role> {
+  await tx.query('select 1 from projects where id = $1 for update', [projectId]);
+  const { rows } = await tx.query<{ role: Role }>('select role from project_members where project_id = $1 and user_id = $2', [projectId, userId]);
+  if (!rows[0]) throw notFound('That person is not a member of this project.');
+  return rows[0].role;
+}
+
+/** Whoever has to go, or is no longer an Owner, must not come back in through an invitation that is still open. */
+async function withdrawInvites(tx: Queryable, projectId: string, userId: string, sentByThem: boolean): Promise<void> {
+  await tx.query(
+    `update invites set revoked_at = now()
+      where project_id = $1 and accepted_at is null and revoked_at is null
+        and (email = (select email from users where id = $2) or ($3 and invited_by = $2))`,
+    [projectId, userId, sentByThem],
+  );
+}
+
 async function assertNotLastOwner(db: Queryable, projectId: string, userId: string) {
   const { rows } = await db.query<{ n: string }>(
     `select count(*)::text as n from project_members where project_id = $1 and role = 'owner' and user_id <> $2`,
@@ -155,25 +190,13 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post('/projects', async (request, reply) => {
     const user = requireUser(request);
     const body = parseBody(z.object({ title: titleSchema, formatProfile: z.enum(FORMAT_PROFILES) }), request.body);
-    const { rows } = await ctx.db.query<{ id: string }>(
-      `insert into projects (title, format_profile, created_by, updated_by) values ($1, $2, $3, $3) returning id`,
-      [body.title, body.formatProfile, user.id],
-    );
-    const id = rows[0]!.id;
-    await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, user.id]);
     reply.code(201);
-    return { project: await loadProject(ctx.db, id, user.id) };
+    return { project: await createProject(ctx, user.id, body) };
   });
 
   app.get<IdParams>('/projects/:id', async (request) => {
     const user = requireUser(request);
-    const role = await requireAction(ctx.db, request.params.id, user.id, 'read');
-    const project = await loadProject(ctx.db, request.params.id, user.id);
-    const detail: ProjectDetail = {
-      ...project,
-      invites: role === 'owner' ? await loadPendingInvites(ctx.db, project.id) : [],
-    };
-    return { project: detail };
+    return { project: await loadProject(ctx.db, request.params.id, user.id) };
   });
 
   app.patch<IdParams>('/projects/:id', async (request) => {
@@ -202,83 +225,48 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     return { project: await loadProject(ctx.db, request.params.id, user.id) };
   });
 
-  // Duplicate copies the project record and makes the caller its Owner.
-  // The script document does not exist until M1; copying it is added there.
+  // A copy has the script as it reads now, not its history or what was taken out of it. It belongs to whoever makes it.
   app.post<IdParams>('/projects/:id/duplicate', async (request, reply) => {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'duplicate');
     const source = await loadProject(ctx.db, request.params.id, user.id);
-    const { rows } = await ctx.db.query<{ id: string }>(
-      `insert into projects (title, format_profile, created_by, updated_by) values ($1, $2, $3, $3) returning id`,
-      [`${source.title} (copy)`, source.formatProfile, user.id],
-    );
-    const id = rows[0]!.id;
-    await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, user.id]);
-    await ctx.db.query(
-      `insert into project_docs (project_id, crdt_state, page_count) select $2, crdt_state, page_count from project_docs where project_id = $1`,
-      [request.params.id, id],
-    );
+    const { lines } = await ctx.live.read(source.id);
     reply.code(201);
-    return { project: await loadProject(ctx.db, id, user.id) };
-  });
-
-  // ---- Script document (Yjs binary) ----
-
-  app.get<IdParams>('/projects/:id/doc', async (request, reply) => {
-    const user = requireUser(request);
-    await requireAction(ctx.db, request.params.id, user.id, 'read');
-    const doc = await loadDoc(ctx.db, request.params.id);
-    reply.header('content-type', 'application/octet-stream');
-    reply.header('cache-control', 'no-store');
-    reply.header('x-page-count', String(doc?.pageCount ?? 0));
-    reply.header('x-state-vector', doc ? Buffer.from(doc.stateVector).toString('base64') : '');
-    return reply.send(doc ? Buffer.from(doc.state) : Buffer.alloc(0));
-  });
-
-  app.put<IdParams>('/projects/:id/doc', { bodyLimit: 64 * 1024 * 1024 }, async (request) => {
-    const user = requireUser(request);
-    await requireAction(ctx.db, request.params.id, user.id, 'edit');
-    const body = request.body;
-    if (!Buffer.isBuffer(body) || body.length === 0) throw badRequest('Send the Yjs update as application/octet-stream.');
-    const project = await loadProject(ctx.db, request.params.id, user.id);
-    const doc = await mergeDoc(ctx.db, project.id, new Uint8Array(body), project.formatProfile, user.id);
-    return { pageCount: doc.pageCount, stateVector: Buffer.from(doc.stateVector).toString('base64') };
+    return { project: await createProject(ctx, user.id, { title: `${source.title} (copy)`, formatProfile: source.formatProfile }, lines) };
   });
 
   // ---- Members ----
 
   app.patch<{ Params: { id: string; userId: string } }>('/projects/:id/members/:userId', async (request) => {
     const user = requireUser(request);
-    await requireAction(ctx.db, request.params.id, user.id, 'manage_members');
-    const body = parseBody(z.object({ role: roleSchema }), request.body);
-    const { rows } = await ctx.db.query<{ role: Role }>(
-      'select role from project_members where project_id = $1 and user_id = $2',
-      [request.params.id, request.params.userId],
-    );
-    if (!rows[0]) throw notFound('That person is not a member of this project.');
-    if (rows[0].role === 'owner' && body.role !== 'owner') await assertNotLastOwner(ctx.db, request.params.id, request.params.userId);
-    await ctx.db.query('update project_members set role = $3 where project_id = $1 and user_id = $2', [
-      request.params.id,
-      request.params.userId,
-      body.role,
-    ]);
-    return { project: await loadProject(ctx.db, request.params.id, user.id) };
+    const { id, userId } = request.params;
+    await requireAction(ctx.db, id, user.id, 'manage_members');
+    const { role } = parseBody(z.object({ role: roleSchema }), request.body);
+    await withTransaction(ctx.db, async (tx) => {
+      if ((await memberRole(tx, id, userId)) === 'owner' && role !== 'owner') {
+        await assertNotLastOwner(tx, id, userId);
+        await withdrawInvites(tx, id, userId, true);
+      }
+      await tx.query('update project_members set role = $3 where project_id = $1 and user_id = $2', [id, userId, role]);
+    });
+    await ctx.live.recheck({ projectId: id, userId });
+    return { project: await loadProject(ctx.db, id, user.id) };
   });
 
   // Owners remove anyone; anyone may remove themselves (leave), unless they are the last Owner.
   app.delete<{ Params: { id: string; userId: string } }>('/projects/:id/members/:userId', async (request, reply) => {
     const user = requireUser(request);
-    const leaving = request.params.userId === user.id;
-    await requireAction(ctx.db, request.params.id, user.id, leaving ? 'read' : 'manage_members');
-    const { rows } = await ctx.db.query<{ role: Role }>(
-      'select role from project_members where project_id = $1 and user_id = $2',
-      [request.params.id, request.params.userId],
-    );
-    if (!rows[0]) throw notFound('That person is not a member of this project.');
-    if (rows[0].role === 'owner') await assertNotLastOwner(ctx.db, request.params.id, request.params.userId);
-    await ctx.db.query('delete from project_members where project_id = $1 and user_id = $2', [request.params.id, request.params.userId]);
+    const { id, userId } = request.params;
+    const leaving = userId === user.id;
+    await requireAction(ctx.db, id, user.id, leaving ? 'read' : 'manage_members');
+    await withTransaction(ctx.db, async (tx) => {
+      if ((await memberRole(tx, id, userId)) === 'owner') await assertNotLastOwner(tx, id, userId);
+      await withdrawInvites(tx, id, userId, !leaving);
+      await tx.query('delete from project_members where project_id = $1 and user_id = $2', [id, userId]);
+    });
+    await ctx.live.recheck({ projectId: id, userId });
     if (leaving) return reply.code(204).send();
-    return { project: await loadProject(ctx.db, request.params.id, user.id) };
+    return { project: await loadProject(ctx.db, id, user.id) };
   });
 
   // ---- Invites (Owner only) ----

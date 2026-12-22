@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
+import type { Transaction } from '@tiptap/pm/state';
 import { replaceAll, replaceCurrent, searchKey, setSearch, stepSearch } from './search';
+import type { ScriptUndo } from './sync/undo';
 
-export function FindBar({ editor, canEdit, onClose }: { editor: Editor | null; canEdit: boolean; onClose: () => void }) {
+export function FindBar({ editor, undo, canEdit, onClose }: { editor: Editor | null; undo: ScriptUndo; canEdit: boolean; onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -21,6 +23,13 @@ export function FindBar({ editor, canEdit, onClose }: { editor: Editor | null; c
     if (editor) editor.view.dispatch(setSearch(editor.state.tr, q));
   };
   const step = (n: number) => editor && editor.view.dispatch(stepSearch(editor.state, n));
+  /** Each press of Replace is one step for Undo. */
+  const replace = (tr: Transaction | null | undefined) => {
+    if (!editor || !tr) return;
+    undo.pause();
+    editor.view.dispatch(tr);
+    undo.pause();
+  };
 
   return (
     <div className="findbar" role="search">
@@ -55,22 +64,14 @@ export function FindBar({ editor, canEdit, onClose }: { editor: Editor | null; c
           <button
             className="btn btn-sm"
             disabled={!total}
-            onClick={() => {
-              if (!editor) return;
-              const tr = replaceCurrent(editor.state, replacement);
-              if (tr) editor.view.dispatch(tr);
-            }}
+            onClick={() => replace(editor && replaceCurrent(editor.state, replacement))}
           >
             Replace
           </button>
           <button
             className="btn btn-sm"
             disabled={!total}
-            onClick={() => {
-              if (!editor) return;
-              const tr = replaceAll(editor.state, replacement);
-              if (tr) editor.view.dispatch(tr);
-            }}
+            onClick={() => replace(editor && replaceAll(editor.state, replacement))}
           >
             Replace all
           </button>

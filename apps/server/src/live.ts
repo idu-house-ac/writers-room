@@ -1,0 +1,541 @@
+// The scripts that people have open right now. There is one shared document per script, which
+// Hocuspocus keeps the same in all browsers over WebSockets at /collab. This decides who is let in
+// and for how long, stores what is written and says so when it is stored, and takes the automatic
+// versions.
+import { Hocuspocus, isTransactionOrigin, type Connection, type Document, type LocalTransactionOrigin } from '@hocuspocus/server';
+import type { WebSocket } from 'ws';
+import * as Y from 'yjs';
+import { z } from 'zod';
+import { can, type FormatProfileId, type LiveMessage, type LiveRefusal, type Role, type UserSummary } from '@writers-room/shared';
+import { isUntidy, Pen, SCRIPT_FORMAT, ScriptDoc, tidy, type ScriptLine } from '@writers-room/shared/script';
+import { reattachComments } from './anchors';
+import type { Db } from './db';
+import { loadScript, pageCountOf, stateOf, storeScript } from './docs';
+import { replaceLines, takeSnapshot, withIds, type Version } from './snapshots';
+
+export interface LiveOptions {
+  /** Changes are stored when nobody has written for this long, and at the latest after `maxDebounce`. */
+  debounce: number;
+  maxDebounce: number;
+  /** While somebody is writing, there is an automatic version this often. */
+  versionEvery: number;
+  /** How often to look whether everybody may still be here, and whether a version is due. */
+  checkEvery: number;
+  /** How long to wait before storing is tried again, the first time, the second time and so on. */
+  retries: readonly number[];
+  log: (message: string, error?: unknown) => void;
+}
+
+const DEFAULTS: LiveOptions = {
+  debounce: 2_000,
+  maxDebounce: 10_000,
+  versionEvery: 10 * 60_000,
+  checkEvery: 60_000,
+  retries: [5_000, 10_000, 20_000, 30_000],
+  log: (message, error) => console.error(message, ...(error === undefined ? [] : [error])),
+};
+
+/** One page that has a script open. */
+interface Seat {
+  sessionId: string | null;
+  user: UserSummary;
+  role: Role;
+  /** The number under which this page says where its caret is. */
+  client: number | null;
+  /** The page asked to hear when everything up to its mark `n` is stored. For that the changes up to `at` must be. */
+  marks: { n: number; at: number }[];
+  /** The last mark that it was told of. */
+  told: number;
+  /** It was told that storing does not work. */
+  warned: boolean;
+}
+
+type Page = Connection<Seat>;
+
+interface Which {
+  sessionId?: string;
+  userId?: string;
+  projectId?: string;
+  page?: Page;
+}
+
+/** A script that is loaded. */
+interface Room {
+  readonly document: Document;
+  readonly script: ScriptDoc;
+  readonly edition: string;
+  readonly profile: FormatProfileId;
+  /** Its changes are counted. This many there have been, and this many are in the database. */
+  changes: number;
+  stored: number;
+  changedAt: number;
+  /** Who changed it last. */
+  editor: string | null;
+  /** How often storing has failed since it last worked. */
+  failures: number;
+  retry: NodeJS.Timeout | null;
+  /** This many were there at the last version. When that was, and who has written since. */
+  versioned: number;
+  versionAt: number;
+  authors: Set<string>;
+  /** This many were there when its comments were last looked after. */
+  commented: number;
+}
+
+const MARKS_KEPT = 1_000;
+/** The code with which a page is told to connect again. */
+const RESET = { code: 4205, reason: 'Reset Connection' };
+const RESTART = { code: 1012, reason: 'Restart' };
+
+/** Tidying changes nothing that anybody sees, and it is only done right before storing. */
+const TIDYING: LocalTransactionOrigin = { source: 'local', skipStoreHooks: true };
+
+const helloSchema = z.object({ v: z.number(), edition: z.string().max(100) });
+const markSchema = z.object({ mark: z.int().nonnegative() });
+const charSchema = z.tuple([z.int().nonnegative(), z.int().nonnegative()]).nullable();
+const pointSchema = z.object({ left: charSchema, right: charSchema });
+const cursorSchema = z.object({ anchor: pointSchema, head: pointSchema });
+
+function readJson<T>(schema: z.ZodType<T>, text: string): T | null {
+  try {
+    return schema.safeParse(JSON.parse(text)).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The page finds the reason in the refusal of its connection. */
+const refuse = (reason: LiveRefusal): Error => Object.assign(new Error(), { reason });
+
+const isId = (name: string) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name);
+
+const send = (page: Page, message: LiveMessage): void => page.sendStateless(JSON.stringify(message));
+
+export class LiveScripts {
+  private readonly server: Hocuspocus<Seat>;
+  private readonly rooms = new WeakMap<Y.Doc, Room>();
+  private readonly opts: LiveOptions;
+  private readonly timer: NodeJS.Timeout;
+  private looking = false;
+  private stopping = false;
+  /** Checks run one after the other, so that an old answer never comes after a newer one. */
+  private checks: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly db: Db,
+    opts: Partial<LiveOptions> = {},
+  ) {
+    this.opts = { ...DEFAULTS, ...opts };
+    this.server = new Hocuspocus<Seat>({
+      quiet: true,
+      debounce: this.opts.debounce,
+      maxDebounce: this.opts.maxDebounce,
+      onAuthenticate: ({ documentName, token, context, connectionConfig }) => this.letIn(documentName, token, context, connectionConfig),
+      connected: ({ connection }) => this.welcome(connection),
+      onLoadDocument: ({ document }) => this.load(document),
+      onStateless: async ({ connection, payload }) => this.onMark(connection, payload),
+      beforeHandleAwareness: async ({ connection, states, removedClients }) => this.checkPresence(connection, states, removedClients),
+      onStoreDocument: ({ document }) => this.write(this.rooms.get(document)!),
+      onDisconnect: async ({ document, clientsCount }) => {
+        if (!clientsCount) await this.leave(this.rooms.get(document)!);
+      },
+      // Whatever happens, words that are not stored stay in memory.
+      beforeUnloadDocument: async ({ document }) => {
+        const room = this.rooms.get(document)!;
+        if (room.stored < room.changes) throw new Error();
+      },
+    });
+    this.timer = setInterval(() => void this.look(), this.opts.checkEvery);
+    this.timer.unref();
+  }
+
+  /** The scripts that are loaded. */
+  private open(): Room[] {
+    return [...this.server.documents.values()].flatMap((document) => this.rooms.get(document) ?? []);
+  }
+
+  private pages(): Page[] {
+    return this.open().flatMap(({ document }) => document.getConnections() as Page[]);
+  }
+
+  private room(projectId: string): Room | undefined {
+    const document = this.server.documents.get(projectId);
+    return document && this.rooms.get(document);
+  }
+
+  // --- Who is let in, and for how long -------------------------------------------------------------
+
+  /** A WebSocket that was opened with this session. */
+  connect(socket: WebSocket, sessionId: string | null): void {
+    if (this.stopping) return socket.close(RESTART.code, RESTART.reason);
+    const seat: Partial<Seat> = { sessionId, client: null, marks: [], told: -1, warned: false };
+    const client = this.server.handleConnection(socket, new Request('http://localhost/collab'), seat as Seat);
+    socket.on('message', (data) => {
+      const { buffer, byteOffset, byteLength } = data as Buffer;
+      client.handleMessage(new Uint8Array(buffer, byteOffset, byteLength));
+    });
+    socket.on('close', (code, reason) => client.handleClose({ code, reason: reason.toString() }));
+    socket.on('pong', () => client.touch());
+  }
+
+  private async letIn(projectId: string, token: string, { sessionId }: Seat, connection: { readOnly: boolean }): Promise<Pick<Seat, 'user' | 'role'>> {
+    // Pages from before an update say something else here, and must not write in the way they know.
+    const hello = readJson(helloSchema, token);
+    if (hello?.v !== SCRIPT_FORMAT) throw refuse('update-required');
+    const { rows } = await this.db.query<UserSummary & { role: Role | null; edition: string | null }>(
+      `select u.id, u.name, u.email, u.avatar_url as "avatarUrl", u.colour, m.role, d.edition
+         from sessions s join users u on u.id = s.user_id
+         left join project_members m on m.user_id = u.id and m.project_id = $2
+         left join project_docs d on d.project_id = m.project_id
+        where s.id = $1 and s.expires_at > now()`,
+      // The name of the shared document. The same id written in another way would be another document.
+      [sessionId, isId(projectId) ? projectId : null],
+    );
+    if (!rows[0]) throw refuse('signed-out');
+    const { role, edition, ...user } = rows[0];
+    if (!role) throw refuse('no-access');
+    if (edition !== hello.edition) throw refuse('other-edition');
+    const room = this.room(projectId);
+    if (room && room.edition !== edition) {
+      this.putAside(room);
+      throw new Error('The script as it was before a backup was put back is still open');
+    }
+    connection.readOnly = !can(role, 'edit');
+    return { user, role };
+  }
+
+  private async welcome(page: Page): Promise<void> {
+    // The document may just have been put away, because the last page before this one was closed.
+    if (this.server.documents.get(page.document.name) !== page.document) return this.hangUp(page, RESET);
+    send(page, { type: 'role', role: page.context.role });
+    // What changed while it was being let in was not told to it.
+    await this.recheck({ page }).catch(this.notChecked);
+  }
+
+  private readonly notChecked = (error: unknown): void => this.opts.log('It could not be looked up whether everybody may still be here', error);
+
+  /**
+   * Look up again what people may do. Everything that takes something away from somebody calls this,
+   * and it is done for everybody every minute.
+   */
+  recheck(which: Which = {}): Promise<void> {
+    const check = this.checks.then(() => this.check(which));
+    this.checks = check.catch(() => undefined);
+    return check;
+  }
+
+  private async check(which: Which): Promise<void> {
+    const pages = this.pages().filter(
+      (page) =>
+        page === (which.page ?? page) &&
+        page.context.sessionId === (which.sessionId ?? page.context.sessionId) &&
+        page.context.user.id === (which.userId ?? page.context.user.id) &&
+        page.document.name === (which.projectId ?? page.document.name),
+    );
+    if (!pages.length) return;
+    const { rows } = await this.db.query<{ signed_in: boolean; role: Role | null }>(
+      `select s.id is not null as signed_in, m.role
+         from unnest($1::text[], $2::uuid[]) with ordinality as page(session_id, project_id, n)
+         left join sessions s on s.id = page.session_id and s.expires_at > now()
+         left join project_members m on m.user_id = s.user_id and m.project_id = page.project_id
+        order by page.n`,
+      [pages.map((page) => page.context.sessionId), pages.map((page) => page.document.name)],
+    );
+    rows.forEach(({ signed_in, role }, i) => {
+      const page = pages[i]!;
+      if (!signed_in) this.end(page, 'signed-out');
+      else if (!role) this.end(page, 'no-access');
+      else if (role !== page.context.role) {
+        page.context.role = role;
+        page.readOnly = !can(role, 'edit');
+        send(page, { type: 'role', role });
+      }
+    });
+  }
+
+  private end(page: Page, reason: LiveRefusal): void {
+    // What it has already sent is still read, but must not get into the script any more.
+    page.readOnly = true;
+    send(page, { type: 'ended', reason });
+    this.hangUp(page, RESET);
+  }
+
+  /** A backup was put back. What these pages have belongs to the script as it was before that. */
+  private putAside(room: Room): void {
+    room.stored = room.changes;
+    for (const page of room.document.getConnections() as Page[]) this.end(page, 'other-edition');
+  }
+
+  private hangUp(page: Page, event: typeof RESET): void {
+    page.close(event);
+    page.webSocket.close(event.code, event.reason);
+  }
+
+  /**
+   * What a page says about the person in front of it is shown to everybody else. The page only
+   * decides where the caret is; who it is, the server knows.
+   */
+  private checkPresence(page: Page | undefined, states: Map<number, Record<string, unknown>>, removed: Set<number>): void {
+    if (!page) return;
+    const { context: seat, document } = page;
+    const { id, name, colour } = seat.user;
+    const others = (document.getConnections() as Page[]).filter((other) => other !== page);
+    for (const client of [...states.keys(), ...removed]) {
+      seat.client ??= others.some(({ context }) => context.client === client && context.user.id !== id) ? null : client;
+      if (client === seat.client) continue;
+      states.delete(client);
+      removed.delete(client);
+    }
+    const client = seat.client;
+    const state = client !== null && states.get(client);
+    if (!state) return;
+    states.set(client, { user: { id, name, color: colour }, cursor: cursorSchema.safeParse(state.cursor).data ?? null });
+    // The connection that this page had before may not be closed yet. It must not take the caret with it.
+    for (const other of others) if (other.context.client === client) document.getClients(other).delete(client);
+    document.getClients(page).add(client);
+  }
+
+  // --- Storing ---------------------------------------------------------------------------------------
+
+  private async load(document: Document): Promise<void> {
+    const { state, edition, profile } = await loadScript(this.db, document.name);
+    Y.applyUpdate(document, state);
+    const room: Room = {
+      document,
+      script: new ScriptDoc(document),
+      edition,
+      profile,
+      changes: 0,
+      stored: 0,
+      changedAt: 0,
+      editor: null,
+      failures: 0,
+      retry: null,
+      versioned: 0,
+      versionAt: Date.now(),
+      authors: new Set(),
+      commented: 0,
+    };
+    this.rooms.set(document, room);
+    document.on('update', (_update: Uint8Array, origin: unknown) => {
+      if (origin === TIDYING) return;
+      room.changes++;
+      room.changedAt = Date.now();
+      if (!isTransactionOrigin(origin) || origin.source === 'redis') return;
+      const { user } = ((origin.source === 'connection' ? origin.connection.context : origin.context) ?? {}) as Partial<Seat>;
+      if (!user) return;
+      room.editor = user.id;
+      room.authors.add(user.id);
+    });
+  }
+
+  /** Only one thing at a time is done with what is stored of a script. */
+  private alone<T>({ document }: Room, work: () => Promise<T>): Promise<T> {
+    return document.saveMutex.runExclusive(work);
+  }
+
+  private async write(room: Room): Promise<void> {
+    const { document, script, edition, profile } = room;
+    if (room.stored === room.changes) return;
+    let pages: number | null = null;
+    try {
+      // Not in between two messages of somebody.
+      const quiet = !document.getConnectionsCount() || Date.now() - room.changedAt >= this.opts.debounce / 2;
+      if (quiet && isUntidy(script)) document.transact(() => tidy(script), TIDYING);
+      pages = pageCountOf(script.lines, profile);
+    } catch (error) {
+      // Storing the words is more important than either of these.
+      this.opts.log(`Something is wrong with the script of project ${document.name}`, error);
+    }
+    const count = room.changes;
+    try {
+      const done = await storeScript(this.db, document.name, edition, stateOf(script), pages, room.editor);
+      room.failures = 0;
+      if (!done) return this.putAside(room);
+      room.stored = count;
+    } catch (error) {
+      const wait = this.opts.retries[Math.min(room.failures++, this.opts.retries.length - 1)]!;
+      this.opts.log(`The script of project ${document.name} could not be stored. The next try is in ${wait / 1000} s.`, error);
+      if (!this.stopping) room.retry ??= setTimeout(() => void this.again(room), wait).unref();
+    }
+    for (const page of document.getConnections() as Page[]) this.answer(room, page);
+  }
+
+  private async again(room: Room): Promise<void> {
+    room.retry = null;
+    const { document } = room;
+    if (document.getConnectionsCount()) return this.alone(room, () => this.write(room));
+    // Everybody has left in the meantime.
+    await this.leave(room);
+    await this.server.unloadDocument(document);
+  }
+
+  /** A page says how far it is and wants to know when that is stored. */
+  private onMark(connection: Connection, payload: string): void {
+    const page = connection as Page;
+    const { document, context: seat } = page;
+    const mark = payload.length < 100 ? readJson(markSchema, payload)?.mark : undefined;
+    const room = this.rooms.get(document)!;
+    if (mark === undefined) return;
+    if (this.server.documents.get(document.name) !== document) return this.hangUp(page, RESET);
+    // A page that may only read has nothing to store. If it wrote something all the same, that was not taken.
+    if (page.readOnly && mark > 0) return;
+    const last = seat.marks.at(-1);
+    if (last?.at === room.changes) last.n = mark;
+    else seat.marks.push({ n: mark, at: room.changes });
+    if (seat.marks.length > MARKS_KEPT) seat.marks.shift();
+    this.answer(room, page);
+  }
+
+  private answer(room: Room, page: Page): void {
+    const { context: seat } = page;
+    if (room.failures) {
+      if (!seat.warned) send(page, { type: 'store-failed' });
+      seat.warned = true;
+      return;
+    }
+    const at = seat.marks.findLastIndex((mark) => mark.at <= room.stored);
+    if (at < 0) return;
+    // This one stays, to be said again when storing has failed and works again.
+    seat.marks.splice(0, at);
+    const { n } = seat.marks[0]!;
+    if (n === seat.told && !seat.warned) return;
+    seat.told = n;
+    seat.warned = false;
+    send(page, { type: 'saved', upTo: n });
+  }
+
+  /** How many scripts have words that could not be stored. */
+  get failing(): number {
+    return this.open().filter(({ failures }) => failures > 0).length;
+  }
+
+  // --- What is done now and then -----------------------------------------------------------------------
+
+  private async look(): Promise<void> {
+    if (this.looking || this.stopping) return;
+    this.looking = true;
+    try {
+      // When the database cannot be asked, everybody stays for now.
+      await this.recheck().catch(this.notChecked);
+      for (const room of this.open()) {
+        if (Date.now() - room.versionAt >= this.opts.versionEvery) await this.takeVersion(room);
+        await this.lookAfterComments(room);
+        if (!room.document.getConnectionsCount()) await this.server.unloadDocument(room.document);
+      }
+    } finally {
+      this.looking = false;
+    }
+  }
+
+  /** The last person has left. */
+  private async leave(room: Room): Promise<void> {
+    await this.alone(room, () => this.write(room));
+    await this.takeVersion(room);
+    await this.lookAfterComments(room);
+  }
+
+  private takeVersion(room: Room): Promise<void> {
+    return this.alone(room, async () => {
+      const { document, script, profile, changes, authors } = room;
+      if (room.versioned === changes) return;
+      room.authors = new Set();
+      try {
+        await takeSnapshot(this.db, document.name, script.version(), { kind: 'auto', authors: [...authors], profile, unlessSameAs: 'latest' });
+        room.versioned = changes;
+        room.versionAt = Date.now();
+      } catch (error) {
+        for (const author of authors) room.authors.add(author);
+        this.opts.log(`There is no automatic version of project ${document.name} yet`, error);
+      }
+    });
+  }
+
+  private lookAfterComments(room: Room): Promise<void> {
+    return this.alone(room, async () => {
+      const { document, script, changes } = room;
+      if (room.commented === changes) return;
+      try {
+        if (await reattachComments(this.db, document.name, script)) this.tell(document.name, { type: 'comments' });
+        room.commented = changes;
+      } catch (error) {
+        this.opts.log(`The comments of project ${document.name} could not be looked after`, error);
+      }
+    });
+  }
+
+  // --- For the rest of the server ------------------------------------------------------------------------
+
+  /** Say something to everybody who has this script open. */
+  tell(projectId: string, message: LiveMessage): void {
+    this.server.documents.get(projectId)?.broadcastStateless(JSON.stringify(message));
+  }
+
+  /** Who has these scripts open. */
+  presence(projectIds: readonly string[]): Record<string, UserSummary[]> {
+    const out: Record<string, UserSummary[]> = {};
+    for (const id of projectIds) {
+      const people = new Map(((this.server.documents.get(id)?.getConnections() ?? []) as Page[]).map(({ context: { user } }) => [user.id, { ...user, email: '' }]));
+      if (people.size) out[id] = [...people.values()];
+    }
+    return out;
+  }
+
+  /** A script as it reads now, whether it is open or not. */
+  async read(projectId: string): Promise<{ lines: ScriptLine[]; profile: FormatProfileId }> {
+    const room = this.room(projectId);
+    if (room) return { lines: room.script.version(), profile: room.profile };
+    const { state, profile } = await loadScript(this.db, projectId);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state);
+    return { lines: new ScriptDoc(doc).version(), profile };
+  }
+
+  /**
+   * Make a script read like one of its versions again. For everybody who is in it that is an ordinary
+   * edit. How it read until then becomes a version of its own.
+   */
+  async restore(projectId: string, by: UserSummary, { detail, lines }: Version): Promise<void> {
+    const direct = await this.server.openDirectConnection(projectId, { user: by } as Seat);
+    try {
+      const room = this.rooms.get(direct.document!)!;
+      const { script, document, profile, changes } = room;
+      const before = await takeSnapshot(this.db, projectId, script.version(), { kind: 'pre_restore', createdBy: by.id, authors: [...room.authors], profile });
+      // Somebody may have written on while that was being stored.
+      const late = room.changes === changes ? null : script.version();
+      await direct.transact(() => new Pen(script, null, 'placed').rewrite(withIds(lines, script.lines)));
+      Object.assign(room, { versioned: room.changes, versionAt: Date.now(), authors: new Set() } satisfies Partial<Room>);
+      if (late) await replaceLines(this.db, before!, late, profile).catch((error: unknown) => this.opts.log(`The last words before going back in project ${projectId} are not in the history`, error));
+      await this.alone(room, () => this.write(room));
+      await this.lookAfterComments(room);
+      document.flush();
+      const { blocks: _, ...version } = detail;
+      this.tell(projectId, { type: 'restore', by: by.name, version });
+      this.tell(projectId, { type: 'comments' });
+    } finally {
+      await direct.disconnect();
+    }
+  }
+
+  /** Store everything and let go of everybody. Their browsers connect again by themselves. */
+  async stop(within = 15_000): Promise<void> {
+    this.stopping = true;
+    clearInterval(this.timer);
+    const deadline = Date.now() + within;
+    const rooms = this.open();
+    const pages = this.pages();
+    for (const page of pages) this.hangUp(page, RESTART);
+    await Promise.all(pages.map((page) => page.waitForPendingMessages()));
+    await Promise.all(
+      rooms.map(async (room) => {
+        if (room.retry) clearTimeout(room.retry);
+        for (;;) {
+          await this.leave(room);
+          if (room.stored === room.changes || Date.now() + 1_000 > deadline) break;
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+        if (room.stored < room.changes) this.opts.log(`The last words in the script of project ${room.document.name} could not be stored. The browsers they were written in still have them.`);
+      }),
+    );
+  }
+}

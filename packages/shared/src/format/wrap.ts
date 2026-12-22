@@ -1,6 +1,7 @@
 export interface WrappedLine {
+  /** As the page shows it. */
   text: string;
-  /** Character offsets into the source text; `end` is exclusive and includes trailing spaces. */
+  /** Character offsets into the text as it was typed; `end` is exclusive and includes trailing spaces. */
   start: number;
   end: number;
 }

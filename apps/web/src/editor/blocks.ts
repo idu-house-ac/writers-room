@@ -2,7 +2,7 @@
 import type { Node as PmNode } from '@tiptap/pm/model';
 import type { EditorState, Transaction } from '@tiptap/pm/state';
 import { extractScenes, type ScriptBlock } from '@writers-room/shared';
-import { isElementType } from './elements';
+import { LINE, elementOf } from './elements';
 
 export interface DocBlocks {
   blocks: ScriptBlock[];
@@ -21,8 +21,8 @@ export function docBlocks(doc: PmNode): DocBlocks {
   const positions: number[] = [];
   const nodes: PmNode[] = [];
   doc.forEach((node, offset) => {
-    if (!isElementType(node.type.name)) return;
-    blocks.push({ type: node.type.name, text: node.textContent });
+    if (node.type.name !== LINE) return;
+    blocks.push({ type: elementOf(node), text: node.textContent });
     positions.push(offset);
     nodes.push(node);
   });
@@ -31,28 +31,51 @@ export function docBlocks(doc: PmNode): DocBlocks {
   return hit;
 }
 
-/** Scene ranges in document positions: [start of heading, end of last block of the scene). */
-export function sceneRanges(doc: PmNode): { number: number; heading: string; from: number; to: number; block: number }[] {
+export interface SceneRange {
+  /** Permanent id of the heading line; null for a moment in a line that was only just put in. */
+  id: string | null;
+  number: number;
+  heading: string;
+  /** Document positions: [start of the heading, end of the scene's last line). */
+  from: number;
+  to: number;
+  /** Rows of the heading and of the last line. */
+  block: number;
+  last: number;
+}
+
+export function sceneRanges(doc: PmNode): SceneRange[] {
   const { blocks, positions, nodes } = docBlocks(doc);
   const scenes = extractScenes(blocks);
-  return scenes.map((s, i) => {
-    const next = scenes[i + 1];
-    const lastBlock = next ? next.block - 1 : blocks.length - 1;
-    return { number: s.number, heading: s.heading, block: s.block, from: positions[s.block]!, to: positions[lastBlock]! + nodes[lastBlock]!.nodeSize };
+  return scenes.map(({ number, heading, block }, i) => {
+    const last = (scenes[i + 1]?.block ?? blocks.length) - 1;
+    return { id: lineId(nodes[block]!), number, heading, block, last, from: positions[block]!, to: positions[last]! + nodes[last]!.nodeSize };
   });
 }
 
-/** Move scene `from` so that it sits at index `to` in the scene order. */
-export function moveScene(state: EditorState, from: number, to: number): Transaction | null {
-  const scenes = sceneRanges(state.doc);
-  const src = scenes[from];
-  const dst = scenes[to];
-  if (!src || !dst || from === to) return null;
-  const slice = state.doc.slice(src.from, src.to);
-  const target = to > from ? dst.to : dst.from;
-  const tr = state.tr.delete(src.from, src.to);
-  tr.insert(tr.mapping.map(target, to > from ? -1 : 1), slice.content);
-  return tr;
+const lineId = (node: PmNode) => (node.attrs.id as string | null) ?? null;
+
+export interface SceneMove {
+  /** The lines that move. */
+  lines: string[];
+  /** The line that they come behind; null = the top of the script. */
+  behind: string | null;
+}
+
+/**
+ * What it takes to move a scene in front of or behind another one, or null when nothing changes.
+ * Scenes are told by the id of their heading, because colleagues can change the list during a drag.
+ */
+export function sceneMove(doc: PmNode, scene: string, target: string, side: 'before' | 'after'): SceneMove | null {
+  const { nodes } = docBlocks(doc);
+  const scenes = sceneRanges(doc);
+  const moving = scenes.find((s) => s.id === scene);
+  const beside = scenes.find((s) => s.id === target);
+  if (!moving || !beside || moving === beside) return null;
+  const above = side === 'after' ? beside.last : beside.block - 1;
+  if (above >= moving.block - 1 && above <= moving.last) return null;
+  const lines = nodes.slice(moving.block, moving.last + 1).flatMap((node) => lineId(node) ?? []);
+  return { lines, behind: above < 0 ? null : lineId(nodes[above]!) };
 }
 
 /** Replace a character name everywhere (cues and mentions), whole word, case-insensitive. */

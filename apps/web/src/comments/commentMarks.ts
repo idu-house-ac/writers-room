@@ -1,47 +1,43 @@
-// Highlights for open comment threads, resolved from their anchors on every change.
-import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state';
+// Highlights the words of open comments, looked up from their anchors after every change.
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import type { CommentThread } from '@writers-room/shared';
-import { resolveAnchors } from './anchors';
+import type { ScriptDoc } from '@writers-room/shared/script';
+import { commentRanges, type CommentRange } from './anchors';
 
 export interface CommentMarksState {
   threads: CommentThread[];
   activeId: string | null;
   decorations: DecorationSet;
-  /** Resolved ranges by thread id, for the panel (ordering, detached state, jump-to). */
-  ranges: Map<string, { from: number; to: number; detached: boolean }>;
-  /** The document changed since the last resolution from anchors. */
+  /** Where the words of each thread are; null = no longer in the script. */
+  ranges: Map<string, CommentRange | null>;
+  /** The document changed since the places were looked up. */
   dirty: boolean;
 }
 
 export const commentMarksKey = new PluginKey<CommentMarksState>('commentMarks');
 
-function build(state: EditorState, previous: EditorState | undefined, threads: CommentThread[], activeId: string | null): CommentMarksState {
-  const decos: Decoration[] = [];
-  const ranges = new Map<string, { from: number; to: number; detached: boolean }>();
-  for (const t of threads) {
-    const r = resolveAnchors(state, t.anchorStart, t.anchorEnd, previous);
-    ranges.set(t.id, r);
-    if (r.detached || t.status !== 'open') continue;
-    decos.push(
-      Decoration.inline(r.from, r.to, {
-        class: `comment-mark${t.id === activeId ? ' comment-mark-active' : ''}`,
-        'data-thread': t.id,
-      }),
-    );
-  }
-  return { threads, activeId, decorations: DecorationSet.create(state.doc, decos), ranges, dirty: false };
-}
+const LOOK_AGAIN_MS = 50;
 
-export function commentMarksPlugin(): Plugin<CommentMarksState> {
+export function commentMarksPlugin(script: ScriptDoc): Plugin<CommentMarksState> {
+  const build = (doc: PmNode, threads: CommentThread[], activeId: string | null): CommentMarksState => {
+    const ranges = commentRanges(script, doc, threads);
+    const marks = threads.flatMap(({ id, status }) => {
+      const range = ranges.get(id);
+      if (!range || status !== 'open') return [];
+      return [Decoration.inline(range.from, range.to, { class: `comment-mark${id === activeId ? ' comment-mark-active' : ''}`, 'data-thread': id })];
+    });
+    return { threads, activeId, decorations: DecorationSet.create(doc, marks), ranges, dirty: false };
+  };
   return new Plugin<CommentMarksState>({
     key: commentMarksKey,
     state: {
-      init: (_c, state) => build(state, undefined, [], null),
-      apply(tr, prev, old, state) {
+      init: (_config, state) => build(state.doc, [], null),
+      apply(tr, prev, _old, state) {
         const meta = tr.getMeta(commentMarksKey) as { threads?: CommentThread[]; activeId?: string | null; recompute?: boolean } | undefined;
-        if (meta) return build(state, old, meta.threads ?? prev.threads, meta.activeId === undefined ? prev.activeId : meta.activeId);
-        // Keep highlights aligned through the edit now; resolve them exactly from the anchors right after.
+        if (meta) return build(state.doc, meta.threads ?? prev.threads, meta.activeId === undefined ? prev.activeId : meta.activeId);
+        // Keep the highlights on their words through the edit; look them up right after.
         if (tr.docChanged) return { ...prev, decorations: prev.decorations.map(tr.mapping, tr.doc), dirty: true };
         return prev;
       },
@@ -56,7 +52,7 @@ export function commentMarksPlugin(): Plugin<CommentMarksState> {
               timer = null;
               if (!commentMarksKey.getState(view.state)?.dirty) return;
               view.dispatch(view.state.tr.setMeta(commentMarksKey, { recompute: true }).setMeta('addToHistory', false));
-            }, 50);
+            }, LOOK_AGAIN_MS);
           }
         },
         destroy() {
@@ -68,10 +64,9 @@ export function commentMarksPlugin(): Plugin<CommentMarksState> {
       decorations: (state) => commentMarksKey.getState(state)?.decorations ?? DecorationSet.empty,
       handleClick(view, pos) {
         const st = commentMarksKey.getState(view.state);
-        if (!st) return false;
-        const hit = st.threads.find((t) => {
-          const r = st.ranges.get(t.id);
-          return r && !r.detached && t.status === 'open' && pos >= r.from && pos <= r.to;
+        const hit = st?.threads.find((t) => {
+          const range = st.ranges.get(t.id);
+          return range && t.status === 'open' && pos >= range.from && pos <= range.to;
         });
         if (hit) {
           view.dispatch(view.state.tr.setMeta(commentMarksKey, { activeId: hit.id }));

@@ -68,10 +68,25 @@ export function elementLabel(profile: FormatProfile, type: ElementType): string 
   return profile.elements[type].label;
 }
 
-export function applyTextCase(text: string, textCase: TextCase): string {
-  if (textCase === 'upper') return text.toUpperCase();
-  if (textCase === 'lower') return text.toLowerCase();
-  return text;
+/**
+ * A block's text as the page shows it. The script keeps what was typed; capitals are only shown, so
+ * they go away again when a line becomes another element. ("lower" is a habit, not a rule: names in a
+ * parenthetical keep their capitals.)
+ */
+export function shownText(profile: FormatProfile, type: ElementType, text: string): string {
+  return profile.elements[type].textCase === 'upper' ? text.toUpperCase() : text;
+}
+
+/** Which character of the typed text an offset in the shown text belongs to. They differ after an ß, which is shown as SS. */
+export function typedOffset(typed: string, offset: number): number {
+  let shown = 0;
+  let at = 0;
+  for (const char of typed) {
+    shown += char.toUpperCase().length;
+    if (shown > offset) break;
+    at += char.length;
+  }
+  return at;
 }
 
 /** Characters per line for an element, from its width and the page's pitch. */

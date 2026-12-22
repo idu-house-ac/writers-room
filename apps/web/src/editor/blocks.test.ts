@@ -3,11 +3,11 @@ import { getSchema } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
 import type { ElementType } from '@writers-room/shared';
 import { baseExtensions } from './elements';
-import { moveScene, renameCharacter, sceneRanges } from './blocks';
+import { renameCharacter, sceneMove, sceneRanges } from './blocks';
 
 const schema = getSchema(baseExtensions);
 const make = (blocks: [ElementType, string][]) =>
-  EditorState.create({ doc: schema.nodes.doc!.create(null, blocks.map(([t, x]) => schema.nodes[t]!.create(null, x ? schema.text(x) : null))) });
+  EditorState.create({ doc: schema.nodes.doc!.create(null, blocks.map(([element, x], i) => schema.nodes.line!.create({ element, id: `l${i}` }, x ? schema.text(x) : null))) });
 const shape = (s: EditorState) => {
   const out: string[] = [];
   s.doc.forEach((n) => out.push(n.textContent));
@@ -29,15 +29,26 @@ describe('scenes', () => {
     const r = sceneRanges(make(script).doc);
     expect(r.map((s) => [s.number, s.heading, s.block])).toEqual([[1, 'INT. A - DAY', 0], [2, 'INT. B - DAY', 2], [3, 'INT. C - DAY', 5]]);
   });
-  it('moves a scene down and up', () => {
-    const s = make(script);
-    const down = s.apply(moveScene(s, 0, 2)!);
-    expect(shape(down)).toEqual(['INT. B - DAY', 'b1', 'b2', 'INT. C - DAY', 'c1', 'INT. A - DAY', 'a1']);
-    const up = s.apply(moveScene(s, 2, 0)!);
-    expect(shape(up)).toEqual(['INT. C - DAY', 'c1', 'INT. A - DAY', 'a1', 'INT. B - DAY', 'b1', 'b2']);
-    const mid = s.apply(moveScene(s, 2, 1)!);
-    expect(shape(mid)).toEqual(['INT. A - DAY', 'a1', 'INT. C - DAY', 'c1', 'INT. B - DAY', 'b1', 'b2']);
-    expect(moveScene(s, 1, 1)).toBeNull();
+  it('tells which lines move, and behind which one', () => {
+    const { doc } = make(script);
+    const [a, b, c] = ['l0', 'l2', 'l5'];
+    expect(sceneMove(doc, a!, c!, 'after')).toEqual({ lines: ['l0', 'l1'], behind: 'l6' });
+    expect(sceneMove(doc, a!, c!, 'before')).toEqual({ lines: ['l0', 'l1'], behind: 'l4' });
+    expect(sceneMove(doc, c!, a!, 'before')).toEqual({ lines: ['l5', 'l6'], behind: null });
+    expect(sceneMove(doc, c!, b!, 'before')).toEqual({ lines: ['l5', 'l6'], behind: 'l1' });
+    expect(sceneMove(doc, b!, a!, 'before')).toEqual({ lines: ['l2', 'l3', 'l4'], behind: null });
+  });
+  it('does nothing when the scene is there already, or gone', () => {
+    const { doc } = make(script);
+    expect(sceneMove(doc, 'l2', 'l0', 'after')).toBeNull();
+    expect(sceneMove(doc, 'l2', 'l5', 'before')).toBeNull();
+    expect(sceneMove(doc, 'l2', 'l2', 'after')).toBeNull();
+    expect(sceneMove(doc, 'gone', 'l0', 'after')).toBeNull();
+    expect(sceneMove(doc, 'l2', 'gone', 'after')).toBeNull();
+  });
+  it('leaves what stands in front of the first scene on top', () => {
+    const { doc } = make([['action', 'FADE IN'], ...script]);
+    expect(sceneMove(doc, 'l3', 'l1', 'before')).toEqual({ lines: ['l3', 'l4', 'l5'], behind: 'l0' });
   });
 });
 

@@ -1,31 +1,35 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import * as Y from 'yjs';
+import { ELEMENT_TYPES } from '@writers-room/shared';
+import { MARKS, type ScriptLine } from '@writers-room/shared/script';
 import type { AppContext } from '../app';
-import { loadDoc, writeDoc } from '../docs';
+import { toCurrentUser } from '../auth/session';
+import { unsentLinesOf } from '../convert';
 import { badRequest, notFound, parseBody } from '../errors';
-import { requireUser } from '../plugins/auth';
 import { requireAction } from '../permissions';
-import { applyScript, detachedThreadIds, getSnapshot, listSnapshots, takeSnapshot } from '../snapshots';
-import type { FormatProfileId } from '@writers-room/shared';
+import { requireUser } from '../plugins/auth';
+import { getSnapshot, hashOf, listSnapshots, takeSnapshot, type VersionLine } from '../snapshots';
 
 type P = { Params: { id: string } };
 type PS = { Params: { id: string; snapshotId: string } };
 
-export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
-  const profileOf = async (projectId: string): Promise<FormatProfileId> => {
-    const { rows } = await ctx.db.query<{ format_profile: FormatProfileId }>('select format_profile from projects where id = $1', [projectId]);
-    return rows[0]?.format_profile ?? 'feature';
-  };
+const count = z.int().nonnegative();
+const lineSchema = z.object({
+  id: z.string().min(1).max(64),
+  element: z.enum(ELEMENT_TYPES),
+  runs: z.array(z.object({ text: z.string().min(1), marks: z.array(z.enum(MARKS)).optional() })),
+  ids: z.array(z.tuple([count, count, count])).optional(),
+}) satisfies z.ZodType<ScriptLine>;
 
-  /** The live document: the collaboration server's copy when loaded, else the stored state. */
-  const withLiveDoc = async <T>(projectId: string, fn: (ydoc: Y.Doc, live: boolean) => Promise<T>): Promise<T> => {
-    const loaded = ctx.collab?.documents.get(projectId);
-    if (loaded) return fn(loaded, true);
-    const stored = await loadDoc(ctx.db, projectId);
-    const ydoc = new Y.Doc();
-    if (stored) Y.applyUpdate(ydoc, stored.state);
-    return fn(ydoc, false);
+/** What a browser had without a connection can be a whole script. */
+const LARGE = { bodyLimit: 48 * 1024 * 1024 };
+
+export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
+  /** Keep what somebody had written as a version of its own. Says whether there was anything new in it. */
+  const keepOwn = async (projectId: string, userId: string, lines: readonly VersionLine[]): Promise<boolean> => {
+    const now = await ctx.live.read(projectId);
+    if (hashOf(lines) === hashOf(now.lines)) return false;
+    return Boolean(await takeSnapshot(ctx.db, projectId, lines, { kind: 'offline', createdBy: userId, authors: [userId], profile: now.profile, unlessSameAs: 'any' }));
   };
 
   app.get<P>('/projects/:id/snapshots', async (request) => {
@@ -39,65 +43,52 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
     await requireAction(ctx.db, request.params.id, user.id, 'read');
     const snapshot = await getSnapshot(ctx.db, request.params.id, request.params.snapshotId);
     if (!snapshot) throw notFound('Version not found.');
-    return { snapshot };
+    return { snapshot: snapshot.detail };
   });
 
   // Name the current state as a draft.
   app.post<P>('/projects/:id/snapshots', async (request, reply) => {
     const user = requireUser(request);
-    await requireAction(ctx.db, request.params.id, user.id, 'name_draft');
-    const body = parseBody(z.object({ name: z.string().trim().min(1, 'Give the draft a name.').max(120) }), request.body);
-    const profile = await profileOf(request.params.id);
-    const id = await withLiveDoc(request.params.id, (ydoc) =>
-      takeSnapshot(ctx.db, request.params.id, ydoc, { kind: 'named', name: body.name, createdBy: user.id, authors: [user.id], profile }),
-    );
+    const { id } = request.params;
+    await requireAction(ctx.db, id, user.id, 'name_draft');
+    const { name } = parseBody(z.object({ name: z.string().trim().min(1, 'Give the draft a name.').max(120) }), request.body);
+    const { lines, profile } = await ctx.live.read(id);
+    await takeSnapshot(ctx.db, id, lines, { kind: 'named', name, createdBy: user.id, authors: [user.id], profile });
     reply.code(201);
-    return { snapshots: await listSnapshots(ctx.db, request.params.id), id };
+    return { snapshots: await listSnapshots(ctx.db, id) };
   });
 
-  /**
-   * Restore: save a "before restore" copy, then apply the old version to the live script as one
-   * ordinary edit through the collaboration server, so everyone connected receives it. The stored
-   * document is never overwritten underneath connected users.
-   */
+  // Somebody wrote without a connection, and it could not simply go into the script: they get their own copy.
+  app.post<P>('/projects/:id/snapshots/own', LARGE, async (request) => {
+    const user = requireUser(request);
+    await requireAction(ctx.db, request.params.id, user.id, 'edit');
+    const { lines } = parseBody(z.object({ lines: z.array(lineSchema).max(100_000) }), request.body);
+    return { kept: await keepOwn(request.params.id, user.id, lines) };
+  });
+
+  // The same from a browser that was last used before scripts were stored the way they are now.
+  app.post<P>('/projects/:id/snapshots/old-copy', LARGE, async (request) => {
+    const user = requireUser(request);
+    await requireAction(ctx.db, request.params.id, user.id, 'edit');
+    const { update } = parseBody(z.object({ update: z.base64() }), request.body);
+    let lines: VersionLine[] | null;
+    try {
+      lines = await unsentLinesOf(ctx.db, request.params.id, Buffer.from(update, 'base64'));
+    } catch {
+      throw badRequest('This is not a copy of a script.');
+    }
+    return { kept: Boolean(lines && (await keepOwn(request.params.id, user.id, lines))) };
+  });
+
+  // Going back to a version is one ordinary edit for everybody, and the script as it was is kept as a version.
   app.post<PS>('/projects/:id/snapshots/:snapshotId/restore', async (request) => {
     const user = requireUser(request);
-    await requireAction(ctx.db, request.params.id, user.id, 'restore_version');
-    const projectId = request.params.id;
-    const snapshot = await getSnapshot(ctx.db, projectId, request.params.snapshotId);
+    const { id, snapshotId } = request.params;
+    await requireAction(ctx.db, id, user.id, 'restore_version');
+    const snapshot = await getSnapshot(ctx.db, id, snapshotId);
     if (!snapshot) throw notFound('Version not found.');
-    if (!ctx.collab) throw badRequest('Restore needs the collaboration server.');
-    const profile = await profileOf(projectId);
-
-    const connection = await ctx.collab.openDirectConnection(projectId, { user: { id: user.id, name: user.name, email: user.email, avatarUrl: user.avatar_url, colour: user.colour }, role: 'writer' });
-    try {
-      const live = connection.document!;
-      await takeSnapshot(ctx.db, projectId, live, { kind: 'pre_restore', createdBy: user.id, authors: [...(ctx.collab.activity.get(projectId)?.authors ?? [])], profile });
-      let replaced = 0;
-      await connection.transact((document) => {
-        replaced = applyScript(document, snapshot.content).replaced;
-      });
-      // Comments whose text the restore removed: keep them, mark them detached.
-      const { rows: threads } = await ctx.db.query<{ id: string; anchor_start: string; anchor_end: string }>(
-        `select id, anchor_start, anchor_end from comment_threads where project_id = $1 and status <> 'detached'`,
-        [projectId],
-      );
-      const detached = detachedThreadIds(live, threads);
-      if (detached.length) await ctx.db.query(`update comment_threads set status = 'detached' where id = any($1::uuid[])`, [detached]);
-      // Persist now rather than after the store debounce, so a crash cannot lose the restore.
-      await writeDoc(ctx.db, projectId, live, profile, user.id);
-      const a = ctx.collab.activity.get(projectId);
-      if (a) {
-        a.dirtySince = null;
-        a.authors.clear();
-        a.lastSnapshotAt = Date.now();
-      }
-      const label = snapshot.name ?? `the version from ${new Date(snapshot.createdAt).toLocaleString('en-GB', { timeZone: 'UTC' })} UTC`;
-      live.broadcastStateless(JSON.stringify({ type: 'restore', by: user.name, label, snapshotId: snapshot.id }));
-      live.broadcastStateless(JSON.stringify({ type: 'comments' }));
-      return { ok: true, replaced, detached: detached.length, snapshots: await listSnapshots(ctx.db, projectId) };
-    } finally {
-      await connection.disconnect();
-    }
+    const { createdAt: _, ...by } = toCurrentUser(user);
+    await ctx.live.restore(id, by, snapshot);
+    return { snapshots: await listSnapshots(ctx.db, id) };
   });
 }

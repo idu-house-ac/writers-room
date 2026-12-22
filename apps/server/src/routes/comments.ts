@@ -1,17 +1,21 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { idFromText } from '@writers-room/shared/script';
 import type { Comment, CommentThread, Notification, NotificationPayload, NotificationType, UserSummary } from '@writers-room/shared';
 import type { AppContext } from '../app';
 import type { Queryable } from '../db';
 import { forbidden, notFound, parseBody } from '../errors';
 import { requireUser } from '../plugins/auth';
-import { getRole, requireAction } from '../permissions';
+import { requireAction } from '../permissions';
 
 const USER_JSON = (alias: string) =>
   `json_build_object('id', ${alias}.id, 'name', ${alias}.name, 'email', ${alias}.email, 'avatarUrl', ${alias}.avatar_url, 'colour', ${alias}.colour)`;
 
 const bodySchema = z.string().trim().min(1, 'Write something first.').max(5000);
 const mentionsSchema = z.array(z.uuid()).max(50).default([]);
+const letterSchema = z.string().refine((text) => idFromText(text) !== null, 'This is not a place in a script.');
+/** The words a comment is about. */
+const anchorsSchema = z.object({ anchorStart: letterSchema, anchorEnd: letterSchema, quotedText: z.string().max(2000) });
 
 interface ThreadRow {
   id: string;
@@ -78,10 +82,8 @@ export async function notify(db: Queryable, userIds: string[], type: Notificatio
   );
 }
 
-/** Tell everyone connected to the project's document that comments changed, so panels refresh at once. */
-function broadcast(ctx: AppContext, projectId: string, threadId: string) {
-  ctx.collab?.documents.get(projectId)?.broadcastStateless(JSON.stringify({ type: 'comments', threadId }));
-}
+/** Tell everyone who has the script open that comments changed, so panels refresh at once. */
+const broadcast = (ctx: AppContext, projectId: string) => ctx.live.tell(projectId, { type: 'comments' });
 
 export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
   type P = { Params: { id: string } };
@@ -97,16 +99,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post<P>('/projects/:id/comments', async (request, reply) => {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'comment');
-    const body = parseBody(
-      z.object({
-        anchorStart: z.string().min(1),
-        anchorEnd: z.string().min(1),
-        quotedText: z.string().max(2000).default(''),
-        body: bodySchema,
-        mentions: mentionsSchema,
-      }),
-      request.body,
-    );
+    const body = parseBody(anchorsSchema.extend({ body: bodySchema, mentions: mentionsSchema }), request.body);
     const mentions = await validMentions(ctx.db, request.params.id, user.id, body.mentions);
     const { rows } = await ctx.db.query<{ id: string }>(
       `insert into comment_threads (project_id, anchor_start, anchor_end, quoted_text, created_by) values ($1, $2, $3, $4, $5) returning id`,
@@ -122,7 +115,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
       actor: { id: user.id, name: user.name },
       excerpt: body.body.slice(0, 140),
     });
-    broadcast(ctx, request.params.id, threadId);
+    broadcast(ctx, request.params.id);
     reply.code(201);
     return { thread: (await loadThreads(ctx.db, request.params.id, threadId))[0] };
   });
@@ -147,25 +140,34 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
     // Everyone who took part in the thread hears about the reply, unless they were just mentioned.
     const participants = [thread.createdBy.id, ...thread.comments.map((c) => c.author.id)].filter((id) => id !== user.id && !mentions.includes(id));
     await notify(ctx.db, participants, 'reply', payload);
-    broadcast(ctx, request.params.id, thread.id);
+    broadcast(ctx, request.params.id);
     reply.code(201);
     return { thread: (await loadThreads(ctx.db, request.params.id, thread.id))[0] };
   });
 
-  // Resolve or reopen.
+  // Resolve or reopen; or attach to other words, when those it was about are gone.
   app.patch<PT>('/projects/:id/comments/:threadId', async (request) => {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'comment');
-    const body = parseBody(z.object({ status: z.enum(['open', 'resolved']) }), request.body);
-    const { rowCount } = await ctx.db.query(
-      `update comment_threads set status = $3::thread_status,
-              resolved_by = case when $3::text = 'resolved' then $4::uuid else null end,
-              resolved_at = case when $3::text = 'resolved' then now() else null end
-        where id = $1 and project_id = $2`,
-      [request.params.threadId, request.params.id, body.status, user.id],
-    );
+    const body = parseBody(z.union([z.object({ status: z.enum(['open', 'resolved']) }), anchorsSchema]), request.body);
+    const { rowCount } =
+      'status' in body
+        ? await ctx.db.query(
+            `update comment_threads set status = $3::thread_status,
+                    resolved_by = case when $3::text = 'resolved' then $4::uuid else null end,
+                    resolved_at = case when $3::text = 'resolved' then now() else null end
+              where id = $1 and project_id = $2`,
+            [request.params.threadId, request.params.id, body.status, user.id],
+          )
+        : await ctx.db.query('update comment_threads set anchor_start = $3, anchor_end = $4, quoted_text = $5 where id = $1 and project_id = $2', [
+            request.params.threadId,
+            request.params.id,
+            body.anchorStart,
+            body.anchorEnd,
+            body.quotedText,
+          ]);
     if (!rowCount) throw notFound('Comment thread not found.');
-    broadcast(ctx, request.params.id, request.params.threadId);
+    broadcast(ctx, request.params.id);
     return { thread: (await loadThreads(ctx.db, request.params.id, request.params.threadId))[0] };
   });
 
@@ -182,7 +184,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
     if (rows[0].author_id !== user.id) throw forbidden('You can only edit your own comments.');
     const mentions = await validMentions(ctx.db, request.params.id, user.id, body.mentions);
     await ctx.db.query('update comments set body = $2, mentions = $3, edited_at = now() where id = $1', [request.params.commentId, body.body, mentions]);
-    broadcast(ctx, request.params.id, request.params.threadId);
+    broadcast(ctx, request.params.id);
     return { thread: (await loadThreads(ctx.db, request.params.id, request.params.threadId))[0] };
   });
 
@@ -198,7 +200,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
     if (rows[0].author_id !== user.id && role !== 'owner') throw forbidden('You can only delete your own comments.');
     await ctx.db.query('delete from comments where id = $1', [request.params.commentId]);
     await ctx.db.query('delete from comment_threads where id = $1 and not exists (select 1 from comments where thread_id = $1)', [request.params.threadId]);
-    broadcast(ctx, request.params.id, request.params.threadId);
+    broadcast(ctx, request.params.id);
     const thread = (await loadThreads(ctx.db, request.params.id, request.params.threadId))[0] ?? null;
     return { thread };
   });
@@ -229,7 +231,4 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
     else await ctx.db.query('update notifications set read_at = now() where user_id = $1 and read_at is null', [user.id]);
     return { ok: true };
   });
-
-  // Exposed for tests: role lookup used by the UI to decide what to show (server still enforces).
-  void getRole;
 }

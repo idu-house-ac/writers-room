@@ -1,69 +1,55 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Editor } from '@tiptap/core';
-import type { HocuspocusProvider } from '@hocuspocus/provider';
 import type { CommentThread } from '@writers-room/shared';
 import { api } from '../api';
+import type { OpenScript } from '../editor/collab';
 import { commentMarksKey } from './commentMarks';
 
 /** Loads the project's threads, keeps the editor highlights in sync, refreshes when anyone changes them. */
-export function useComments(projectId: string, editor: Editor | null, provider: HocuspocusProvider) {
+export function useComments(projectId: string, editor: Editor | null, script: OpenScript) {
   const [threads, setThreads] = useState<CommentThread[]>([]);
-  const [activeId, setActiveIdState] = useState<string | null>(null);
-  const editorRef = useRef(editor);
-  editorRef.current = editor;
+  const [failed, setFailed] = useState(false);
+  const [activeId, setActiveId] = useState<string | null>(null);
 
-  const push = useCallback((list: CommentThread[], active: string | null | undefined) => {
-    const ed = editorRef.current;
-    if (ed && !ed.isDestroyed) ed.view.dispatch(ed.state.tr.setMeta(commentMarksKey, { threads: list, activeId: active }).setMeta('addToHistory', false));
-  }, []);
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(commentMarksKey, { threads, activeId }));
+  }, [editor, threads, activeId]);
 
+  /** Counts what is asked for and what is changed here, so that an older answer does not replace a newer one. */
+  const latest = useRef(0);
   const reload = useCallback(async () => {
-    const r = await api<{ threads: CommentThread[] }>(`/projects/${projectId}/comments`);
-    setThreads(r.threads);
-    push(r.threads, undefined);
-  }, [projectId, push]);
+    const turn = ++latest.current;
+    try {
+      const r = await api<{ threads: CommentThread[] }>(`/projects/${projectId}/comments`);
+      if (turn !== latest.current) return;
+      setFailed(false);
+      setThreads(r.threads);
+    } catch {
+      // What was loaded before stays. The next try is not far away.
+      if (turn === latest.current) setFailed(true);
+    }
+  }, [projectId]);
 
   useEffect(() => {
     void reload();
-    const onStateless = ({ payload }: { payload: string }) => {
-      try {
-        if ((JSON.parse(payload) as { type?: string }).type === 'comments') void reload();
-      } catch {
-        /* not ours */
-      }
-    };
-    provider.on('stateless', onStateless);
+    const stop = script.onLive((message) => {
+      if (message.type === 'comments') void reload();
+    });
     const t = setInterval(() => void reload(), 30_000);
     return () => {
-      provider.off('stateless', onStateless);
+      stop();
       clearInterval(t);
+      latest.current++;
     };
-  }, [provider, reload]);
+  }, [script, reload]);
 
-  // Re-push when the editor instance appears after the first load.
-  useEffect(() => {
-    if (editor) push(threads, activeId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor]);
+  const apply = useCallback((thread: CommentThread | null, removedId?: string) => {
+    latest.current++;
+    setThreads((list) => {
+      if (!thread) return list.filter((t) => t.id !== removedId);
+      return list.some((t) => t.id === thread.id) ? list.map((t) => (t.id === thread.id ? thread : t)) : [...list, thread];
+    });
+  }, []);
 
-  const setActiveId = useCallback(
-    (id: string | null) => {
-      setActiveIdState(id);
-      push(threads, id);
-    },
-    [threads, push],
-  );
-
-  const apply = useCallback(
-    (thread: CommentThread | null, removedId?: string) => {
-      setThreads((list) => {
-        const next = thread ? (list.some((t) => t.id === thread.id) ? list.map((t) => (t.id === thread.id ? thread : t)) : [...list, thread]) : list.filter((t) => t.id !== removedId);
-        push(next, undefined);
-        return next;
-      });
-    },
-    [push],
-  );
-
-  return { threads, activeId, setActiveId, reload, apply };
+  return { threads, failed, activeId, setActiveId, reload, apply };
 }

@@ -1,0 +1,124 @@
+// Colleagues' carets are shown behind the letter they are behind on that colleague's own screen.
+import { describe, expect, it } from 'vitest';
+import type { Plugin, PluginView } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
+import { L, Room, type Person } from '../../test/room';
+import { collaborators, readPerson, remoteCaretsPlugin, type Presence } from './presence';
+
+/** A shared list of who is here, as the server keeps it. */
+class Lobby {
+  readonly states = new Map<number, Record<string, unknown>>();
+  readonly listeners = new Map<number, Set<() => void>>();
+  join(clientID: number, user: unknown): Presence {
+    this.states.set(clientID, { user });
+    this.listeners.set(clientID, new Set());
+    this.tell();
+    return {
+      clientID,
+      getStates: () => this.states,
+      setLocalStateField: (field, value) => {
+        this.states.set(clientID, { ...this.states.get(clientID), [field]: JSON.parse(JSON.stringify(value)) });
+        this.tell();
+      },
+      on: (_event, listener) => void this.listeners.get(clientID)!.add(listener),
+      off: (_event, listener) => void this.listeners.get(clientID)!.delete(listener),
+    };
+  }
+  tell(): void {
+    for (const set of this.listeners.values()) for (const listener of set) listener();
+  }
+}
+
+/** Adds the plugin to a person who is already there, and draws nothing: there is no page in this test. */
+function watch(p: Person, presence: Presence): void {
+  const plugin = remoteCaretsPlugin(p.binding, presence) as Plugin;
+  p.view.state = p.view.state.reconfigure({ plugins: [...p.view.state.plugins, plugin] });
+  (p.view as unknown as { views: PluginView[] }).views.push(plugin.spec.view!(p.view as unknown as EditorView));
+}
+
+function pair() {
+  const room = new Room([L('1', 'one'), L('2', 'two words'), L('3', 'three')]);
+  const [ann, ben] = [room.join('Ann', 5), room.join('Ben', 9)];
+  const lobby = new Lobby();
+  watch(ann, lobby.join(5, { id: 'a', name: 'Ann', color: '#ff0000' }));
+  watch(ben, lobby.join(9, { id: 'b', name: 'Ben', color: '#00ff00' }));
+  /** The line of a colleague's caret with | at the caret and [ at the other end of a selection. */
+  const sees = (p: Person) => {
+    const [other] = collaborators(p.state);
+    if (!other || other.pos === null) return null;
+    const $pos = p.state.doc.resolve(other.pos);
+    const text = $pos.parent.textContent;
+    const caret = `${text.slice(0, $pos.parentOffset)}|${text.slice($pos.parentOffset)}`;
+    return other.anchor === other.pos ? caret : `${caret} from ${p.state.doc.textBetween(Math.min(other.anchor!, other.pos), Math.max(other.anchor!, other.pos), '/')}`;
+  };
+  return { room, ann, ben, lobby, sees };
+}
+
+describe("a colleague's caret", () => {
+  it('is where that colleague sees it, whatever is written above and beside it', () => {
+    const { room, ann, ben, sees } = pair();
+    ben.goTo(1, 3);
+    room.settle();
+    expect(sees(ann)).toBe('two| words');
+    ann.goTo(0, 0);
+    ann.type('zero ');
+    ann.enter();
+    expect(sees(ann)).toBe('two| words');
+    ann.goTo(2, 3);
+    ann.type(' or three');
+    // Ann's letters go behind the letter Ben is behind.
+    expect(sees(ann)).toBe('two| or three words');
+    room.settle();
+    expect(ben.picture).toBe('zero  / one / two| or three words / three');
+    ben.type('!');
+    room.settle();
+    expect(sees(ann)).toBe('two!| or three words');
+  });
+  it('shows what is selected, also over several lines', () => {
+    const { room, ann, ben, sees } = pair();
+    ben.goTo(1, 4, 2, 2);
+    room.settle();
+    expect(sees(ann)).toBe('th|ree from words/th');
+    ann.goTo(0, 3);
+    ann.enter();
+    expect(sees(ann)).toBe('th|ree from words/th');
+  });
+  it('goes with its line when that is dragged or cut', () => {
+    const { room, ann, ben, sees } = pair();
+    ben.goTo(1, 9);
+    ann.undo.run((pen) => pen.move(['2'], null));
+    room.settle();
+    expect([sees(ann), ann.lines[0]!.id]).toEqual(['two words|', '2']);
+    ben.clock += 10_000;
+    const cut = ann.cut(0, 1);
+    expect(sees(ann)).toBe('|one');
+    ann.paste(1, cut);
+    room.settle();
+    expect(sees(ann)).toBe('two words|');
+  });
+  it('is not told before somebody has been in the text, and disappears with that person', () => {
+    const { room, ann, ben, lobby, sees } = pair();
+    room.settle();
+    expect(sees(ann)).toBeNull();
+    expect(collaborators(ann.state).map((p) => p.name)).toEqual(['Ben']);
+    // Ann was there already when Ben opened the script.
+    expect(collaborators(ben.state).map((p) => p.name)).toEqual(['Ann']);
+    ben.goTo(0, 1);
+    expect(sees(ann)).toBe('o|ne');
+    lobby.states.delete(9);
+    lobby.tell();
+    expect(collaborators(ann.state)).toEqual([]);
+  });
+});
+
+describe('what a browser tells about its user', () => {
+  it('is only believed as far as it makes sense', () => {
+    expect(readPerson(1, null)).toBeNull();
+    expect(readPerson(1, { user: 'x' })).toBeNull();
+    expect(readPerson(1, { user: { id: 7, name: 'x' } })).toBeNull();
+    expect(readPerson(1, { user: { id: 'a', name: { toString: 'x' }, color: 'red;background:url(//x)' }, cursor: 3 })).toEqual({ clientId: 1, id: 'a', name: 'Someone', color: '#888888', cursor: null });
+    const odd = readPerson(1, { user: { id: 'a', name: `  ${'n'.repeat(500)}`, color: '#ABCDEF' }, cursor: { anchor: { left: [1, -2], right: 'x' }, head: { left: [1, 2] } } })!;
+    expect([odd.name.length, odd.color]).toEqual([80, '#ABCDEF']);
+    expect(odd.cursor).toEqual({ anchor: { left: null, right: null }, head: { left: [1, 2], right: null } });
+  });
+});

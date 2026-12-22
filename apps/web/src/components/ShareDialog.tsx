@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { can, ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type InviteSummary, type ProjectDetail, type Role } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
@@ -15,6 +15,20 @@ export function ShareDialog({ project, onClose, onChange }: { project: ProjectDe
   const [status, setStatus] = useState<string | null>(null);
   const [lastLink, setLastLink] = useState<{ email: string; link: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+
+  // Others may have joined, left or been invited since the project was opened.
+  const change = useRef(onChange);
+  change.current = onChange;
+  useEffect(() => {
+    let current = true;
+    api<{ project: ProjectDetail }>(`/projects/${project.id}`).then(
+      (r) => current && change.current(r.project),
+      (err) => current && setError(errorMessage(err)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [project.id]);
 
   async function run(key: string, fn: () => Promise<void>, okMessage?: string) {
     setBusy(key);

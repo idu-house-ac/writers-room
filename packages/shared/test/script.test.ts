@@ -20,8 +20,8 @@ describe('script helpers', () => {
       { type: 'dialogue' as const, text: 'Hi.' },
       { type: 'character' as const, text: 'Bob (V.O.)' },
       { type: 'dialogue' as const, text: 'Hey.' },
-      { type: 'sceneHeading' as const, text: 'INT. KITCHEN - NIGHT' },
-      { type: 'character' as const, text: 'ANNA' },
+      { type: 'sceneHeading' as const, text: 'Int. kitchen - night' },
+      { type: 'character' as const, text: 'Anna' },
       { type: 'dialogue' as const, text: 'Still here.' },
     ];
     expect(extractScenes(blocks)).toEqual([

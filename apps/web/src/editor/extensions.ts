@@ -1,18 +1,46 @@
 import { Extension } from '@tiptap/core';
 import type { FormatProfile } from '@writers-room/shared';
-import { autocompletePlugin } from './autocomplete';
-import { paginationPlugin, type ViewMode } from './pagination';
-import { searchPlugin } from './search';
 import { commentMarksPlugin } from '../comments/commentMarks';
+import { autocompletePlugin } from './autocomplete';
+import { clipboardPlugin } from './clipboard';
+import { paginationPlugin, type ViewMode } from './pagination';
+import { remoteCaretsPlugin, type Presence } from './presence';
+import { searchPlugin } from './search';
+import { scriptSyncPlugin, type ScriptBinding } from './sync/binding';
+import { lineIdsPlugin } from './sync/ids';
+import type { ScriptUndo } from './sync/undo';
 
-/** Page view, autocomplete and find/replace as ProseMirror plugins. Priority keeps autocomplete's keys ahead of the keymap. */
-export const EditorPlugins = Extension.create<{ profile: FormatProfile; mode: ViewMode }>({
+export interface EditorPluginOptions {
+  profile: FormatProfile;
+  mode: ViewMode;
+  binding: ScriptBinding;
+  undo: ScriptUndo;
+  presence: Presence;
+}
+
+/**
+ * The shared script, page view, autocomplete, find and replace, comments and colleagues' carets as
+ * ProseMirror plugins. The priority keeps autocomplete's keys ahead of the keymap. The shared script
+ * comes first: the others look things up in it, so it has to be up to date before them.
+ */
+export const EditorPlugins = Extension.create<EditorPluginOptions>({
   name: 'editorPlugins',
   priority: 1000,
   addOptions() {
-    return { profile: undefined as unknown as FormatProfile, mode: 'page' };
+    return { profile: undefined, mode: 'page', binding: undefined, undo: undefined, presence: undefined } as unknown as EditorPluginOptions;
   },
   addProseMirrorPlugins() {
-    return [autocompletePlugin(this.options.profile), paginationPlugin(this.options.profile, this.options.mode), searchPlugin(), commentMarksPlugin()];
+    const { profile, mode, binding, undo, presence } = this.options;
+    const step = () => undo.pause();
+    return [
+      lineIdsPlugin(binding.cutState),
+      scriptSyncPlugin(binding),
+      autocompletePlugin(profile, step),
+      paginationPlugin(profile, mode),
+      searchPlugin(),
+      commentMarksPlugin(binding.script),
+      remoteCaretsPlugin(binding, presence),
+      clipboardPlugin(profile, step),
+    ];
   },
 });

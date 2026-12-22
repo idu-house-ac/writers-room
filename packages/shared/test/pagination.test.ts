@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FEATURE_PROFILE } from '../src/format/feature';
-import { columnChars, linesPerPage } from '../src/format/elements';
+import { columnChars, linesPerPage, shownText, typedOffset } from '../src/format/elements';
 import { paginate, type ScriptBlock } from '../src/format/pagination';
 
 const P = FEATURE_PROFILE;
@@ -112,6 +112,25 @@ describe('paginate', () => {
       expect(p.entries[0]!.type).not.toBe('transition');
     });
     expect(r.pageOfBlock.length).toBe(blocks.length);
+  });
+
+  it('measures capitals as they are shown, whatever was typed', () => {
+    const typed = [block('sceneHeading', 'int. straße 12 - day'), actionLines(46), block('character', 'jörg (v.o.)'), dialogueLines(8)];
+    const r = paginate(typed, P);
+    const caps = paginate(typed.map((b) => block(b.type, shownText(P, b.type, b.text))), P);
+    const lines = (x: typeof r) => x.pages.map((p) => p.entries.map((e) => [e.block, e.contdCue, e.more, ...e.lines.map((l) => l.text)]));
+    expect(lines(r)).toEqual(lines(caps));
+    expect(r.pages[0]!.entries[0]!.lines[0]).toEqual({ text: 'INT. STRASSE 12 - DAY', start: 0, end: 20 });
+    expect(r.pages[1]!.entries[0]!.contdCue).toBe("JÖRG (CONT'D)");
+  });
+
+  it('tells where a page break falls in the text as it was typed', () => {
+    const word = 'groß ';
+    const r = paginate([block('sceneHeading', word.repeat(24))], P);
+    const { lines } = r.pages[0]!.entries[0]!;
+    expect(lines[0]!.text).toBe('GROSS '.repeat(10).trim());
+    expect(lines.map((l) => [l.start, l.end])).toEqual([[0, 50], [50, 100], [100, 120]]);
+    expect([0, 3, 4, 5, 6, 7].map((offset) => typedOffset('groß x', offset))).toEqual([0, 3, 3, 4, 5, 6]);
   });
 
   it('is fast enough for a 120-page script', () => {

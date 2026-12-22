@@ -44,11 +44,15 @@ export function searchPlugin(): Plugin<SearchState> {
     state: {
       init: () => ({ query: '', matches: [], current: 0, decorations: DecorationSet.empty }),
       apply(tr, prev, _old, state) {
-        const meta = tr.getMeta(searchKey) as { query?: string; step?: number } | undefined;
+        const meta = tr.getMeta(searchKey) as { query?: string; step?: number; next?: number } | undefined;
         if (meta?.query !== undefined) return build(state, meta.query, 0);
         if (meta?.step !== undefined) return build(state, prev.query, prev.current + meta.step);
-        if (tr.docChanged && prev.query) return build(state, prev.query, prev.current);
-        return prev;
+        if (!tr.docChanged || !prev.query) return prev;
+        // Stay with the match, also when a colleague's words bring in or take out others above it.
+        const was = prev.matches[prev.current];
+        const at = meta?.next ?? (was ? tr.mapping.map(was.from) : 0);
+        const next = findMatches(state, prev.query).findIndex((m) => m.from >= at);
+        return build(state, prev.query, Math.max(next, 0));
       },
     },
     props: {
@@ -75,7 +79,9 @@ export function replaceCurrent(state: EditorState, replacement: string): Transac
   const st = searchKey.getState(state);
   const m = st?.matches[st.current];
   if (!st || !m) return null;
-  return state.tr.insertText(replacement, m.from, m.to);
+  const tr = state.tr.insertText(replacement, m.from, m.to);
+  // Go on behind it, also when what was put in holds what is looked for.
+  return tr.setMeta(searchKey, { next: m.from + replacement.length });
 }
 
 export function replaceAll(state: EditorState, replacement: string): Transaction | null {

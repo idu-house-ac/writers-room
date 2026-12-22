@@ -20,6 +20,8 @@ import { createUser, findUserByEmail, normaliseEmail, USER_COLUMNS } from '../us
 
 const RESET_MINUTES = 60;
 
+const NOT_VALID = 'This invitation link is not valid any more.';
+
 const emailSchema = z.string().trim().toLowerCase().pipe(z.email('Enter a valid email address.'));
 const passwordSchema = z.string().min(MIN_PASSWORD_LENGTH, `Use at least ${MIN_PASSWORD_LENGTH} characters.`).max(200);
 
@@ -46,7 +48,7 @@ async function findInviteByToken(ctx: AppContext, token: string): Promise<Invite
     [hashToken(token)],
   );
   const invite = rows[0];
-  if (!invite || invite.revoked_at || invite.accepted_at) throw notFound('This invitation link is not valid any more.');
+  if (!invite || invite.revoked_at || invite.accepted_at) throw notFound(NOT_VALID);
   return invite;
 }
 
@@ -68,8 +70,11 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.post('/auth/sign-out', async (request, reply) => {
-    if (request.sessionId) await deleteSession(ctx.db, request.sessionId);
     clearSessionCookie(reply, ctx.config);
+    if (request.sessionId) {
+      await deleteSession(ctx.db, request.sessionId);
+      await ctx.live.recheck({ sessionId: request.sessionId });
+    }
     return { ok: true };
   });
 
@@ -111,6 +116,7 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
       const sessionId = await createSession(tx, row.user_id);
       return { user: users[0]!, sessionId };
     });
+    await ctx.live.recheck({ userId: result.user.id });
     setSessionCookie(reply, ctx.config, result.sessionId);
     return { user: toCurrentUser(result.user) };
   });
@@ -173,7 +179,9 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
          on conflict (project_id, user_id) do nothing`,
         [invite.project_id, user.id, invite.role],
       );
-      await tx.query('update invites set accepted_at = now() where id = $1', [invite.id]);
+      // It may have been withdrawn, or used in another window, since it was looked up.
+      const { rowCount } = await tx.query('update invites set accepted_at = now() where id = $1 and accepted_at is null and revoked_at is null', [invite.id]);
+      if (!rowCount) throw notFound(NOT_VALID);
       return { user, sessionId };
     });
 

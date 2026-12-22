@@ -1,7 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
-import Collaboration from '@tiptap/extension-collaboration';
-import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { Link, useSearchParams } from 'react-router';
 import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, type ProjectDetail } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
@@ -17,34 +15,59 @@ import { FindBar } from './FindBar';
 import { paginationKey, setViewMode, type ViewMode } from './pagination';
 import { profileCss } from './pageStyles';
 import { ScreenplayKit } from './ScreenplayKit';
-import { SCRIPT_FIELD, type CollabDoc, type SyncStatus } from './collab';
+import type { Notice, OpenScript, ScriptState, SyncStatus } from './collab';
 import { collaborators } from './presence';
 import { PresenceBar } from './PresenceBar';
-import { CommentsPanel, type Draft } from '../comments/CommentsPanel';
+import { CommentsPanel } from '../comments/CommentsPanel';
 import { useComments } from '../comments/useComments';
-import { encodeAnchor } from '../comments/anchors';
+import { anchorsOf, type Anchors } from '../comments/anchors';
 import { NotificationBell } from '../components/NotificationBell';
 import { HistoryPanel } from '../history/HistoryPanel';
+import { snapshotLabel } from '../history/names';
+import { Ended } from './Ended';
+import { Notices } from './Notices';
 import { Sidebar } from './Sidebar';
+import { keepSteady } from './steady';
 import { SmartType } from './smartType';
 import { Toolbar } from './Toolbar';
 import { useEditorTick } from './useEditorTick';
 import { docBlocks } from './blocks';
 import './editor.css';
 
-const STATUS_LABEL: Record<SyncStatus, string> = {
-  connecting: 'Connecting…',
-  synced: 'Saved',
-  saving: 'Saving…',
-  offline: 'Offline, changes saved locally',
-  readonly: 'Read only',
-  denied: 'Not allowed to open this script',
-};
+function statusText({ status, kept, editable }: ScriptState): string {
+  switch (status) {
+    case 'connecting':
+      return 'Connecting…';
+    case 'saving':
+      return 'Saving…';
+    case 'saved':
+      return 'Saved';
+    case 'not-saved':
+      return 'Not saved on the server. Keep this tab open.';
+    case 'offline':
+      return !editable ? 'Offline' : kept ? 'Offline, changes saved locally' : 'Offline. Keep this tab open: this browser keeps no copy.';
+    case 'readonly':
+      return 'Read only';
+    case 'ended':
+      return 'Not connected';
+  }
+}
 
-export function EditorScreen({ project, doc, onProjectChange }: { project: ProjectDetail; doc: CollabDoc; onProjectChange: (p: ProjectDetail) => void }) {
+const STATUS_DOT: Record<SyncStatus, string> = { connecting: 'busy', saving: 'busy', saved: '', 'not-saved': 'bad', offline: 'bad', readonly: 'off', ended: 'bad' };
+
+export function EditorScreen(props: {
+  project: ProjectDetail;
+  script: OpenScript;
+  onProjectChange: (p: ProjectDetail) => void;
+  notices: readonly Notice[];
+  onNoticeClose: (notice: Notice) => void;
+}) {
+  const { project, script, onProjectChange } = props;
   const { user, signOut } = useAuth();
   const profile = useMemo(() => getProfile(project.formatProfile), [project.formatProfile]);
-  const canEdit = can(project.myRole, 'edit');
+  const state = useSyncExternalStore(script.subscribe, script.getState);
+  const { status, loaded, refusal, editable: canEdit } = state;
+  const canRename = can(project.myRole, 'edit');
   const [mode, setModeState] = useState<ViewMode>('page');
   const [zoom, setZoom] = useState(1);
   const [focus, setFocus] = useState(false);
@@ -54,7 +77,6 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(project.title);
   const [error, setError] = useState<string | null>(null);
-  const [saveStatus, setSaveStatus] = useState(doc.status);
   const [following, setFollowing] = useState<number | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const [commentsOpen, setCommentsOpenState] = useState(Boolean(searchParams.get('thread')));
@@ -68,52 +90,59 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
       return next;
     });
   };
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const canComment = can(project.myRole, 'comment');
+  const [draft, setDraft] = useState<Anchors | null>(null);
+  const canComment = can(project.myRole, 'comment') && !refusal;
+  const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => applyTheme(theme), [theme]);
-  useEffect(() => doc.subscribe(() => setSaveStatus(doc.status)), [doc]);
 
   const editor = useEditor(
     {
       extensions: [
         ...baseExtensions,
-        Collaboration.configure({ document: doc.ydoc, field: SCRIPT_FIELD }),
-        CollaborationCaret.configure({ provider: doc.provider, user: { id: user?.id, name: user?.name ?? 'Someone', color: user?.colour ?? '#888' } }),
-        ScreenplayKit.configure({ profile }),
-        SmartType.configure({ profile }),
-        EditorPlugins.configure({ profile, mode: 'page' }),
+        ScreenplayKit.configure({ profile, undo: script.undo }),
+        SmartType.configure({ step: () => script.undo.pause() }),
+        EditorPlugins.configure({ profile, mode: 'page', binding: script.binding, undo: script.undo, presence: script.presence }),
       ],
       editable: canEdit,
-      autofocus: canEdit ? 'end' : false,
+      autofocus: false,
       editorProps: { attributes: { class: 'paper', spellcheck: 'true', 'aria-label': 'Script' } },
     },
-    [doc, profile, canEdit],
+    [script, profile],
   );
-  const tick = useEditorTick(editor);
-  void tick;
+  useEffect(() => {
+    if (editor && editor.isEditable !== canEdit) editor.setEditable(canEdit, false);
+  }, [editor, canEdit]);
+  useEditorTick(editor);
   if (import.meta.env.DEV) (window as unknown as { __wrEditor?: unknown }).__wrEditor = editor;
-  const comments = useComments(project.id, editor, doc.provider);
+  const comments = useComments(project.id, editor, script);
+
+  // Begin where the script ends, once there is a script. Somebody who is doing something else already is left alone.
+  const begun = useRef<unknown>(null);
+  useEffect(() => {
+    if (!editor || !loaded || begun.current === editor) return;
+    begun.current = editor;
+    // The script goes into the editor at the end of the turn in which the editor is put on the page.
+    queueMicrotask(() => {
+      if (!editor.isDestroyed && canEdit && (document.activeElement ?? document.body) === document.body) editor.commands.focus('end');
+    });
+  }, [editor, loaded, canEdit]);
 
   // Restore notices from the collaboration server ("Amadin restored Draft 2").
   useEffect(() => {
-    const onStateless = ({ payload }: { payload: string }) => {
-      try {
-        const msg = JSON.parse(payload) as { type?: string; by?: string; label?: string };
-        if (msg.type === 'restore') {
-          setToast(`${msg.by} restored ${msg.label}`);
-          setHistoryKey((k) => k + 1);
-          setTimeout(() => setToast(null), 8000);
-        }
-      } catch {
-        /* not ours */
-      }
-    };
-    doc.provider.on('stateless', onStateless);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = script.onLive((message) => {
+      if (message.type !== 'restore') return;
+      setToast(`${message.by} restored ${snapshotLabel(message.version)}`);
+      setHistoryKey((k) => k + 1);
+      clearTimeout(timer);
+      timer = setTimeout(() => setToast(null), 8000);
+    });
     return () => {
-      doc.provider.off('stateless', onStateless);
+      clearTimeout(timer);
+      stop();
     };
-  }, [doc.provider]);
+  }, [script]);
 
   // Deep link from a notification: ?thread=<id> opens the panel on that thread.
   useEffect(() => {
@@ -138,14 +167,11 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
 
   const startComment = useCallback(() => {
     if (!editor || !canComment) return;
-    const { from, to, empty } = editor.state.selection;
-    if (empty) return;
-    const anchorStart = encodeAnchor(editor.state, from);
-    const anchorEnd = encodeAnchor(editor.state, to);
-    if (!anchorStart || !anchorEnd) return;
-    setDraft({ anchorStart, anchorEnd, quotedText: editor.state.doc.textBetween(from, to, ' ').slice(0, 500) });
+    const anchors = anchorsOf(script.binding, editor.state, profile);
+    if (!anchors) return;
+    setDraft(anchors);
     setCommentsOpen(true);
-  }, [editor, canComment]);
+  }, [editor, canComment, script, profile]);
 
   // Floating "Comment" button near a non-empty selection.
   const selectionFab = (() => {
@@ -157,10 +183,10 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
     try {
       const a = editor.view.coordsAtPos(from);
       const b = editor.view.coordsAtPos(to);
-      const scroller = document.querySelector('.paper-scroll');
-      const rect = scroller?.getBoundingClientRect();
-      if (!rect) return null;
-      return { left: (a.left + b.left) / 2 - rect.left + (scroller?.scrollLeft ?? 0), top: Math.min(a.top, b.top) - rect.top + (scroller?.scrollTop ?? 0) };
+      const paper = scroller.current;
+      if (!paper) return null;
+      const rect = paper.getBoundingClientRect();
+      return { left: (a.left + b.left) / 2 - rect.left + paper.scrollLeft, top: Math.min(a.top, b.top) - rect.top + paper.scrollTop };
     } catch {
       return null;
     }
@@ -169,7 +195,7 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
   const setMode = useCallback(
     (m: ViewMode) => {
       setModeState(m);
-      if (editor) editor.view.dispatch(setViewMode(editor.state.tr, m));
+      if (editor) keepSteady(editor.view, () => editor.view.dispatch(setViewMode(editor.state.tr, m)));
     },
     [editor],
   );
@@ -193,34 +219,32 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
     return () => window.removeEventListener('keydown', onKey);
   }, [findOpen, focus, startComment]);
 
-  const people = editor ? collaborators(editor, doc.provider, doc.ydoc.clientID) : [];
+  const people = editor ? collaborators(editor.state) : [];
 
   // Follow mode: keep the followed person's caret in view until the reader scrolls or types.
+  const followed = following === null ? undefined : people.find((p) => p.clientId === following);
+  const followedPos = followed?.pos ?? null;
   useEffect(() => {
-    if (!editor || following === null) return;
-    const target = people.find((p) => p.clientId === following);
-    if (!target) {
-      setFollowing(null);
-      return;
+    if (!editor || followedPos === null) return;
+    try {
+      const dom = editor.view.domAtPos(Math.min(followedPos, editor.state.doc.content.size)).node;
+      const el = dom instanceof Element ? dom : dom.parentElement;
+      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    } catch {
+      /* position not rendered yet */
     }
-    if (target.pos !== null) {
-      try {
-        const dom = editor.view.domAtPos(Math.min(target.pos, editor.state.doc.content.size)).node;
-        const el = dom instanceof Element ? dom : dom.parentElement;
-        el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      } catch {
-        /* position not rendered yet */
-      }
-    }
-  });
+  }, [editor, followedPos]);
+  useEffect(() => {
+    if (following !== null && !followed) setFollowing(null);
+  }, [following, followed]);
   useEffect(() => {
     if (following === null) return;
     const stop = () => setFollowing(null);
-    const scroller = document.querySelector('.paper-scroll');
-    scroller?.addEventListener('wheel', stop, { passive: true });
+    const paper = scroller.current;
+    paper?.addEventListener('wheel', stop, { passive: true });
     window.addEventListener('keydown', stop);
     return () => {
-      scroller?.removeEventListener('wheel', stop);
+      paper?.removeEventListener('wheel', stop);
       window.removeEventListener('keydown', stop);
     };
   }, [following]);
@@ -243,7 +267,11 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
     }
   }
 
-  const statusDot = saveStatus === 'synced' ? '' : saveStatus === 'denied' ? 'bad' : saveStatus === 'readonly' ? 'off' : saveStatus === 'offline' ? 'bad' : 'busy';
+  const openHistory = () => {
+    setCommentsOpenState(false);
+    setHistoryOpen(true);
+    setHistoryKey((k) => k + 1);
+  };
 
   return (
     <div className={`editor-screen${focus ? ' focus-mode' : ''}${mode === 'draft' ? ' draft-mode' : ''}${commentsOpen || historyOpen ? ' with-comments' : ''}`}>
@@ -268,10 +296,10 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
         ) : (
           <h1
             className="truncate"
-            title={canEdit ? 'Click to rename' : undefined}
-            style={{ cursor: canEdit ? 'text' : 'default' }}
+            title={canRename ? 'Click to rename' : undefined}
+            style={{ cursor: canRename ? 'text' : 'default' }}
             onClick={() => {
-              if (!canEdit) return;
+              if (!canRename) return;
               setTitle(project.title);
               setRenaming(true);
             }}
@@ -328,6 +356,7 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
       <div>
         <Toolbar
           editor={editor}
+          undo={script.undo}
           profile={profile}
           canEdit={canEdit}
           mode={mode}
@@ -341,13 +370,21 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
           canComment={canComment}
           onComment={startComment}
         />
-        {findOpen && <FindBar editor={editor} canEdit={canEdit} onClose={() => setFindOpen(false)} />}
+        {findOpen && <FindBar editor={editor} undo={script.undo} canEdit={canEdit} onClose={() => setFindOpen(false)} />}
+        <Notices notices={props.notices} onHistory={openHistory} onClose={props.onNoticeClose} />
       </div>
 
       <div className="editor-body">
-        <Sidebar editor={editor} canEdit={canEdit} people={people} />
-        <div className="paper-scroll" style={{ position: 'relative' }} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus()}>
-          <div className="paper-wrap" style={{ ['--zoom' as string]: zoom }}>
+        <Sidebar editor={editor} undo={script.undo} loaded={loaded} canEdit={canEdit} people={people} />
+        <div className="paper-scroll" ref={scroller} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus()}>
+          {!loaded && (
+            <div className="paper-loading" role="status">
+              <div className="spinner" />
+              <p>Loading the script…</p>
+              {state.slow && <p className="small muted">The server is not answering yet. This page keeps trying, and shows the script as soon as it is there.</p>}
+            </div>
+          )}
+          <div className="paper-wrap" hidden={!loaded} style={{ ['--zoom' as string]: zoom }}>
             <EditorContent editor={editor} />
           </div>
           {selectionFab && (
@@ -361,7 +398,10 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
           <CommentsPanel
             project={project}
             editor={editor}
+            binding={script.binding}
+            loaded={loaded}
             threads={comments.threads}
+            failed={comments.failed}
             activeId={comments.activeId}
             onActive={comments.setActiveId}
             onApply={comments.apply}
@@ -375,24 +415,29 @@ export function EditorScreen({ project, doc, onProjectChange }: { project: Proje
         )}
       </div>
 
-      <footer className="statusbar">
-        <span className={saveStatus === 'offline' ? 'offline-note' : undefined}>
-          <span className={`dot ${statusDot}`} aria-hidden="true" />
-          {STATUS_LABEL[saveStatus]}
+      <footer className={`statusbar${STATUS_DOT[status] === 'bad' ? ' alert' : ''}`}>
+        <span className="save-status" role="status">
+          <span className={`dot ${STATUS_DOT[status]}`} aria-hidden="true" />
+          {statusText(state)}
         </span>
-        {following !== null && <span>Following {people.find((p) => p.clientId === following)?.name ?? '…'} · scroll or type to stop</span>}
-        <span>
-          {pageCount} {pageCount === 1 ? 'page' : 'pages'}
-        </span>
-        <span>
-          {sceneCount} {sceneCount === 1 ? 'scene' : 'scenes'}
-        </span>
-        <span title="About one page per minute of screen time">≈ {pageCount} min (estimate)</span>
+        {followed && <span>Following {followed.name} · scroll or type to stop</span>}
+        {loaded && (
+          <>
+            <span>
+              {pageCount} {pageCount === 1 ? 'page' : 'pages'}
+            </span>
+            <span>
+              {sceneCount} {sceneCount === 1 ? 'scene' : 'scenes'}
+            </span>
+            <span title="About one page per minute of screen time">≈ {pageCount} min (estimate)</span>
+          </>
+        )}
         <div className="grow" />
         {focus && <span>Esc leaves focus mode</span>}
         <span>Enter and Tab move between elements · {mode === 'page' ? 'Page view' : 'Draft view'}</span>
       </footer>
 
+      {refusal && <Ended script={script} refusal={refusal} />}
       {sharing && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} />}
       {toast && (
         <div className="toast" role="status">

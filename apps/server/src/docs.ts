@@ -1,94 +1,51 @@
-// Script document storage: one Yjs document per project, saved as binary.
+// The stored script of a project: one Yjs document as binary (see @writers-room/shared/script).
 import * as Y from 'yjs';
-import { yDocToProsemirrorJSON } from '@tiptap/y-tiptap';
-import { getProfile, paginate, type ElementType, type FormatProfileId, type ScriptBlock, ELEMENT_TYPES } from '@writers-room/shared';
+import { getProfile, paginate, type FormatProfileId, type ScriptBlock } from '@writers-room/shared';
+import { newLineId, Pen, runsText, SCRIPT_FORMAT, ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
 import type { Queryable } from './db';
 
-/** Name of the Y.XmlFragment that holds the script (the Tiptap `field`). */
-export const SCRIPT_FIELD = 'script';
+type Line = Pick<ScriptLine, 'element' | 'runs'>;
 
-interface PmNode {
-  type: string;
-  text?: string;
-  content?: PmNode[];
+export const blocksOf = (lines: readonly Line[]): ScriptBlock[] => lines.map(({ element, runs }) => ({ type: element, text: runsText(runs) }));
+
+export function pageCountOf(lines: readonly Line[], profile: FormatProfileId): number {
+  const blocks = blocksOf(lines);
+  return blocks.every((block) => !block.text) ? 0 : paginate(blocks, getProfile(profile)).pages.length;
 }
 
-function textOf(node: PmNode): string {
-  if (node.type === 'text') return node.text ?? '';
-  return (node.content ?? []).map(textOf).join('');
+/** A new document that holds these lines and nothing else: no history, no lines that were taken out. */
+export function newScript(lines: readonly (Line & { id?: string })[]): ScriptDoc {
+  const script = new ScriptDoc(new Y.Doc());
+  script.doc.transact(() => new Pen(script, null, 'placed').rewrite(lines.map(({ id, element, runs }) => ({ id: id || newLineId(), element, runs }))));
+  return script;
 }
 
-/** Flatten the ProseMirror JSON of a script into pagination blocks. Unknown node types are skipped. */
-export function docJsonToBlocks(json: { content?: PmNode[] }): ScriptBlock[] {
-  const blocks: ScriptBlock[] = [];
-  for (const node of json.content ?? []) {
-    if ((ELEMENT_TYPES as readonly string[]).includes(node.type)) {
-      blocks.push({ type: node.type as ElementType, text: textOf(node) });
-    }
-  }
-  return blocks;
-}
+export const stateOf = (script: ScriptDoc): Uint8Array => Y.encodeStateAsUpdate(script.doc);
 
-export function blocksFromState(state: Uint8Array): ScriptBlock[] {
-  const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, state);
-  const json = yDocToProsemirrorJSON(ydoc, SCRIPT_FIELD) as { content?: PmNode[] };
-  return docJsonToBlocks(json);
-}
-
-export function pageCountOf(blocks: ScriptBlock[], profile: FormatProfileId): number {
-  if (blocks.length === 0 || blocks.every((b) => b.text === '')) return 0;
-  return paginate(blocks, getProfile(profile)).pages.length;
-}
-
-export interface StoredDoc {
+export interface StoredScript {
   state: Uint8Array;
-  stateVector: Uint8Array;
-  pageCount: number;
+  edition: string;
+  profile: FormatProfileId;
 }
 
-export async function loadDoc(db: Queryable, projectId: string): Promise<StoredDoc | null> {
-  const { rows } = await db.query<{ crdt_state: Buffer; page_count: number }>(
-    'select crdt_state, page_count from project_docs where project_id = $1',
+export async function loadScript(db: Queryable, projectId: string): Promise<StoredScript> {
+  const { rows } = await db.query<{ crdt_state: Buffer; edition: string; format: number; format_profile: FormatProfileId }>(
+    'select d.crdt_state, d.edition, d.format, p.format_profile from project_docs d join projects p on p.id = d.project_id where d.project_id = $1',
     [projectId],
   );
   const row = rows[0];
-  if (!row) return null;
-  const state = new Uint8Array(row.crdt_state);
-  const ydoc = new Y.Doc();
-  Y.applyUpdate(ydoc, state);
-  return { state, stateVector: Y.encodeStateVector(ydoc), pageCount: row.page_count };
+  if (row?.format !== SCRIPT_FORMAT) throw new Error(row ? `The script of project ${projectId} is stored in format ${row.format}` : `There is no project ${projectId}`);
+  return { state: new Uint8Array(row.crdt_state), edition: row.edition, profile: row.format_profile };
 }
 
-/** Persist a Y.Doc as the project's document and refresh the page count and "last edited" fields. */
-export async function writeDoc(db: Queryable, projectId: string, ydoc: Y.Doc, profile: FormatProfileId, userId: string | null): Promise<StoredDoc> {
-  const state = Y.encodeStateAsUpdate(ydoc);
-  const blocks = docJsonToBlocks(yDocToProsemirrorJSON(ydoc, SCRIPT_FIELD) as { content?: PmNode[] });
-  const pageCount = pageCountOf(blocks, profile);
-  await db.query(
-    `insert into project_docs (project_id, crdt_state, page_count, updated_at) values ($1, $2, $3, now())
-     on conflict (project_id) do update set crdt_state = excluded.crdt_state, page_count = excluded.page_count, updated_at = now()`,
-    [projectId, Buffer.from(state), pageCount],
+/** Says false when this edition of the script is not there any more. `pageCount` null = not known, leave it. */
+export async function storeScript(db: Queryable, projectId: string, edition: string, state: Uint8Array, pageCount: number | null, editor: string | null): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `with doc as (
+       update project_docs set crdt_state = $3, page_count = coalesce($4, page_count), updated_at = now()
+        where project_id = $1 and edition = $2 returning project_id)
+     update projects p set updated_at = now(), updated_by = coalesce($5, p.updated_by) from doc where p.id = doc.project_id`,
+    [projectId, edition, Buffer.from(state), pageCount, editor],
   );
-  if (userId) await db.query('update projects set updated_at = now(), updated_by = $2 where id = $1', [projectId, userId]);
-  else await db.query('update projects set updated_at = now() where id = $1', [projectId]);
-  return { state, stateVector: Y.encodeStateVector(ydoc), pageCount };
-}
-
-/**
- * Merge an incoming Yjs update into the stored document. The update may be a full state or a diff;
- * Yjs merges either without conflicts. Returns the new state vector and page count.
- */
-export async function mergeDoc(
-  db: Queryable,
-  projectId: string,
-  update: Uint8Array,
-  profile: FormatProfileId,
-  userId: string,
-): Promise<StoredDoc> {
-  const existing = await loadDoc(db, projectId);
-  const ydoc = new Y.Doc();
-  if (existing) Y.applyUpdate(ydoc, existing.state);
-  Y.applyUpdate(ydoc, update);
-  return writeDoc(db, projectId, ydoc, profile, userId);
+  return rowCount === 1;
 }

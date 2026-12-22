@@ -3,9 +3,11 @@ import { FORMAT_LABELS, FORMAT_PROFILES, type FormatProfileId, type ProjectSumma
 import { api, errorMessage } from '../api';
 import { NewProjectDialog } from '../components/NewProjectDialog';
 import { ProjectCard } from '../components/ProjectCard';
+import { LastBackup, ServerProblems, useServerStatus } from '../components/ServerNotes';
 import { TopBar } from '../components/TopBar';
 
 export function DashboardPage() {
+  const server = useServerStatus();
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -64,6 +66,7 @@ export function DashboardPage() {
     <>
       <TopBar search={search} onSearch={setSearch} />
       <main className="page">
+        <ServerProblems status={server} />
         <div className="page-head">
           <div>
             <h1>Projects</h1>
@@ -126,6 +129,8 @@ export function DashboardPage() {
             ))}
           </div>
         )}
+
+        <LastBackup status={server} />
       </main>
 
       {creating && (

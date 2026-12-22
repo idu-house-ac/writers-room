@@ -7,11 +7,18 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./script": {
+      "types": "./src/script/index.ts",
+      "default": "./src/script/index.ts"
     }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
+  },
+  "dependencies": {
+    "yjs": "^13.6.33"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

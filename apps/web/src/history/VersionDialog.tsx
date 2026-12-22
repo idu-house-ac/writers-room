@@ -1,16 +1,13 @@
 import { useMemo, useState } from 'react';
-import { getProfile, type ProjectDetail, type ScriptBlock, type SnapshotDetail, type SnapshotSummary } from '@writers-room/shared';
+import { getProfile, shownText, type ProjectDetail, type ScriptBlock, type SnapshotDetail, type SnapshotSummary } from '@writers-room/shared';
 import { Dialog } from '../components/Dialog';
 import { profileCss } from '../editor/pageStyles';
-import { timeAgo } from '../lib/time';
-import { diffScripts, diffSummary, jsonToBlocks, type DiffBlock } from './diff';
+import { diffScripts, diffSummary, type DiffBlock } from './diff';
+import { snapshotTitle } from './names';
 
 type Side = SnapshotDetail | 'current';
 
-function name(s: Side): string {
-  if (s === 'current') return 'the script now';
-  return s.name ?? `${s.kind === 'pre_restore' ? 'Before restore' : 'Automatic'} · ${timeAgo(s.createdAt)}`;
-}
+const name = (s: Side) => (s === 'current' ? 'the script now' : snapshotTitle(s, true));
 
 /** A read-only rendering of blocks in the paper's own styling. */
 function Paper({ blocks, children }: { blocks?: ScriptBlock[]; children?: React.ReactNode }) {
@@ -77,7 +74,8 @@ export function VersionDialog(props: {
   const { a, b } = props;
   const profile = getProfile(props.project.formatProfile);
   const [layout, setLayout] = useState<'inline' | 'side'>('inline');
-  const blocksOf = (s: Side) => (s === 'current' ? props.currentBlocks() : jsonToBlocks(s.content));
+  // As the page shows it: "int. bar" and "INT. BAR" are the same heading.
+  const blocksOf = (s: Side) => (s === 'current' ? props.currentBlocks() : s.blocks).map(({ type, text }) => ({ type, text: shownText(profile, type, text) }));
   const diff = useMemo(() => (props.mode === 'compare' && b ? diffScripts(blocksOf(a), blocksOf(b)) : []), [a, b, props.mode]); // eslint-disable-line react-hooks/exhaustive-deps
   const summary = diffSummary(diff);
   const restorable = a !== 'current' ? a : null;

@@ -6,7 +6,7 @@ import { api, ApiError } from './api';
 interface AuthState {
   user: CurrentUser | null;
   loading: boolean;
-  signIn(email: string, password: string): Promise<void>;
+  signIn(email: string, password: string): Promise<CurrentUser>;
   signOut(): Promise<void>;
   setUser(user: CurrentUser | null): void;
 }
@@ -30,6 +30,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(async (email: string, password: string) => {
     const r = await api<{ user: CurrentUser }>('/auth/sign-in', { method: 'POST', body: { email, password } });
     setUser(r.user);
+    return r.user;
   }, []);
 
   const signOut = useCallback(async () => {

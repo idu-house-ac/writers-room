@@ -2,7 +2,7 @@ import type { Collaborator } from './presence';
 import { initials } from '../lib/time';
 
 /** Avatars of everyone else in the project. Click one to follow their cursor. */
-export function PresenceBar({ people, following, onFollow }: { people: Collaborator[]; following: number | null; onFollow: (clientId: number | null) => void }) {
+export function PresenceBar({ people, following, onFollow }: { people: readonly Collaborator[]; following: number | null; onFollow: (clientId: number | null) => void }) {
   // One avatar per person even if they have several tabs open.
   const byUser = new Map<string, Collaborator>();
   for (const p of people) if (!byUser.has(p.id)) byUser.set(p.id, p);

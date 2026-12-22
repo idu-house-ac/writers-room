@@ -4,13 +4,14 @@ export interface SceneInfo {
   /** Index of the scene heading block. */
   block: number;
   number: number;
+  /** In capitals, whatever was typed. */
   heading: string;
 }
 
 export function extractScenes(blocks: ScriptBlock[]): SceneInfo[] {
   const scenes: SceneInfo[] = [];
   blocks.forEach((b, i) => {
-    if (b.type === 'sceneHeading') scenes.push({ block: i, number: scenes.length + 1, heading: b.text });
+    if (b.type === 'sceneHeading') scenes.push({ block: i, number: scenes.length + 1, heading: b.text.toUpperCase() });
   });
   return scenes;
 }

@@ -95,7 +95,7 @@ export interface ProjectSummary {
   title: string;
   formatProfile: FormatProfileId;
   myRole: Role;
-  pageCount: number | null; // null until the project has a script (M1)
+  pageCount: number; // 0 as long as nothing is written
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -114,6 +114,8 @@ export interface InviteSummary {
 
 export interface ProjectDetail extends ProjectSummary {
   invites: InviteSummary[]; // only filled for owners
+  /** Changes when a backup is put back. Copies that browsers keep of another edition must not be mixed in. */
+  edition: string;
 }
 
 export interface InvitePreview {
@@ -129,6 +131,8 @@ export interface ApiError {
   error: { code: string; message: string; details?: unknown };
 }
 
+import type { ScriptBlock } from './format/pagination';
+
 export * from './format/elements';
 export * from './format/feature';
 export * from './format/profiles';
@@ -138,7 +142,7 @@ export * from './format/script';
 
 // ---- Comments and notifications (M3) ----
 
-export type ThreadStatus = 'open' | 'resolved' | 'detached';
+export type ThreadStatus = 'open' | 'resolved';
 
 export interface Comment {
   id: string;
@@ -153,7 +157,7 @@ export interface Comment {
 export interface CommentThread {
   id: string;
   projectId: string;
-  /** Yjs relative positions, base64. The client resolves them against the live document. */
+  /** The first and the last character it is about, by their permanent numbers (`idToText`). */
   anchorStart: string;
   anchorEnd: string;
   quotedText: string;
@@ -185,7 +189,8 @@ export interface Notification {
 
 // ---- Version history (M4) ----
 
-export type SnapshotKind = 'auto' | 'named' | 'pre_restore';
+/** `offline`: what one person had written, kept because it could not simply go into the script. */
+export type SnapshotKind = 'auto' | 'named' | 'pre_restore' | 'offline';
 
 export interface SnapshotSummary {
   id: string;
@@ -197,12 +202,57 @@ export interface SnapshotSummary {
   createdAt: string;
 }
 
-/** ProseMirror JSON of a script document, as stored in a snapshot. */
-export interface ScriptJson {
-  type: 'doc';
-  content?: { type: string; content?: { type: string; text?: string; marks?: { type: string }[] }[] }[];
+export interface SnapshotDetail extends SnapshotSummary {
+  blocks: ScriptBlock[];
 }
 
-export interface SnapshotDetail extends SnapshotSummary {
-  content: ScriptJson;
+// ---- The server ----
+
+/** How the server is doing, for Owners. */
+export interface ServerStatus {
+  /** When the latest good backup was made, and when it last went to a second place. */
+  lastBackup: string | null;
+  lastCopy: string | null;
+  /** What somebody has to look after. */
+  problems: string[];
+}
+
+// ---- The live connection of a script that is open ----
+
+/** Why a browser is not let in, or not any more. */
+export type LiveRefusal =
+  /** The page is from before an update. */
+  | 'update-required'
+  /** A backup was put back since the page was opened. */
+  | 'other-edition'
+  | 'signed-out'
+  | 'no-access';
+
+/** What a browser says about itself when it connects: JSON, as the token of the connection. */
+export interface LiveHello {
+  /** `SCRIPT_FORMAT` that the page works with. */
+  v: number;
+  edition: string;
+}
+
+/** What the server tells the browsers that have a script open. */
+export type LiveMessage =
+  /** Everything that this browser had sent up to its mark `upTo` is stored. */
+  | { type: 'saved'; upTo: number }
+  /** Storing failed. The server keeps trying, and says `saved` when it has worked. */
+  | { type: 'store-failed' }
+  | { type: 'ended'; reason: LiveRefusal }
+  /** What this person may do, when they connect and when it changes. */
+  | { type: 'role'; role: Role }
+  /** Somebody made the script read like one of its versions again. */
+  | { type: 'restore'; by: string; version: SnapshotSummary }
+  | { type: 'comments' };
+
+/**
+ * What a browser says to the server: "this is where I am, tell me when everything up to here is stored".
+ * A browser numbers its own changes. Messages arrive in the order in which they were sent, so when a
+ * mark arrives, all changes up to its number are there.
+ */
+export interface LiveMark {
+  mark: number;
 }

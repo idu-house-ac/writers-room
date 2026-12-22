@@ -1,21 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
-import { can, type CommentThread, type MemberSummary, type ProjectDetail } from '@writers-room/shared';
+import { can, getProfile, type CommentThread, type MemberSummary, type ProjectDetail } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { Avatar } from '../components/Avatar';
+import type { ScriptBinding } from '../editor/sync/binding';
 import { timeAgo } from '../lib/time';
+import { anchorsOf, type Anchors } from './anchors';
 import { commentMarksKey } from './commentMarks';
 import { MentionInput } from './MentionInput';
 
 type Filter = 'open' | 'resolved' | 'mine';
-
-export interface Draft {
-  anchorStart: string;
-  anchorEnd: string;
-  quotedText: string;
-}
 
 /** Render "@Name" for mentioned members in the comment's own colour. */
 function Body({ text, members }: { text: string; members: MemberSummary[] }) {
@@ -39,11 +35,16 @@ function Body({ text, members }: { text: string; members: MemberSummary[] }) {
 export function CommentsPanel(props: {
   project: ProjectDetail;
   editor: Editor | null;
+  binding: ScriptBinding;
+  /** The script is there, so it can be told whether the words of a comment are in it. */
+  loaded: boolean;
   threads: CommentThread[];
+  /** They could not be loaded just now. */
+  failed: boolean;
   activeId: string | null;
   onActive: (id: string | null) => void;
   onApply: (thread: CommentThread | null, removedId?: string) => void;
-  draft: Draft | null;
+  draft: Anchors | null;
   onDraftDone: () => void;
   onClose: () => void;
 }) {
@@ -57,16 +58,19 @@ export function CommentsPanel(props: {
   const [editing, setEditing] = useState<{ commentId: string; text: string; mentions: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const ranges = editor ? commentMarksKey.getState(editor.state)?.ranges : undefined;
+  const ranges = editor && props.loaded ? commentMarksKey.getState(editor.state)?.ranges : undefined;
 
   const visible = useMemo(() => {
-    const withPos = threads.map((t) => ({ t, r: ranges?.get(t.id) }));
-    const filtered = withPos.filter(({ t }) => {
-      if (filter === 'mine') return t.comments.some((c) => c.author.id === user?.id) || t.comments.some((c) => c.mentions.includes(user?.id ?? ''));
-      if (filter === 'resolved') return t.status === 'resolved';
-      return t.status !== 'resolved'; // open and detached: never hidden, never deleted
+    const withPlace = threads.map((t) => {
+      const range = ranges?.get(t.id);
+      return { t, from: range?.from ?? 0, loose: range === null };
     });
-    return filtered.sort((a, b) => (a.r?.detached ? 1 : 0) - (b.r?.detached ? 1 : 0) || (a.r?.from ?? 0) - (b.r?.from ?? 0) || a.t.createdAt.localeCompare(b.t.createdAt));
+    const filtered = withPlace.filter(({ t }) => {
+      if (filter === 'mine') return t.comments.some((c) => c.author.id === user?.id) || t.comments.some((c) => c.mentions.includes(user?.id ?? ''));
+      return t.status === filter;
+    });
+    // In the order of the script. Comments whose words are gone are not hidden, they come last.
+    return filtered.sort((a, b) => Number(a.loose) - Number(b.loose) || a.from - b.from || a.t.createdAt.localeCompare(b.t.createdAt));
   }, [threads, ranges, filter, user?.id]);
 
   useEffect(() => {
@@ -88,7 +92,7 @@ export function CommentsPanel(props: {
   const jump = (t: CommentThread) => {
     props.onActive(t.id);
     const r = ranges?.get(t.id);
-    if (!editor || !r || r.detached) return;
+    if (!editor || !r) return;
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, r.from, r.to)).scrollIntoView());
   };
 
@@ -113,6 +117,14 @@ export function CommentsPanel(props: {
   const setStatus = (t: CommentThread, status: 'open' | 'resolved') =>
     run(async () => {
       const r = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments/${t.id}`, { method: 'PATCH', body: { status } });
+      props.onApply(r.thread);
+    });
+
+  const attach = (t: CommentThread) =>
+    run(async () => {
+      const anchors = editor && anchorsOf(props.binding, editor.state, getProfile(project.formatProfile));
+      if (!anchors) return;
+      const r = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments/${t.id}`, { method: 'PATCH', body: anchors });
       props.onApply(r.thread);
     });
 
@@ -154,6 +166,7 @@ export function CommentsPanel(props: {
         </button>
       </div>
       {error && <p className="error" style={{ padding: '0 12px 8px' }}>{error}</p>}
+      {props.failed && <p className="small muted" style={{ padding: '0 12px 8px' }}>Comments could not be loaded just now. Trying again…</p>}
 
       <div className="comments-list">
         {draft && canComment && (
@@ -171,20 +184,33 @@ export function CommentsPanel(props: {
           </div>
         )}
 
-        {visible.length === 0 && !draft && (
+        {visible.length === 0 && !draft && !props.failed && (
           <p className="hint">
             {filter === 'open' ? (canComment ? 'No open comments. Select some text and press Comment.' : 'No open comments.') : filter === 'resolved' ? 'Nothing resolved yet.' : 'No comments involve you yet.'}
           </p>
         )}
 
-        {visible.map(({ t, r }) => {
-          const detached = r?.detached || t.status === 'detached';
+        {visible.map(({ t, loose }) => {
           return (
-            <div key={t.id} id={`thread-${t.id}`} className={`thread${t.id === activeId ? ' active' : ''}${detached ? ' detached' : ''}`} onClick={() => props.onActive(t.id)}>
-              <blockquote className="quote" onClick={() => jump(t)} title={detached ? undefined : 'Jump to this text'}>
+            <div key={t.id} id={`thread-${t.id}`} className={`thread${t.id === activeId ? ' active' : ''}${loose ? ' loose' : ''}`} onClick={() => props.onActive(t.id)}>
+              <blockquote className="quote" onClick={() => jump(t)} title={loose ? undefined : 'Jump to this text'}>
                 {t.quotedText || '(selection)'}
               </blockquote>
-              {detached && <p className="small faint" style={{ margin: '0 0 6px' }}>No longer in the script</p>}
+              {loose && (
+                <div className="row wrap" style={{ margin: '0 0 6px' }}>
+                  <span className="small faint grow">The words this comment was about are no longer in the script.</span>
+                  {canComment && t.status === 'open' && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      disabled={busy || !editor || editor.state.selection.empty}
+                      onClick={() => attach(t)}
+                      title="Select the words in the script that this comment is about, then press this"
+                    >
+                      Attach to selected text
+                    </button>
+                  )}
+                </div>
+              )}
               {t.comments.map((c) => (
                 <div className="comment" key={c.id}>
                   <div className="row" style={{ gap: 8 }}>

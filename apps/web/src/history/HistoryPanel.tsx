@@ -5,6 +5,7 @@ import { api, errorMessage } from '../api';
 import { Avatar } from '../components/Avatar';
 import { timeAgo } from '../lib/time';
 import { docBlocks } from '../editor/blocks';
+import { snapshotLabel, snapshotTitle } from './names';
 import { VersionDialog } from './VersionDialog';
 
 export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | null; onClose: () => void; refreshKey: number }) {
@@ -55,7 +56,7 @@ export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | n
 
   const restore = (s: SnapshotSummary) =>
     run(async () => {
-      if (!confirm(`Restore ${label(s)}? The current text is saved to history first, and everyone in the project gets the restored version.`)) return;
+      if (!confirm(`Restore ${snapshotLabel(s)}? The current text is saved to history first, and everyone in the project gets the restored version.`)) return;
       const r = await api<{ snapshots: SnapshotSummary[] }>(`/projects/${project.id}/snapshots/${s.id}/restore`, { method: 'POST' });
       setSnapshots(r.snapshots);
       setDialog(null);
@@ -70,12 +71,12 @@ export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | n
       <div className="row" style={{ gap: 8 }}>
         <div className="grow">
           <div className="truncate">
-            <b>{s.name ?? (s.kind === 'pre_restore' ? 'Before restore' : 'Automatic')}</b>
+            <b>{snapshotTitle(s)}</b>
             <span className="faint small"> · {s.pageCount} {s.pageCount === 1 ? 'page' : 'pages'}</span>
           </div>
           <div className="small muted">
             {timeAgo(s.createdAt)}
-            {s.createdBy ? ` · by ${s.createdBy.name}` : ''}
+            {s.createdBy && s.kind !== 'offline' ? ` · by ${s.createdBy.name}` : ''}
           </div>
         </div>
         <div className="avatar-stack" title={s.authors.length ? `Edited by ${s.authors.map((a) => a.name).join(', ')}` : 'No edits recorded'}>
@@ -136,7 +137,7 @@ export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | n
               Name the current version
             </button>
           ))}
-        {compareA && <p className="small muted" style={{ marginTop: 8 }}>Comparing from <b>{label(compareA)}</b>. Pick the other version.</p>}
+        {compareA && <p className="small muted" style={{ marginTop: 8 }}>Comparing from <b>{snapshotLabel(compareA)}</b>. Pick the other version.</p>}
         {error && <p className="error">{error}</p>}
       </div>
       <div className="comments-list">
@@ -167,8 +168,4 @@ export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | n
       )}
     </aside>
   );
-}
-
-export function label(s: SnapshotSummary): string {
-  return s.name ?? `${s.kind === 'pre_restore' ? 'the copy from before a restore' : 'the automatic version'} (${timeAgo(s.createdAt)})`;
 }

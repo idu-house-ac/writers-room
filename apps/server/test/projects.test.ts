@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cookieFrom, createProject, createTestApp, makeUser, tokenFromMail, type TestContext } from './helpers';
+import { cookieFrom, createProject, createTestApp, makeUser, tokenFromMail, until, type TestContext } from './helpers';
+import { openPage, storedText } from './page';
 
 let ctx: TestContext;
 let owner: Awaited<ReturnType<typeof makeUser>>;
@@ -209,5 +210,91 @@ describe('invites and roles', () => {
     // writer is currently an owner too (promoted above), so leaving is allowed only because another owner remains
     expect(leave.statusCode).toBe(204);
     expect((await get(`/api/projects/${projectId}`, writer.cookie)).statusCode).toBe(404);
+  });
+});
+
+describe('scripts of projects', () => {
+  it('are there from the beginning, and empty', async () => {
+    const project = await createProject(ctx, owner.cookie, 'Fresh');
+    expect(project).toMatchObject({ pageCount: 0, invites: [], edition: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(await storedText(ctx, project.id)).toBe('');
+  });
+
+  it('are copied as they read right now, without their history', async () => {
+    const project = await createProject(ctx, owner.cookie, 'Original');
+    const page = await openPage(ctx, owner.cookie, project);
+    page.write('INT. ROOM - DAY', 'A secret that was taken out again.', 'What is left.');
+    page.write('INT. ROOM - DAY', 'What is left.');
+    await until('the server has it', async () => (await ctx.live.read(project.id)).lines.length === 2);
+    const copy = (await post(`/api/projects/${project.id}/duplicate`, owner.cookie)).json().project;
+    expect(copy).toMatchObject({ title: 'Original (copy)', pageCount: 1, myRole: 'owner' });
+    expect(copy.edition).not.toBe(project.edition);
+    expect(await storedText(ctx, copy.id)).toBe('INT. ROOM - DAY / What is left.');
+    const { rows } = await ctx.db.query('select crdt_state from project_docs where project_id = $1', [copy.id]);
+    expect(rows[0].crdt_state.toString('latin1')).not.toContain('secret');
+    expect((await get(`/api/projects/${copy.id}/snapshots`, owner.cookie)).json().snapshots).toEqual([]);
+    page.close();
+  });
+
+  it('have one address, however it is written, and no other', async () => {
+    expect((await get(`/api/projects/${projectId.toUpperCase()}`, owner.cookie)).json().project.id).toBe(projectId);
+    expect((await get('/api/projects/not-an-id', owner.cookie)).statusCode).toBe(404);
+    expect((await get(`/api/projects/${projectId}x`, owner.cookie)).statusCode).toBe(404);
+    expect((await get(`/api/projects/${projectId}/comments`, owner.cookie)).statusCode).toBe(200);
+    expect((await patch(`/api/projects/${projectId}/members/nobody`, owner.cookie, { role: 'reader' })).statusCode).toBe(404);
+  });
+});
+
+describe('invitations of people who have to go', () => {
+  const people = async (...names: string[]) => Promise.all(names.map((name) => makeUser(ctx, `${name}@invites.example.com`, name)));
+  const invite = (id: string, cookie: string, email: string) => post(`/api/projects/${id}/invites`, cookie, { email, role: 'writer' });
+  const open = async (id: string, cookie: string) => (await get(`/api/projects/${id}/invites`, cookie)).json().invites.map(({ email }: { email: string }) => email).toSorted();
+  const accept = (cookie: string) => post(`/api/auth/invites/${tokenFromMail(ctx, 'invite')}/accept`, cookie, {});
+
+  it('are withdrawn: those to them, and those from them', async () => {
+    const [ada, bob] = await people('ada', 'bob');
+    const { id } = await createProject(ctx, ada!.cookie, 'Theirs');
+    await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, bob!.id]);
+    await invite(id, ada!.cookie, 'from.ada@example.com');
+    await invite(id, bob!.cookie, 'from.bob@example.com');
+    // Bob is afraid of being removed and keeps a door open for himself.
+    await ctx.db.query(`insert into invites (project_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, 'owner', 'x', $3, now() + interval '7 days')`, [id, bob!.email, bob!.id]);
+    expect(await open(id, ada!.cookie)).toEqual(['bob@invites.example.com', 'from.ada@example.com', 'from.bob@example.com']);
+
+    const answer = await del(`/api/projects/${id}/members/${bob!.id}`, ada!.cookie);
+    expect(answer.json().project.members.map(({ name }: { name: string }) => name)).toEqual(['ada']);
+    expect(answer.json().project.invites.map(({ email }: { email: string }) => email)).toEqual(['from.ada@example.com']);
+    expect(await open(id, ada!.cookie)).toEqual(['from.ada@example.com']);
+  });
+
+  it('also when they only stop being an Owner', async () => {
+    const [cem, dora] = await people('cem', 'dora');
+    const { id } = await createProject(ctx, cem!.cookie, 'Theirs');
+    await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, dora!.id]);
+    await invite(id, dora!.cookie, 'from.dora@example.com');
+    const answer = await patch(`/api/projects/${id}/members/${dora!.id}`, cem!.cookie, { role: 'writer' });
+    expect(answer.json().project.invites).toEqual([]);
+    expect((await accept(dora!.cookie)).statusCode).toBeGreaterThanOrEqual(400);
+  });
+
+  it('stay when somebody leaves by themselves, except the one to them', async () => {
+    const [eve, finn] = await people('eve', 'finn');
+    const { id } = await createProject(ctx, eve!.cookie, 'Theirs');
+    await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, finn!.id]);
+    await invite(id, finn!.cookie, 'from.finn@example.com');
+    expect((await del(`/api/projects/${id}/members/${finn!.id}`, finn!.cookie)).statusCode).toBe(204);
+    expect(await open(id, eve!.cookie)).toEqual(['from.finn@example.com']);
+    expect((await del(`/api/projects/${id}/members/${finn!.id}`, eve!.cookie)).statusCode).toBe(404);
+  });
+
+  it('two Owners who remove each other at the same moment do not leave a project without one', async () => {
+    const [gus, hana] = await people('gus', 'hana');
+    for (let i = 0; i < 8; i++) {
+      const { id } = await createProject(ctx, gus!.cookie, 'Theirs');
+      await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, hana!.id]);
+      await Promise.all([del(`/api/projects/${id}/members/${hana!.id}`, gus!.cookie), patch(`/api/projects/${id}/members/${gus!.id}`, hana!.cookie, { role: 'reader' })]);
+      const { rows } = await ctx.db.query(`select count(*)::int as n from project_members where project_id = $1 and role = 'owner'`, [id]);
+      expect(rows[0].n).toBeGreaterThan(0);
+    }
   });
 });

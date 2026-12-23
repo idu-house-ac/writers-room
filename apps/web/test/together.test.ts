@@ -2100,6 +2100,63 @@ describe('a scene that somebody has cut, and then the script goes back to a vers
     room.settle();
     expect(room.text).toBe(`${kitchen} / ${street} / ${bar} / ${street} It stops.`);
   });
+
+  describe('keeps its new words, also those', () => {
+    const [before, after] = ['INT. KITCHEN / Rain.', 'INT. BAR'];
+    const start = () => {
+      const room = new Room([L('1', 'INT. KITCHEN', 'sceneHeading'), L('2', 'Rain.'), L('3', 'A car.'), L('4', 'It stops.'), L('5', 'INT. BAR', 'sceneHeading')]);
+      const ann = room.join('Ann');
+      const version = structuredClone(room.script.version());
+      const rest = () => {
+        room.settle();
+        ann.undo.pause();
+      };
+      return { room, ann, version, rest };
+    };
+
+    for (const [half, at, joined] of [['first', 6, 'A car. Slowly.It stops.'], ['second', 15, 'A car.It stops. Slowly.']] as const) {
+      it(`in the ${half} half of a line that is two lines in the version`, () => {
+        for (const way of ['paste', 'undo'] as const) {
+          const { room, ann, version, rest } = start();
+          ann.goTo(3, 0);
+          ann.backspace();
+          rest();
+          ann.goTo(2, at);
+          ann.type(' Slowly.');
+          rest();
+          const line = ann.cut(2, 1);
+          rest();
+          room.goBack(version);
+          room.settle();
+          expect(room.text).toBe(`${before} / A car. / It stops. / ${after}`);
+          if (way === 'paste') ann.paste(0, line);
+          else ann.undo.undo(ann.state);
+          room.settle();
+          const lines = 'A car. / It stops.'; // those of the version stay
+          expect(room.text).toBe(way === 'paste' ? `${joined} / ${before} / ${lines} / ${after}` : `${before} / ${lines} / ${joined} / ${after}`);
+          room.check();
+        }
+      });
+    }
+
+    it('in the second half of a line that is one line in the version', () => {
+      const { room, ann, version, rest } = start();
+      ann.goTo(3, 3);
+      ann.enter();
+      rest();
+      ann.type('slowly ');
+      rest();
+      const both = ann.cut(3, 2);
+      rest();
+      room.goBack(version);
+      room.settle();
+      expect(room.text).toBe(`${before} / A car. / It stops. / ${after}`);
+      ann.paste(0, both);
+      room.settle();
+      expect(room.text).toBe(`It  / slowly stops. / ${before} / A car. / It stops. / ${after}`);
+      room.check();
+    });
+  });
 });
 
 describe('a brand-new script', () => {

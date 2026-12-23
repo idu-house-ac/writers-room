@@ -236,11 +236,11 @@ no_copies() {
 
 # ---- The service ----
 
-# last_slot: the last moment, now or in the past, at which a nightly backup was due.
+# last_slot <time>: the last moment, then or earlier, at which a nightly backup was due.
 last_slot() {
-  _now=$(now) _h=$(plain_number "${TIME%:*}") _m=$(plain_number "${TIME#*:}")
-  _slot=$((_now - _now % 86400 + _h * 3600 + _m * 60))
-  [ "$_slot" -le "$_now" ] || _slot=$((_slot - 86400))
+  _h=$(plain_number "${TIME%:*}") _m=$(plain_number "${TIME#*:}")
+  _slot=$(($1 - $1 % 86400 + _h * 3600 + _m * 60))
+  [ "$_slot" -le "$1" ] || _slot=$((_slot - 86400))
   echo "$_slot"
 }
 
@@ -248,9 +248,11 @@ last_slot() {
 # read off the files, so a restart, a clock that jumps or a backup that takes hours cannot make the
 # service skip a night or do one again and again. A file dated more than five minutes in the future (the
 # clock was wrong and has been put right) does not count: rather one backup too many than none for a night.
-# One of a database that is not in order does count: another one would be the same.
+# One of a database that is not in order does count: another one would be the same. The clock is read once:
+# it may be put right between two looks at it.
 due() {
-  _slot=$(last_slot) _latest=$(($(now) + 300))
+  _now=$(now)
+  _slot=$(last_slot "$_now") _latest=$((_now + 300))
   for _d in $(files); do
     ours "$_d"
     _e=$(epoch_of "$STAMP") || continue

@@ -50,6 +50,7 @@ note() {
 # fail <what went wrong> [<what to do next>...]: say it, name the log, stop with status 1.
 fail() {
   say '' "$@"
+  disk_remark "$*"
   [ -z "$LOG" ] || say "Details are in this file: $LOG"
   exit 1
 }
@@ -128,6 +129,16 @@ free_mb() {
   folder=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)
   [ -d "$folder" ] || folder=/
   df --output=avail -B 1000000 "$folder" "$ROOT" 2>/dev/null | tail -n +2 | sort -n | head -n 1 | tr -d ' '
+}
+disk_is_full() { [ "$(free_mb)" -lt 100 ] 2>/dev/null; }
+
+# disk_remark <what has been said>: with a full disk every part fails in a way of its own, and hardly any names the reason.
+# So this does, unless it has been said.
+disk_remark() {
+  case "$1" in *"${ROOM_ADVICE[0]}"*) return ;; esac
+  disk_is_full || return
+  case "$1" in *'disk of this server is full'*) ;; *) say 'The disk of this server is full. That alone can be the reason.' ;; esac
+  say "${ROOM_ADVICE[@]}"
 }
 
 # keep_spare, use_spare: 50 MB are set aside while all is well. When nothing can be written any more they are given up, so
@@ -399,9 +410,7 @@ start_problem() {
       port=$(printf '%s\n' "$out" | sed -n 's/.*\(Bind for\|bind host port for\|bind host port\|listen tcp4\{0,1\}\) [0-9.]*:\([0-9][0-9]*\).*/\2/p' | head -n 1)
       printf 'Another program on this server uses port %s already. Stop that one, or set HTTP_PORT and HTTPS_PORT in .env.' "${port:-80 or 443}" ;;
     *'no space left'*) printf 'The disk of this server is full.' ;;
-    *)
-      # Then the parts fail in ways of their own, and none of them names the reason.
-      if [ "$(free_mb)" -lt 100 ]; then printf 'The disk of this server is full.'; else printf '%s' "${APP_PROBLEM:-Docker could not start every part.}"; fi ;;
+    *) if disk_is_full; then printf 'The disk of this server is full.'; else printf '%s' "${APP_PROBLEM:-Docker could not start every part.}"; fi ;;
   esac
 }
 

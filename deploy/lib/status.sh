@@ -61,7 +61,8 @@ TEXT
   # Work under way, or cut off
   if ! flock -n "$STATE/lock" true 2>/dev/null && [ -n "$(at_work)" ]; then
     if [ -s "$STATE/lock.waits" ]; then
-      say '' "./writers-room $(at_work) is waiting for an answer in another window."
+      status_restore
+      say '' "./writers-room $(at_work) is waiting for an answer in another window. $(cut -d ' ' -f 3- "$STATE/lock.waits" 2>/dev/null)"
       return 0
     fi
     say '' "At work right now: $(at_work). The last thing it said:" "  $(grep -v '^[[:space:]]*$' "$STATE/said" 2>/dev/null | tail -n 1)"

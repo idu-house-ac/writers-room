@@ -368,7 +368,9 @@ exec busybox date -d "@$(($(busybox date +%s) + $(cat /shim/offset)))" "$@"
 EOF
 printf '#!/bin/sh\nexec busybox sleep 0.3\n' >"$WORK/shim/sleep"
 chmod a+rx "$WORK/shim" "$WORK/shim/date" "$WORK/shim/sleep"
-clock() { echo $(($(date -u -d "$1" +%s) - $(date -u +%s))) >"$WORK/shim/offset"; }
+clock() { # in one step: the service looks at it all the time
+  echo $(($(date -u -d "$1" +%s) - $(date -u +%s))) >"$WORK/shim/offset.new" && mv "$WORK/shim/offset.new" "$WORK/shim/offset"
+}
 made() { find "$WORK/nights" -maxdepth 1 -name '*.dump' | wc -l; }
 has_made() { [ "$(made)" -ge "$1" ]; }
 mkdir "$WORK/nights"

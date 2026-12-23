@@ -604,7 +604,7 @@ update_switch() {
     problem=$(start_problem)
     if [ -n "$(app_refuses "$started")" ]; then
       problem='It does not accept a setting in .env:'
-    elif [ "$(state_of db)" = healthy ] && [ "$(free_mb)" -ge 100 ] && [[ $problem != *disk*full* ]]; then
+    elif [ "$(state_of db)" = healthy ] && ! disk_is_full && [[ $problem != *disk*full* ]]; then
       verdict=went-back # the version had everything it needs
     fi
   fi
@@ -687,7 +687,10 @@ update_stay() {
 CURE=()
 cure_for() {
   CURE=()
-  case "$1" in *disk*) CURE=("${ROOM_ADVICE[@]}") ;; esac
+  case "$1" in
+    *disk*) CURE=("${ROOM_ADVICE[@]}") ;;
+    *) ! disk_is_full || CURE=('The disk of this server is full. That alone can be the reason.' "${ROOM_ADVICE[@]}") ;;
+  esac
 }
 
 # update_start_before: the data is in order, now the version from before, with the settings it had. Returns 1

@@ -342,7 +342,7 @@ First look what the browser shows.
 4. Still nothing? Then collect what the parts of the site have said, and send it to the person who looks after the program. This writes it into a file:
 
    ```bash
-   { ./writers-room status; docker compose logs --tail 200 app db caddy; } > logs/problem.log 2>&1
+   { ./writers-room status; docker compose logs --tail 200 app db caddy; } 2>&1 | grep -v 'variable is not set' > logs/problem.log
    ```
 
    And this, in a second Terminal window (Cmd+N), brings the file to your Mac, into the folder Downloads. It contains email addresses of your team, so do not put it anywhere public.

@@ -1,8 +1,10 @@
+import { once } from 'node:events';
 import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
+import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cookieFrom, createProject, createTestApp, makeUser, refuseQueries, tokenFromMail, type TestContext, type TestUser } from './helpers';
+import { cookieFrom, createProject, createTestApp, makeUser, refuseQueries, tokenFromMail, wait, type TestContext, type TestUser } from './helpers';
 
 const PASSWORD = 'password123';
 
@@ -55,6 +57,14 @@ describe('the server as it runs on the internet', () => {
     expect((await ctx.app.inject('/api/nothing')).json()).toEqual({ error: { code: 'not_found', message: 'Not found.' } });
   });
 
+  it('gives out the app also while the database is away, so that the page can say what is going on', async () => {
+    const { cookie } = await makeUser(ctx, 'away@example.com', 'Away');
+    const get = async (url: string) => (await ctx.app.inject({ url, headers: { cookie } })).statusCode;
+    const repair = refuseQueries(ctx, /./);
+    expect(await Promise.all(['/', '/projects/x', '/assets/app-123.js', '/api/alive', '/api/health', '/api/projects'].map(get))).toEqual([200, 200, 200, 200, 503, 500]);
+    repair();
+    expect(await Promise.all(['/', '/api/health', '/api/projects'].map(get))).toEqual([200, 200, 200]);
+  });
   it('keeps no keys in its log, and does not note down every time that somebody asks how it is', async () => {
     const project = await createProject(ctx, ann.cookie, 'With a guest');
     const { json } = await ctx.app.inject({ method: 'POST', url: `/api/projects/${project.id}/invites`, headers: { cookie: ann.cookie }, payload: { email: 'guest@example.com', role: 'reader' } });
@@ -79,6 +89,15 @@ describe('the server as it runs on the internet', () => {
     for (let i = 0; i < 599; i++) await ask('/api/health');
     expect(await ask('/api/auth/me')).toBe(429);
     expect(await ask('/')).toBe(200);
+  });
+
+  it('counts by the address that the web server in front has seen, not by one that a visitor claims', async () => {
+    const guess = async (claimed: string) => {
+      const headers = { 'x-forwarded-for': `${claimed}, 203.0.113.10` };
+      return (await ctx.app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { email: ann.email, password: 'wrong' }, remoteAddress: '172.20.0.3', headers })).statusCode;
+    };
+    for (let i = 1; i <= 10; i++) expect(await guess(`198.51.100.${i}`)).toBe(401);
+    expect(await guess('198.51.100.99')).toBe(429);
   });
 
   describe('the session cookie', () => {
@@ -157,6 +176,8 @@ describe('the server on somebody’s own computer', () => {
     const repair = refuseQueries(ctx, /./);
     const res = await health();
     expect([res.statusCode, res.json()]).toEqual([503, { ok: false, problems: ['The database cannot be reached.'] }]);
+    // To start again would not help with that, and would end everybody's connection.
+    expect([(await ctx.app.inject('/api/alive')).statusCode, (await ctx.app.inject('/api/alive')).json()]).toEqual([200, { ok: true }]);
     repair();
   });
 
@@ -188,6 +209,14 @@ describe('the server on somebody’s own computer', () => {
       expect(Date.now() - Date.parse(now.lastBackup)).toBeLessThan(61 * 60_000);
     });
 
+    it('when a backup is missing, also after one that was made while the clock was ahead', async () => {
+      await run('nightly', true, -9_000);
+      expect(Date.parse((await status()).lastBackup)).toBeLessThan(Date.now());
+      await ctx.db.query(`delete from backup_runs where kind = 'manual'`);
+      expect((await status()).problems).toEqual(['The last good backup is from 3 days ago. The last problem was: The disk is full.']);
+      await run('manual', true, 1);
+    });
+
     it('when copies do not reach the second place', async () => {
       await run('copy', false, 2, 'The password is wrong.');
       expect(await status()).toMatchObject({ lastCopy: null, problems: [] });
@@ -195,9 +224,42 @@ describe('the server on somebody’s own computer', () => {
       expect((await status()).problems).toEqual(['There is no good copy of a backup in the second place yet. The last problem was: The password is wrong.']);
       await run('copy', true, 41);
       expect((await status()).problems).toEqual(['The last good copy of a backup in the second place is from 41 hours ago. The last problem was: The password is wrong.']);
+      // A problem from before the last good one has been dealt with.
+      await ctx.db.query(`delete from backup_runs where kind = 'copy' and finished_at > now() - interval '41 hours'`);
+      expect((await status()).problems).toEqual(['The last good copy of a backup in the second place is from 41 hours ago.']);
       await run('copy', true, 0);
       expect((await status()).problems).toEqual([]);
       expect((await status()).lastCopy).toBeTruthy();
     });
+  });
+});
+
+describe('stopping', () => {
+  it('does not wait for a page that does not answer any more, and still answers others', async () => {
+    const ctx = await createTestApp();
+    const [port, answers] = [await ctx.port(), async (socket: Socket) => String(((await once(socket, 'data')) as [Buffer])[0])];
+    const [silent, late] = [connect(port, '127.0.0.1'), connect(port, '127.0.0.1')];
+    silent.write('GET /collab HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==\r\n\r\n');
+    expect(await answers(silent)).toMatch(/^HTTP\/1.1 101 /);
+    late.write('GET /api/health HTTP/1.1\r\n');
+    await wait(50);
+    const start = Date.now();
+    const closed = ctx.close();
+    await wait(100);
+    late.write('Host: localhost\r\n\r\n');
+    expect(await answers(late)).toMatch(/^HTTP\/1.1 200 /);
+    await closed;
+    expect(Date.now() - start).toBeLessThan(2_000);
+    silent.destroy();
+  });
+
+  it('does not wait for a connection that a browser has opened and not used', async () => {
+    const ctx = await createTestApp();
+    const unused = connect(await ctx.port(), '127.0.0.1');
+    await once(unused, 'connect');
+    await wait(50);
+    const start = Date.now();
+    await ctx.close();
+    expect(Date.now() - start).toBeLessThan(4_000);
   });
 });

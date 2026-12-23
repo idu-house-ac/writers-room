@@ -9,7 +9,14 @@ declare module 'fastify' {
     user: UserRow | null;
     sessionId: string | null;
   }
+  interface FastifyContextConfig {
+    /** Answers everybody, also while the database is away. */
+    open?: true;
+  }
 }
+
+/** Everything else is a file of the app itself, which everybody may have. */
+export const isService = (url: string): boolean => /^\/(api|collab)\b/.test(url);
 
 /**
  * Browsers say which site a page is from that writes something or opens a WebSocket. They send the
@@ -23,7 +30,7 @@ export function refuseOtherSites(request: FastifyRequest, config: Config): void 
   }
 }
 
-/** Loads the signed-in user from the session cookie on every request, and blocks cross-site writes.
+/** Loads the signed-in user from the session cookie on every request that needs it, and blocks cross-site writes.
  *  Applied to the root instance (not as an encapsulated plugin) so every route context inherits it. */
 export function setupAuth(app: FastifyInstance, opts: { config: Config; db: Db }): void {
   const { config, db } = opts;
@@ -32,6 +39,7 @@ export function setupAuth(app: FastifyInstance, opts: { config: Config; db: Db }
 
   app.addHook('onRequest', async (request, reply) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) refuseOtherSites(request, config);
+    if (!isService(request.url) || request.routeOptions.config.open) return;
     let sessionId = readSessionId(request, config);
     const earlier = sessionId ? null : await readEarlierSessionId(db, request, config);
     sessionId ??= earlier;

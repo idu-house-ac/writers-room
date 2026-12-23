@@ -1,67 +1,34 @@
 // @vitest-environment jsdom
-import { Editor } from '@tiptap/core';
-import { TextSelection } from '@tiptap/pm/state';
-import { afterEach, describe, expect, it } from 'vitest';
-import * as Y from 'yjs';
-import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
-import { Pen, ScriptDoc } from '@writers-room/shared/script';
-import { baseExtensions } from '../elements';
-import { EditorPlugins } from '../extensions';
-import { ScreenplayKit } from '../ScreenplayKit';
-import { SmartType } from '../smartType';
-import { ScriptBinding } from './binding';
-import { ScriptUndo } from './undo';
-
-const editors: Editor[] = [];
-afterEach(() => editors.splice(0).forEach((editor) => editor.destroy()));
-
-/** The whole editor of a page, and somebody who types in it without a pause. The caret is at the end. */
-async function page(...lines: [ElementType, string][]) {
-  document.body.replaceChildren();
-  const script = new ScriptDoc(new Y.Doc());
-  script.doc.transact(() => new Pen(script).rewrite(lines.map(([element, text], i) => ({ id: `l${i}`, element, runs: text ? [{ text }] : [] }))));
-  const binding = new ScriptBinding(script, { now: () => 0 });
-  const undo = new ScriptUndo(binding);
-  const presence = { clientID: 1, getStates: () => new Map(), setLocalStateField: () => undefined, on: () => undefined, off: () => undefined };
-  const editor = new Editor({
-    element: document.body.appendChild(document.createElement('div')),
-    extensions: [
-      ...baseExtensions,
-      ScreenplayKit.configure({ profile: FEATURE_PROFILE, undo }),
-      SmartType.configure({ step: () => undo.pause() }),
-      EditorPlugins.configure({ profile: FEATURE_PROFILE, mode: 'draft', binding, undo, presence }),
-    ],
-  });
-  editors.push(editor);
-  await Promise.resolve();
-  const { view } = editor;
-  view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
-  return {
-    type(text: string) {
-      for (const char of text) {
-        const { from, to } = view.state.selection;
-        const insert = () => view.state.tr.insertText(char, from, to);
-        if (!view.someProp('handleTextInput', (f) => f(view, from, to, char, insert))) view.dispatch(insert());
-      }
-    },
-    press(key: string, more: KeyboardEventInit = {}) {
-      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more });
-      return Boolean(view.someProp('handleKeyDown', (f) => f(view, event)));
-    },
-    undo: () => undo.undo(view.state),
-    redo: () => undo.redo(view.state),
-    /** The lines as "element text", with | at the caret. */
-    get reads() {
-      const { $head } = view.state.selection;
-      return script.lines.map(({ id, element, runs }) => {
-        const text = runs.map((run) => run.text).join('');
-        return `${element} ${$head.parent.attrs.id === id ? `${text.slice(0, $head.parentOffset)}|${text.slice($head.parentOffset)}` : text}`;
-      });
-    },
-  };
-}
+import { describe, expect, it } from 'vitest';
+import { page } from '../../../test/editor';
 
 describe('one press of Undo', () => {
+  it('takes back what was written since the last pause', async () => {
+    const p = await page(['action', '']);
+    p.type('Rain.');
+    p.pause();
+    p.type(' And wind.');
+    p.undo();
+    expect(p.reads).toEqual(['action Rain.|']);
+    p.redo();
+    expect(p.reads).toEqual(['action Rain. And wind.|']);
+    p.undo();
+    p.undo();
+    expect(p.reads).toEqual(['action |']);
+  });
+
+  it('can only be taken back as long as nothing new was written', async () => {
+    const p = await page(['action', '']);
+    p.type('Rain.');
+    p.undo();
+    p.type('Sun.');
+    expect(p.redo()).toBe(false);
+    expect(p.reads).toEqual(['action Sun.|']);
+    p.undo();
+    p.redo();
+    expect(p.reads).toEqual(['action Sun.|']);
+  });
+
   it('takes back what was typed, then the element of the line, then the line', async () => {
     const p = await page(['action', 'One.']);
     p.press('Enter');

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { Editor } from '@tiptap/core';
-import { Plugin } from '@tiptap/pm/state';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { FEATURE_PROFILE } from '@writers-room/shared';
@@ -73,6 +73,31 @@ describe('an editor on a page', () => {
     expect(read(script)).toBe('one! / two');
     script.doc.transact(() => new Pen(script).setElement('l1', 'dialogue'));
     expect(editor.state.doc.child(1).attrs.element).toBe('dialogue');
+  });
+
+  it.each([
+    ['typing', (editor: Editor) => editor.commands.insertContentAt(4, '!')],
+    ['taking out a letter', (editor: Editor) => editor.commands.deleteRange({ from: 2, to: 3 })],
+    ['a line break', (editor: Editor) => editor.commands.command(({ tr }) => Boolean(tr.split(2)))],
+    ['another element', (editor: Editor) => editor.commands.command(({ tr }) => Boolean(tr.setNodeAttribute(0, 'element', 'dialogue')))],
+  ])('changes nothing in the script when it is taken off the page after %s', async (_what, change) => {
+    const { edit, script } = open('one', 'two');
+    const editor = edit();
+    const key = new PluginKey('added');
+    editor.registerPlugin(new Plugin({ key }));
+    await Promise.resolve();
+    change(editor);
+    const before = JSON.stringify(script.version());
+    expect(before).not.toBe(JSON.stringify(open('one', 'two').script.version()));
+    // This is what the EditorContent of Tiptap does.
+    editor.unregisterPlugin(key);
+    editor.view.setProps({ nodeViews: {} });
+    expect(JSON.stringify(script.version())).toBe(before);
+    await Promise.resolve();
+    expect(JSON.stringify(script.version())).toBe(before);
+    editor.commands.insertContentAt(1, 'And ');
+    expect(read(script)).toMatch(/^And (o|n)/);
+    expect(text(editor)).toBe(read(script));
   });
 
   it('is not cut off when an earlier editor of the same script goes', async () => {

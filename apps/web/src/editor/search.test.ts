@@ -30,6 +30,16 @@ describe('find', () => {
     expect(found(state).matches).toEqual([]);
   });
 
+  it('finds the right letters behind one that is longer when it is small', () => {
+    let state = start('İSTANBUL, İzmir: Anna');
+    state = does(state, setSearch(state.tr, 'anna'));
+    expect(current(state)).toBe('ir: [Anna]');
+    state = does(state, setSearch(state.tr, 'istanbul'));
+    expect(current(state)).toBe('[İSTANBUL]');
+    state = does(state, setSearch(state.tr, 'İzmir'));
+    expect(current(state)).toBe('UL, [İzmir]');
+  });
+
   it('goes round and round', () => {
     let state = start('one two one');
     state = does(state, setSearch(state.tr, 'one'));

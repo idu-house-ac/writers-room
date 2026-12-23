@@ -2,17 +2,17 @@ import { useRef, useState } from 'react';
 import type { Notice } from './collab';
 
 /** Words that are not in the script, to copy and put somewhere safe. */
-export function Words({ text }: { text: string }) {
+export function Words({ text, onCopied }: { text: string; onCopied?: () => void }) {
   const area = useRef<HTMLTextAreaElement>(null);
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     area.current?.select();
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch {
-      setCopied(document.execCommand('copy'));
-    }
+    const done = await navigator.clipboard.writeText(text).then(
+      () => true,
+      () => document.execCommand('copy'),
+    );
+    setCopied(done);
+    if (done) onCopied?.();
   };
   return (
     <div className="stack" style={{ marginTop: 10 }}>

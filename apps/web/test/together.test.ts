@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { L, Room } from './room';
+import { AllSelection } from '@tiptap/pm/state';
+import * as Y from 'yjs';
+import { ScriptDoc } from '@writers-room/shared/script';
+import { L, Room, type Person } from './room';
 
 /** When both change the same thing at the same moment, Ben's change is the one that counts. */
 const two = (...lines: Parameters<typeof L>[]) => {
@@ -95,6 +98,57 @@ describe('two people in one script', () => {
     expect(ben.picture).toBe('one / two x| / three');
   });
 
+  it('a line somebody has just typed in comes back when it is deleted by a colleague who has seen all of it, but not a while later', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    ben.goTo(1, 3);
+    ben.type(' x');
+    room.settle();
+    ann.cut(1);
+    room.settle();
+    expect(room.text).toBe('one / two x / three');
+    expect(ben.picture).toBe('one / two x| / three');
+    ben.clock += 10_000;
+    ann.cut(1);
+    room.settle();
+    expect(room.text).toBe('one / three');
+    expect(ben.picture).toBe('one| / three');
+  });
+
+  it('a line that comes back after it was cut, because a colleague was typing in it, is not doubled by pasting it', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    const line = ann.cut(1);
+    ben.goTo(1, 3);
+    ben.type('!');
+    room.settle();
+    expect(room.text).toBe('one / two! / three');
+    ann.paste(0, line);
+    room.settle();
+    expect(room.text).toBe('two! / one / three');
+    expect(ben.picture).toBe('two!| / one / three');
+  });
+
+  it('a line that Undo has changed since it was cut is pasted the way it was cut', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    ann.goTo(1, 3);
+    ann.type(' more');
+    room.settle();
+    ann.clock += 10_000;
+    ann.undo.pause();
+    const line = ann.cut(1);
+    ben.goTo(1, 0);
+    ben.type('x');
+    ben.cut(1);
+    room.settle();
+    expect(room.text).toBe('one / three');
+    // It is Ben who has taken the line out, so what Ann takes back is what she did before that: her word in it.
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one / three');
+    ann.paste(0, line);
+    room.settle();
+    expect(room.text).toBe('two more / one / three');
+  });
+
   it('a line that is joined to the one above does not come back empty because somebody is typing in it', () => {
     const { room, ann, ben } = two(['1', 'one'], ['2', 'two']);
     ann.goTo(1, 0);
@@ -165,6 +219,76 @@ describe('two people in one script', () => {
     expect(ann.lines).toEqual(ben.lines);
   });
 
+  it('a new line in place of others stays where they were, also when an emptied line of before stands there', () => {
+    const { ann, ben, room } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);
+    // What is left of the second line belongs to the first one. Ben makes a line in between.
+    ann.goTo(1, 0);
+    ann.backspace();
+    ann.goTo(0, 3, 0, 6);
+    ann.backspace();
+    ben.goTo(0, 3);
+    ben.enter();
+    ben.type('new');
+    room.settle();
+    expect(room.text).toBe('one / new / three / four');
+    ben.clock += 10_000;
+    const { length } = ann.script.moves;
+    ann.goTo(1, 0, 2, 2);
+    ann.enter();
+    room.settle();
+    expect(room.text).toBe('one /  / ree / four');
+    // Nothing had to be moved for that.
+    expect(ann.script.moves.length).toBe(length);
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one / new / three / four');
+    room.check();
+  });
+  it.each([5, 9])('Enter once more where both have pressed it at the same moment makes one more line (client %i)', (client) => {
+    const room = new Room([L('1', 'Bar'), L('2', 'one two')]);
+    const [ann, ben] = [room.join('Ann', client), room.join('Ben', 14 - client)];
+    for (const person of [ann, ben]) {
+      person.goTo(1, 4);
+      person.enter();
+    }
+    room.settle();
+    expect(room.text).toBe('Bar / one  / two');
+    ann.goTo(2, 0);
+    ann.enter();
+    expect(ann.picture).toBe('Bar / one  /  / |two');
+    room.settle();
+    expect(room.text).toBe('Bar / one  /  / two');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar / one  / two');
+    room.check();
+  });
+  it.each([[5, 9], [9, 5]])('Enter works in, in front of and behind a word that both have put back (%i, %i)', (a, b) => {
+    const text = 'one two three';
+    const room = new Room([L('1', text), L('2', 'end')]);
+    const [ann, ben] = [room.join('Ann', a), room.join('Ben', b)];
+    for (const person of [ann, ben]) {
+      person.goTo(0, 4, 0, 7);
+      person.backspace();
+    }
+    room.settle();
+    for (const person of [ann, ben]) person.undo.undo(person.state);
+    room.settle();
+    expect(room.text).toBe(`${text} / end`);
+    for (const person of [ann, ben]) {
+      for (const at of [4, 5, 6, 7]) {
+        person.goTo(0, at);
+        person.enter();
+        expect(person.picture).toBe(`${text.slice(0, at)} / |${text.slice(at)} / end`);
+        room.settle();
+        expect(room.text).toBe(`${text.slice(0, at)} / ${text.slice(at)} / end`);
+        person.backspace();
+        room.settle();
+        expect(room.text).toBe(`${text} / end`);
+      }
+    }
+    room.check();
+  });
   it('both split the same line at different places', () => {
     const { room, ann, ben } = two(['1', 'hello world foo']);
     ann.goTo(0, 5);
@@ -218,6 +342,45 @@ describe('two people in one script', () => {
     expect(ann.lines).toEqual(ben.lines);
   });
 
+  const ALL = 'a1 a2 b1 b2 c1 c2 c3 c4 d1 d2 e1 e2'.split(' ');
+  it.each<[string, (ben: Person) => void, string[]?]>([
+    ['presses Enter in it', (ben) => (ben.goTo(2, 5), ben.enter())],
+    ['presses Enter in it and writes there', (ben) => (ben.goTo(2, 5), ben.enter(), ben.type('n1 '))],
+    ['writes a new line behind it', (ben) => (ben.goTo(2, 11), ben.enter(), ben.type('n1'))],
+    ['presses Enter in front of it', (ben) => (ben.goTo(2, 0), ben.enter())],
+    ['joins it to the line above', (ben) => (ben.goTo(2, 0), ben.backspace())],
+    ['joins the next line to it', (ben) => (ben.goTo(3, 0), ben.backspace())],
+    ['writes in it', (ben) => (ben.goTo(2, 6), ben.type('n1 '))],
+    ['erases a word in it', (ben) => (ben.goTo(2, 3, 2, 6), ben.backspace()), ['c2']],
+    ['replaces all of it', (ben) => (ben.goTo(2, 0, 2, 11), ben.type('n1')), ['c1', 'c2', 'c3', 'c4']],
+  ])('a line can be cut and pasted elsewhere while a colleague %s: every word is there once', (what, work, erased = []) => {
+    for (const lines of [1, 2]) {
+      for (const [a, b] of [[5, 9], [9, 5]] as const) {
+        for (const heard of [false, true]) {
+          for (const target of ['a1', 'b1', 'e1']) {
+            const room = new Room([L('1', 'a1 a2'), L('2', 'b1 b2'), L('3', 'c1 c2 c3 c4'), L('4', 'd1 d2'), L('5', 'e1 e2')]);
+            const [ann, ben] = [room.join('Ann', a), room.join('Ben', b)];
+            const nodes = ann.cut(2, lines);
+            work(ben);
+            // Either she pastes at once, or she has seen what he did before that.
+            if (heard) room.settle();
+            // When he joins it to another line at the very same moment, his change can be the one that counts. Then
+            // she sees that the line is still there, and what she pastes is a copy.
+            const back = what.startsWith('joins it') && ann.lines.some((l) => l.text.includes('c1'));
+            ann.paste(ann.lines.findIndex((l) => l.text.startsWith(target)), nodes);
+            room.settle();
+            const told = `${lines} cut, pasted at ${target}, ${a} and ${b}, ${heard ? 'after' : 'before'} she hears of it: ${room.text}`;
+            const words = room.text.match(/[a-e]\d/g)!.sort();
+            const twice = back ? ['c1', 'c2', 'c3', 'c4'] : [];
+            expect(words, told).toEqual([...ALL.filter((word) => !erased.includes(word)), ...twice].sort());
+            expect(room.text.split('n1').length, told).toBe(/writes|replaces/.test(what) ? 2 : 1);
+            expect(ann.lines, told).toEqual(ben.lines);
+            room.check();
+          }
+        }
+      }
+    }
+  });
   it.each([[5, 9], [9, 5]])('the rest of a line stays when the word that kept it in the script goes (%i, %i)', (a, b) => {
     const { room, ann, ben } = joinedAndCut(a, b);
     ann.goTo(0, 4);
@@ -278,6 +441,45 @@ describe('moving scenes', () => {
     expect(ann.lines).toEqual(ben.lines);
   });
 
+  it.each([[5, 9], [9, 5]])('a line that is cut while a colleague drags its scene is there once when it is pasted (%i, %i)', (a, b) => {
+    for (const target of [0, 1, 2, 3, 4, 5]) {
+      for (const heard of [false, true]) {
+        const room = new Room([L('1', 'ONE', 'sceneHeading'), L('2', 'one'), L('3', 'more'), L('4', 'TWO', 'sceneHeading'), L('5', 'two'), L('6', 'THREE', 'sceneHeading'), L('7', 'three')]);
+        const [ann, ben] = [room.join('Ann', a), room.join('Ben', b)];
+        const nodes = ann.cut(1);
+        ben.dragScene(0, '5');
+        if (heard) room.settle();
+        ann.paste(target, nodes);
+        room.settle();
+        const lines = room.text.split(' / ');
+        expect([...lines].sort(), room.text).toEqual(['ONE', 'THREE', 'TWO', 'more', 'one', 'three', 'two']);
+        expect(lines.indexOf('ONE'), room.text).toBeGreaterThan(lines.indexOf('two'));
+        room.check();
+      }
+    }
+  });
+  it('undo takes back every drag of the same scene, one after the other', () => {
+    const room = new Room(['ONE', 'TWO', 'THREE', 'FOUR'].flatMap((name, i) => [L(`h${i}`, name, 'sceneHeading'), L(`a${i}`, name.toLowerCase())]));
+    const ann = room.join('Ann');
+    const states = [room.text];
+    const row = (text: string) => ann.lines.findIndex((l) => l.text === text);
+    for (const [scene, behind] of [['ONE', 'two'], ['ONE', 'three'], ['ONE', 'four'], ['TWO', 'one'], ['ONE', null]] as const) {
+      ann.dragScene(row(scene), behind && ann.lines[row(behind)]!.id);
+      room.settle();
+      expect(room.text).not.toBe(states[states.length - 1]);
+      states.push(room.text);
+    }
+    for (let i = states.length - 2; i >= 0; i--) {
+      ann.undo.undo(ann.state);
+      room.settle();
+      expect(room.text).toBe(states[i]);
+    }
+    for (let i = 1; i < states.length; i++) {
+      ann.undo.redo(ann.state);
+      room.settle();
+      expect(room.text).toBe(states[i]);
+    }
+  });
   it('undo puts a scene back and leaves a colleague’s words in it', () => {
     const { room, ann, ben } = scenes();
     ann.dragScene(4, null);
@@ -292,6 +494,66 @@ describe('moving scenes', () => {
     ann.undo.redo(ann.state);
     room.settle();
     expect(room.text).toBe('INT. C / in c! / INT. A / in a / INT. B / in b');
+  });
+});
+
+describe('dragging text with the mouse', () => {
+  const start = () => {
+    const room = new Room([L('1', 'INT. BAR', 'sceneHeading'), L('2', 'Ann sings.'), L('3', 'Ben claps.'), L('4', 'It rains.')]);
+    return { room, ann: room.join('Ann', 5), ben: room.join('Ben', 9) };
+  };
+
+  it('takes the words along that a colleague is writing in it', () => {
+    const { room, ann, ben } = start();
+    ann.goTo(1, 0, 3, 0);
+    ben.goTo(1, 10);
+    ben.type(' Loud.');
+    // The first letters are there before Ann lets go, the last ones come after it.
+    for (let i = 0; i < 3; i++) ben.send();
+    for (let i = 0; i < 3; i++) ann.receive();
+    ann.drop(0, 0);
+    room.settle();
+    expect(room.text).toBe('Ann sings. Loud. / Ben claps. / INT. BAR / It rains.');
+    expect(ann.lines.map(({ id }) => id)).toEqual(['2', '3', '1', '4']);
+    ben.type('!');
+    room.settle();
+    expect(room.text).toBe('Ann sings. Loud.! / Ben claps. / INT. BAR / It rains.');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('INT. BAR / Ann sings. Loud.! / Ben claps. / It rains.');
+  });
+
+  it('leaves the lines around it what they are, and what was dropped stays selected', () => {
+    const { room, ann } = start();
+    const before = ann.script.read();
+    ann.goTo(0, 0, 1, 0);
+    ann.drop(3, 0);
+    expect(ann.lines.map(({ id, element, text }) => [id, element, text])).toEqual([
+      ['2', 'action', 'Ann sings.'],
+      ['3', 'action', 'Ben claps.'],
+      ['1', 'sceneHeading', 'INT. BAR'],
+      ['4', 'action', 'It rains.'],
+    ]);
+    const { $from, $to } = ann.state.selection;
+    expect([$from.index(0), $from.parentOffset, $to.index(0), $to.parentOffset]).toEqual([2, 0, 3, 0]);
+    room.settle();
+    expect(room.script.read()).toEqual(ann.script.read());
+    ann.undo.undo(ann.state);
+    expect(ann.script.read()).toEqual(before);
+  });
+
+  it('changes nothing when it is dropped where it is', () => {
+    const { room, ann } = start();
+    const [before, state] = [ann.script.read(), Y.encodeStateVector(ann.doc)];
+    ann.goTo(1, 4, 1, 9);
+    for (const offset of [4, 7, 9]) ann.drop(1, offset);
+    expect(ann.script.read()).toEqual(before);
+    expect(Y.encodeStateVector(ann.doc)).toEqual(state);
+    ann.drop(2, 4);
+    room.settle();
+    expect(room.text).toBe('INT. BAR / Ann . / Ben singsclaps. / It rains.');
+    const { from, to } = ann.state.selection;
+    expect(ann.state.doc.textBetween(from, to)).toBe('sings');
   });
 });
 
@@ -441,7 +703,7 @@ describe('undo', () => {
     ben.undo.pause();
     ben.paste(1, nodes);
     const pasted = ben.lines;
-    expect(pasted.map((l) => l.text)).toEqual(['one', 'two', 'four', 'three']);
+    expect(pasted.map((l) => l.text)).toEqual(['one', 'twothree', 'four']);
     ben.undo.undo(ben.state);
     expect(ben.lines.map((l) => l.text)).toEqual(['one', 'four']);
     ben.undo.redo(ben.state);
@@ -490,6 +752,26 @@ describe('undo', () => {
     expect(ben.lines).toEqual(ann.lines);
   });
 
+  it.each([
+    [1, 't', 'wothree'],
+    [3, 'two', 'three'],
+    [5, 'twoth', 'ree'],
+  ])('puts in both halves of a joined line that a colleague has split behind %i letters', (at, ...halves) => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);
+    ben.goTo(2, 0);
+    ben.backspace();
+    room.settle();
+    const nodes = ann.cut(1);
+    ben.goTo(1, at);
+    ben.enter();
+    ben.clock += 10_000;
+    room.settle();
+    expect(room.text).toBe('one / four');
+    ann.paste(2, nodes);
+    room.settle();
+    expect(room.text).toBe(['one', 'four', ...halves].join(' / '));
+  });
+
   it('keeps what had been joined together when a line is pasted that a colleague had split', () => {
     const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four'], ['5', 'five']);
     for (const line of [3, 2]) {
@@ -505,13 +787,31 @@ describe('undo', () => {
     ann.undo.pause();
     ann.paste(2, nodes);
     const pasted = ann.lines;
-    expect(pasted.map((l) => l.text)).toEqual(['one', 'wo', 'threefour', 'five', 't']);
+    expect(pasted.map((l) => l.text)).toEqual(['one', 'five', 't', 'wothreefour']);
     ann.undo.undo(ann.state);
     expect(ann.lines.map((l) => l.text)).toEqual(['one', 'five']);
     ann.undo.redo(ann.state);
     expect(ann.lines).toEqual(pasted);
     room.settle();
     expect(ben.lines).toEqual(ann.lines);
+  });
+
+  it('brings along what a colleague has written in a line since it was copied, and puts nothing in twice', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    ann.goTo(1, 0, 1, 3);
+    ann.copy();
+    const nodes = [ann.state.doc.child(1)];
+    ben.goTo(1, 3);
+    ben.type('!');
+    room.settle();
+    ben.clock += 10_000;
+    ann.goTo(1, 0, 2, 0);
+    ann.backspace();
+    ben.type('?');
+    ann.paste(1, nodes);
+    expect(ann.lines.map((l) => l.text)).toEqual(['one', 'two!', 'three']);
+    room.settle();
+    expect(room.text).toBe('one / two!? / three');
   });
 
   it('leaves out what was cut, also when a colleague joins it to something else at the same moment', () => {
@@ -616,6 +916,638 @@ describe('undo', () => {
     expect(ann.lines).toEqual(ben.lines);
   });
 
+  it('brings words back into the empty line that is left when a colleague has cut the rest', () => {
+    const { ann, ben, room } = two(['1', 'Bar'], ['2', 'waits for the bus'], ['3', 'She looks up']);
+    const all = (row: number) => ben.goTo(row, 0, row, ben.lines[row]!.text.length);
+    ann.goTo(1, 0, 1, 5);
+    ann.backspace();
+    room.settle();
+    ann.clock += 10_000;
+    all(1);
+    const cut = ben.cutSelected();
+    room.settle();
+    expect(room.text).toBe('Bar /  / She looks up');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar / waits / She looks up');
+    ann.undo.redo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar /  / She looks up');
+    ann.undo.undo(ann.state);
+    room.settle();
+    ben.goTo(2, 0);
+    ben.insert(cut);
+    room.settle();
+    expect(room.text).toBe('Bar / waits /  for the busShe looks up');
+  });
+  it('brings a line back in place of what a colleague has cut of the new one, who can still paste that', () => {
+    const { ann, ben, room } = two(['1', 'Bar'], ['2', 'waits for the bus'], ['3', 'She looks up']);
+    ann.goTo(1, 0, 1, 17);
+    ann.type('leaves');
+    room.settle();
+    ann.clock += 10_000;
+    ben.goTo(1, 0, 1, 6);
+    const cut = ben.cutSelected();
+    room.settle();
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar / waits for the bus / She looks up');
+    ben.goTo(0, 3);
+    ben.enter();
+    ben.insert(cut);
+    room.settle();
+    expect(room.text).toBe('Bar / leaves / waits for the bus / She looks up');
+  });
+  it('brings back both halves of a joined line, also when a colleague’s line has come back in between', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    ann.goTo(1, 3);
+    ann.type('!');
+    ben.goTo(0, 3, 2, 0);
+    ben.backspace();
+    ben.clock += 1000;
+    ben.goTo(0, 2, 0, 8);
+    ben.backspace();
+    expect(ben.picture).toBe('on|');
+    room.settle();
+    expect(room.text).toBe('on / two!');
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('one / two! / three');
+  });
+
+  it.each([5, 9])('keeps every letter that two put back, also when one of them does so again while offline (client %i)', (client) => {
+    const room = new Room([L('1', 'one two')]);
+    const [ann, dan] = [room.join('Ann', 14 - client), room.join('Dan', client)];
+    room.settle();
+    dan.goTo(0, 0, 0, 5);
+    dan.backspace();
+    dan.undo.undo(dan.state);
+    ann.goTo(0, 2, 0, 6);
+    ann.backspace();
+    ann.undo.undo(ann.state);
+    while (ann.send() || dan.send());
+    // The server takes out what is there twice. Dan does not know of it yet.
+    room.tidy();
+    expect(room.text).toBe('one two');
+    dan.goTo(0, 4, 0, 5);
+    dan.backspace();
+    expect(dan.picture).toBe('one |wo');
+    dan.undo.undo(dan.state);
+    room.settle();
+    expect(room.text).toBe('one two');
+    expect(ann.lines).toEqual(dan.lines);
+  });
+
+  it('puts a letter back where the word is by now', () => {
+    const room = new Room([L('1', 'one two')]);
+    const [ann, ben] = [room.join('Ann'), room.join('Ben')];
+    room.settle();
+    ann.goTo(0, 1);
+    ann.type('John');
+    while (ann.send());
+    while (ben.receive());
+    // Ben knows the word as it was typed, and not that Ann has taken it back and put it in again.
+    ann.undo.undo(ann.state);
+    ann.undo.redo(ann.state);
+    ann.goTo(0, 3, 0, 4);
+    ann.backspace();
+    expect(ann.picture).toBe('oJo|nne two');
+    ben.goTo(0, 0, 0, 11);
+    ben.type('Z');
+    room.settle();
+    expect(room.text).toBe('ZJon');
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('oJohnne two');
+  });
+
+  describe('of two people at the same moment', () => {
+    const text = 'one two three four five';
+    /** Everything in every order: who has the lower number, and who sees what of the other one first. */
+    const ways = [[5, 9], [9, 5]].flatMap(([a, b]) => [true, false].map((atOnce) => ({ a: a!, b: b!, atOnce })));
+    it.each([
+      ['next to each other', [4, 8], [8, 14]],
+      ['overlapping', [4, 13], [8, 18]],
+      ['inside of each other', [4, 18], [8, 13]],
+      ['the same', [8, 14], [8, 14]],
+    ] as const)('brings back words that both erased: %s', (_, mine, theirs) => {
+      for (const { a, b, atOnce } of ways) {
+        const room = new Room([L('1', text), L('2', 'end')]);
+        const [ann, ben] = [room.join('Ann', a), room.join('Ben', b)];
+        for (const [person, [from, to]] of [[ann, mine], [ben, theirs]] as const) {
+          person.goTo(0, from, 0, to);
+          person.backspace();
+        }
+        room.settle();
+        ann.undo.undo(ann.state);
+        if (!atOnce) room.settle();
+        ben.undo.undo(ben.state);
+        room.settle();
+        expect(room.text, `${a} and ${b}, ${atOnce ? 'at once' : 'one after the other'}`).toBe(`${text} / end`);
+        for (const person of [ann, ben]) person.undo.redo(person.state);
+        room.settle();
+        const [from, to] = [Math.min(mine[0], theirs[0]), Math.max(mine[1], theirs[1])];
+        expect(room.text).toBe(`${text.slice(0, from)}${text.slice(to)} / end`);
+        room.check();
+      }
+    });
+    it.each([['Mary', 'Bob'], ['', 'Bob'], ['😀', '😁']])('leaves whole words when both have replaced the same one: “%s” and “%s”', (one, two) => {
+      for (const { a, b, atOnce } of ways) {
+        const room = new Room([L('1', 'Then John comes in.')]);
+        const [ann, ben] = [room.join('Ann', a), room.join('Ben', b)];
+        for (const [person, word] of [[ann, one], [ben, two]] as const) {
+          person.goTo(0, 5, 0, 9);
+          person.backspace();
+          person.type(word);
+        }
+        room.settle();
+        const told = `${a} and ${b}, ${atOnce ? 'at once' : 'one after the other'}`;
+        expect([`Then ${one}${two} comes in.`, `Then ${two}${one} comes in.`], told).toContain(room.text);
+        ann.undo.undo(ann.state);
+        if (!atOnce) {
+          room.settle();
+          expect([`Then John${two} comes in.`, `Then ${two}John comes in.`], told).toContain(room.text);
+        }
+        ben.undo.undo(ben.state);
+        room.settle();
+        expect(room.text, told).toBe('Then John comes in.');
+      }
+    });
+  });
+  describe('brings a word back in one piece', () => {
+    const start = () => two(['1', 'Bar'], ['2', 'I love cats'], ['3', 'She looks up']);
+    const over = (person: Person, word: string, by: string) => {
+      const row = person.lines.findIndex(({ text }) => text.includes(word));
+      const at = person.lines[row]!.text.indexOf(word);
+      person.goTo(row, at, row, at + word.length);
+      person.type(by);
+    };
+    const takeBack = ({ ann, room }: ReturnType<typeof start>, before: string) => {
+      room.settle();
+      expect(room.text).toBe(before);
+      ann.clock += 10_000;
+      ann.undo.undo(ann.state);
+      room.settle();
+      const after = room.text;
+      ann.undo.redo(ann.state);
+      room.settle();
+      expect(room.text).toBe(before);
+      return after;
+    };
+    it('that a colleague had typed, and gone on writing behind what is there now', () => {
+      const all = start();
+      over(all.ben, 'love', 'like');
+      all.room.settle();
+      over(all.ann, 'like', 'hate');
+      all.room.settle();
+      all.ben.goTo(1, 6);
+      all.ben.type(' all');
+      expect(takeBack(all, 'Bar / I hate all cats / She looks up')).toBe('Bar / I like all cats / She looks up');
+    });
+    it('when a colleague has replaced what was typed instead', () => {
+      const all = start();
+      over(all.ann, 'love', 'like');
+      all.ann.undo.pause();
+      over(all.ann, 'like', 'hate');
+      all.room.settle();
+      over(all.ben, 'hate', 'draw');
+      expect(takeBack(all, 'Bar / I draw cats / She looks up')).toBe('Bar / I likedraw cats / She looks up');
+    });
+    it.each([
+      ['in front of', 0, '', 'Bar / I  / love cats / She looks up'],
+      ['in front of, and written something in front of', 0, 'do ', 'Bar / I  / do love cats / She looks up'],
+      ['in the middle of', 2, '', 'Bar / I love /  cats / She looks up'],
+      ['in the middle of, and written something into', 2, 'n ', 'Bar / I love / n  cats / She looks up'],
+      ['behind', 4, '', 'Bar / I love /  cats / She looks up'],
+    ])('when a colleague has pressed Enter %s what was typed instead', (_, at, word, after) => {
+      const all = start();
+      over(all.ann, 'love', 'hate');
+      all.room.settle();
+      all.ben.goTo(1, 2 + at);
+      all.ben.enter();
+      if (word) all.ben.type(word);
+      const before = `Bar / I ${'hate'.slice(0, at)} / ${word}${'hate'.slice(at)} cats / She looks up`;
+      expect(takeBack(all, before)).toBe(after);
+    });
+  });
+  it.each([
+    ['its text', 1, 1, 'Bar /  / She looks up / Ben', 'Bar / She looks up / Ben'],
+    ['the text of two lines', 1, 2, 'Bar /  / Ben', 'Bar / Ben'],
+  ])('brings a line back with its words when a colleague has removed the empty line that was left of %s', (_, from, to, emptied, removed) => {
+    const { ann, ben, room } = two(['1', 'Bar'], ['2', 'waits'], ['3', 'She looks up'], ['4', 'Ben']);
+    const all = room.text;
+    ann.goTo(from, 0, to, ann.lines[to]!.text.length);
+    ann.backspace();
+    room.settle();
+    expect(room.text).toBe(emptied);
+    ann.clock += 10_000;
+    ben.goTo(2, 0);
+    ben.backspace();
+    room.settle();
+    expect(room.text).toBe(removed);
+    for (let i = 0; i < 2; i++) {
+      ann.undo.undo(ann.state);
+      room.settle();
+      expect(room.text).toBe(all);
+      ann.undo.redo(ann.state);
+      room.settle();
+      expect(room.text).toBe(removed);
+    }
+  });
+  describe('of replacing a word everywhere', () => {
+    const colleague: Record<string, (ben: Person, from: number, to: number) => void> = {
+      'does nothing': () => undefined,
+      'writes behind the first one': (ben, _, to) => (ben.goTo(1, to), ben.type('[B]')),
+      'writes in front of the first one': (ben, from) => (ben.goTo(1, from), ben.type('[B]')),
+      'presses Enter behind the first one': (ben, _, to) => (ben.goTo(1, to), ben.enter()),
+      'presses Enter in front of the first one': (ben, from) => (ben.goTo(1, from), ben.enter()),
+      'writes at the end of the line': (ben) => (ben.goTo(1, ben.lines[1]!.text.length), ben.type('[B]')),
+    };
+    it.each(Object.entries(colleague))('brings every word back, and Redo replaces them again, when a colleague %s', (_, work) => {
+      for (const [text, from, to] of [
+        ['a b a c a', 'a', 'or'],
+        ['aa b aa c aa', 'aa', 'or'],
+        ['a b a c a', 'a', ''],
+        ['aba', 'a', 'x'],
+        ['aab', 'a', 'x'],
+        ['x and and x', 'and', 'or'],
+      ] as const) {
+        const { ann, ben, room } = two(['1', 'BAR'], ['2', text], ['3', text], ['4', 'END']);
+        ann.replaceAll(from, to);
+        room.settle();
+        expect(room.text).toBe(`BAR / ${text.replaceAll(from, to)} / ${text.replaceAll(from, to)} / END`);
+        for (const person of [ann, ben]) person.clock += 5000;
+        ann.undo.pause();
+        work(ben, text.indexOf(from), text.indexOf(from) + to.length);
+        room.settle();
+        const replaced = room.text;
+        ann.undo.undo(ann.state);
+        room.settle();
+        // Apart from what Ben has done, everything is as it was.
+        const bare = (words: string) => words.replaceAll('[B]', '').replaceAll(' / ', '');
+        expect(bare(room.text), `${text}: ${replaced}`).toBe(bare(`BAR / ${text} / ${text} / END`));
+        ann.undo.redo(ann.state);
+        room.settle();
+        expect(room.text).toBe(replaced);
+        room.check();
+      }
+    });
+  });
+  describe('of taking out the second half of a line that was joined', () => {
+    it.each<[string, (ben: Person) => void, string]>([
+      ['has pressed Enter at the end', (ben) => (ben.goTo(1, 11), ben.enter()), 'BAR / Ann waits. She looks up. /  / END'],
+      ['has pressed Enter in the first half', (ben) => (ben.goTo(1, 4), ben.enter()), 'BAR / Ann  / waits. She looks up. / END'],
+      ['has pressed Enter in the line above', (ben) => (ben.goTo(0, 3), ben.enter()), 'BAR /  / Ann waits. She looks up. / END'],
+      ['has joined the next line to it', (ben) => (ben.goTo(2, 0), ben.backspace()), 'BAR / Ann waits. She looks up.END'],
+      ['has cut the next line', (ben) => (ben.goTo(2, 0, 2, 3), ben.cutSelected()), 'BAR / Ann waits. She looks up. / '],
+    ])('brings it back when a colleague %s', (_, work, want) => {
+      const { ann, ben, room } = two(['1', 'BAR'], ['2', 'Ann waits. '], ['3', 'She looks up.'], ['4', 'END']);
+      const wait = () => {
+        room.settle();
+        for (const person of [ann, ben]) person.clock += 5000;
+        ann.undo.pause();
+      };
+      ann.goTo(2, 0);
+      ann.backspace();
+      wait();
+      ann.goTo(1, 11, 1, 24);
+      ann.backspace();
+      wait();
+      expect(room.text).toBe('BAR / Ann waits.  / END');
+      work(ben);
+      wait();
+      ann.undo.undo(ann.state);
+      wait();
+      expect(room.text).toBe(want);
+      room.check();
+    });
+  });
+  describe('puts a word back into the line that a colleague has taken out at the same moment', () => {
+    const start = () => {
+      const { ann, ben, room } = two(['1', 'Bar'], ['2', ''], ['3', 'one two'], ['4', 'Ben']);
+      ann.goTo(2, 4, 2, 7);
+      ann.backspace();
+      ann.clock += 10_000;
+      const lines = ben.cut(2);
+      room.settle();
+      expect(room.text).toBe('Bar /  / Ben');
+      ben.clock += 10_000;
+      ann.undo.undo(ann.state);
+      room.settle();
+      // The empty line above has nothing to do with it.
+      expect(room.text).toBe('Bar /  / Ben');
+      return { ann, ben, room, lines };
+    };
+    it('so that it is there when that line comes back', () => {
+      const { ann, ben, room } = start();
+      ben.undo.undo(ben.state);
+      room.settle();
+      expect(room.text).toBe('Bar /  / one two / Ben');
+      ann.undo.redo(ann.state);
+      room.settle();
+      expect(room.text).toBe('Bar /  / one  / Ben');
+      room.check();
+    });
+    it('so that it is there when that line is pasted', () => {
+      const { ben, room, lines } = start();
+      ben.paste(0, lines);
+      room.settle();
+      expect(room.text).toBe('one two / Bar /  / Ben');
+      room.check();
+    });
+  });
+  it.each([
+    ['Ann', 'Ben'],
+    ['Ben', 'Ann'],
+  ] as const)('half of a line that was taken out stays when %s erases what was new in it and %s takes it out and back', (first, second) => {
+    const { ann, ben, room } = two(['1', 'one two'], ['2', 'end']);
+    const [a, b] = first === 'Ann' ? [ann, ben] : [ben, ann];
+    // One makes two lines of it while the other takes it out. The half with a new word stays.
+    a.goTo(0, 3);
+    a.enter();
+    a.type('new');
+    b.cut(0);
+    room.settle();
+    expect(room.text).toBe('new two / end');
+    for (const p of [a, b]) {
+      p.clock += 10_000;
+      p.undo.pause();
+    }
+    a.goTo(0, 0, 0, 3);
+    a.backspace();
+    b.cut(0);
+    b.undo.undo(b.state);
+    for (const p of [a, b]) p.clock += 10_000;
+    room.settle();
+    expect(room.text).toBe(' two / end');
+    room.check();
+  });
+  it('a joined line that everybody could see stays when a line in between comes back', () => {
+    const { ann, ben, room } = two(['1', 'one two'], ['2', 'mid'], ['3', 'three'], ['4', 'end']);
+    const cat = room.join('Cat', 7);
+    // Ann joins two lines and takes them out while Ben makes two lines of the first. His half stays, with what is joined to it.
+    ann.goTo(0, 7, 2, 0);
+    ann.backspace();
+    ann.cut(0);
+    ben.goTo(0, 3);
+    ben.enter();
+    ben.type('new');
+    for (const p of [ann, ben]) while (p.send());
+    room.tidy();
+    for (const p of [ann, ben]) while (p.receive());
+    expect(ann.lines.map((l) => l.text)).toEqual(['new twothree', 'end']);
+    expect(ben.lines.map((l) => l.text)).toEqual(['new twothree', 'end']);
+    // What Cat has written before any of that brings back the line in between.
+    cat.goTo(1, 3);
+    cat.type('!');
+    room.settle();
+    expect(room.text).toBe('new two / mid! / three / end');
+    room.check();
+  });
+
+  it('what was joined to a line and taken out with it stays away when a line in between comes back', () => {
+    const { ann, ben, room } = two(['1', 'one'], ['2', 'two three four'], ['3', 'end']);
+    // Ann takes out a line while Ben makes three of it and writes in the last two. Those stay, also when he erases his words again.
+    ann.cut(1);
+    ben.goTo(1, 10);
+    ben.enter();
+    ben.type('!');
+    ben.goTo(1, 4);
+    ben.enter();
+    ben.type('?');
+    for (const p of [ann, ben]) p.clock += 10_000;
+    room.settle();
+    ben.backspace();
+    ben.goTo(2, 1);
+    ben.backspace();
+    room.settle();
+    expect(room.text).toBe('one / three  / four / end');
+    // Ben joins them to the line above and cuts all of that. Then Ann takes back what she did.
+    ben.goTo(2, 0);
+    ben.backspace();
+    ben.goTo(1, 0);
+    ben.backspace();
+    expect(ben.lines.map((l) => l.text)).toEqual(['onethree four', 'end']);
+    ben.cut(0);
+    ben.clock += 10_000;
+    room.settle();
+    expect(room.text).toBe('end');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('two  / end');
+    room.check();
+  });
+
+  it('does not make an empty line appear when it takes back words that a colleague has taken out', () => {
+    const { ann, ben, room } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    const wait = () => {
+      ann.clock += 10_000;
+      ann.undo.pause();
+    };
+    ann.goTo(1, 3);
+    ann.type(' new');
+    wait();
+    room.settle();
+    // Ben takes out the line at the moment in which Ann makes two of it.
+    ann.goTo(1, 4);
+    ann.enter();
+    wait();
+    ben.cut(1);
+    room.settle();
+    expect(room.text).toBe('one / three');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one / three');
+    ann.undo.redo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one / three');
+    // When Ben takes that back, there are the words that are left, and Redo brings the others.
+    ann.undo.undo(ann.state);
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('one / two / three');
+    ann.undo.redo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one / two  / new / three');
+    room.check();
+  });
+
+  it('leaves the words of others in a line that a colleague has taken out, so that they come back with it', () => {
+    const { ann, ben, room } = two(['1', 'one two'], ['2', 'end']);
+    const cat = room.join('Cat', 7);
+    ann.goTo(0, 7);
+    ann.type(' new');
+    room.settle();
+    // Ben takes out the line at the moment in which Cat makes two of it.
+    ben.cut(0);
+    cat.goTo(0, 4);
+    cat.enter();
+    for (const p of [ann, ben, cat]) p.clock += 10_000;
+    room.settle();
+    expect(room.text).toBe('end');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('end');
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('one  / two / end');
+    room.check();
+  });
+
+  it('does not bring back the second half of a line that a colleague has taken out', () => {
+    const { ann, ben, room } = two(['1', 'x'], ['2', 'one two'], ['3', 'end']);
+    // Ann joins two lines and then takes that line out. Ben has made two of the second one and an empty line between them.
+    ann.goTo(1, 0);
+    ann.backspace();
+    while (ann.send());
+    ben.goTo(1, 4);
+    ben.enter();
+    ben.goTo(0, 1);
+    ben.enter();
+    while (ben.send());
+    room.tidy();
+    ann.cut(0);
+    for (const p of [ann, ben]) p.clock += 10_000;
+    room.settle();
+    expect(room.text).toBe(' / one  / end');
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('one  / end');
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('one  / end');
+    // It is there again when Ann takes that back.
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('x / one  / two / end');
+    room.check();
+  });
+
+  it('does not hide what has become a line of its own because of a colleague', () => {
+    const { ann, ben, room } = two(['1', 'one'], ['2', 'two'], ['3', 'three four'], ['4', 'end']);
+    const cat = room.join('Cat', 7);
+    // Ben takes out everything from the first line to the middle of the third, and Ann then what is left of them.
+    ben.goTo(0, 3, 2, 6);
+    ben.backspace();
+    while (ben.send());
+    while (ann.receive());
+    expect(ann.lines.map((l) => l.text)).toEqual(['onefour', 'end']);
+    ann.cut(0);
+    // Cat has written in the line in between, so that is there again, and on the server the rest of the third line stands behind it.
+    cat.goTo(1, 3);
+    cat.type('!');
+    while (cat.send());
+    while (ann.receive());
+    expect(ann.lines.map((l) => l.text)).toEqual(['two!', 'end']);
+    ann.goTo(0, 3);
+    ann.enter();
+    for (const p of [ann, ben, cat]) p.clock += 10_000;
+    room.tidy();
+    while (ann.receive());
+    expect(ann.lines.map((l) => l.text)).toEqual(['two', '!', 'four', 'end']);
+    ann.undo.undo(ann.state);
+    expect(ann.lines.map((l) => l.text)).toEqual(['two!', 'four', 'end']);
+    ann.undo.redo(ann.state);
+    expect(ann.lines.map((l) => l.text)).toEqual(['two', '!', 'four', 'end']);
+    room.settle();
+    expect(room.text).toBe('two / ! / four / end');
+    room.check();
+  });
+
+  it('takes a line apart again that was joined, also when it can only be seen because of a colleague', () => {
+    const { ann, ben, room } = two(['1', 'one two'], ['2', 'three'], ['3', 'end']);
+    ann.goTo(1, 0);
+    ann.backspace();
+    ann.clock += 10_000;
+    ann.cut(0);
+    ben.goTo(0, 3);
+    ben.enter();
+    ben.type('new');
+    for (const p of [ann, ben]) p.clock += 10_000;
+    room.settle();
+    expect(room.text).toBe('new twothree / end');
+    ann.undo.undo(ann.state);
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one / new two / three / end');
+    room.check();
+  });
+
+  it('does not make an empty line vanish when it puts words into it that a colleague took out in another line', () => {
+    const { ann, ben, room } = two(['1', 'one two'], ['2', 'end']);
+    ann.goTo(0, 4);
+    ann.enter();
+    ann.goTo(1, 0, 1, 3);
+    ann.undo.pause();
+    ann.backspace();
+    ben.cut(0);
+    room.settle();
+    expect(room.text).toBe(' / end');
+    ann.clock += 10_000;
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('two / end');
+    ann.undo.redo(ann.state);
+    room.settle();
+    expect(room.text).toBe(' / end');
+    room.check();
+  });
+  it('brings everything back in its order around a line that a colleague has cut the rest of', () => {
+    const { ann, ben, room } = two(['1', 'Bar'], ['2', 'waits'], ['3', 'She looks up'], ['4', 'Ben runs'], ['5', 'The end']);
+    ann.goTo(1, 0, 3, 4);
+    ann.cutSelected();
+    room.settle();
+    ann.clock += 10_000;
+    ben.goTo(1, 0, 1, 4);
+    ben.cutSelected();
+    room.settle();
+    expect(room.text).toBe('Bar /  / The end');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar / waits / She looks up / Ben  / The end');
+    ann.undo.redo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar /  / The end');
+  });
+  it('leaves a new line right in front of the line that it was made at', () => {
+    const { ann, ben, room } = two(['1', 'Bar'], ['2', 'waits'], ['3', 'She looks up']);
+    ann.goTo(1, 0, 2, 0);
+    ann.cutSelected();
+    room.settle();
+    ann.clock += 10_000;
+    ben.goTo(1, 0);
+    ben.enter();
+    room.settle();
+    expect(room.text).toBe('Bar /  / She looks up');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar / waits /  / She looks up');
+  });
+  it('leaves a line alone in which a colleague has written since, and does not bring back words of a line that was removed', () => {
+    const { ann, ben, room } = two(['1', 'Bar'], ['2', 'waits for the bus'], ['3', 'She looks up']);
+    ann.goTo(1, 0, 1, 5);
+    ann.backspace();
+    room.settle();
+    ann.clock += 10_000;
+    ben.goTo(1, 0, 1, 12);
+    ben.cutSelected();
+    ben.type('runs');
+    room.settle();
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Bar / runs / She looks up');
+
+    const other = two(['1', 'Bar'], ['2', 'waits for the bus'], ['3', 'She looks up']);
+    other.ann.goTo(1, 0, 1, 5);
+    other.ann.backspace();
+    other.room.settle();
+    other.ann.clock += 10_000;
+    other.ben.cut(1);
+    other.room.settle();
+    other.ann.undo.undo(other.ann.state);
+    other.room.settle();
+    expect(other.room.text).toBe('Bar / She looks up');
+  });
   it('takes back Enter, a joined line and a changed element', () => {
     const { room, ann } = two(['1', 'hello world'], ['2', 'two']);
     ann.goTo(0, 5);
@@ -642,6 +1574,48 @@ describe('undo', () => {
 });
 
 describe('text that only shows because somebody has written in it', () => {
+  it('does not go when somebody takes back a change in it', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    ben.goTo(1, 3);
+    ben.type('s');
+    ben.send();
+    ben.clock += 10_000;
+    ann.goTo(0, 3, 1, 3);
+    ann.type('!');
+    ann.receive();
+    expect(ann.picture).toBe('one!| / twos / three');
+    // Ben takes his word back while Ann corrects the line that it had brought back for her.
+    ann.clock += 1000;
+    ann.goTo(1, 3);
+    ann.backspace();
+    ann.clock += 10_000;
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('one! / tw / three');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one! / two / three');
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one / two / three');
+  });
+
+  it('goes again with Redo, also when a colleague has taken out the empty line that it was written in', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', ''], ['3', ''], ['4', 'four']);
+    ann.goTo(2, 0);
+    ann.type('two');
+    ann.clock += 1000;
+    ann.goTo(0, 3, 2, 3);
+    ann.type('!');
+    ann.undo.undo(ann.state);
+    ben.cut(1, 2);
+    room.settle();
+    expect(room.text).toBe('one / two / four');
+    ann.undo.redo(ann.state);
+    room.settle();
+    expect(room.text).toBe('one! / four');
+  });
+
   it('stays where it is, and so does everything around it, when those words are erased', () => {
     const { room, ann, ben } = two(['1', 'heading'], ['2', 'one two'], ['3', 'three']);
     // Ann takes out line 2 and joins what is left of line 3 to the heading. Ben splits line 2 at that moment.
@@ -662,8 +1636,114 @@ describe('text that only shows because somebody has written in it', () => {
     room.settle();
     expect(room.text).toBe('heading / new two / ree');
   });
+
+  it('stays when somebody writes in the line below it', () => {
+    const room = new Room([L('1', 'one'), L('2', 'T. '), L('3', 'AA'), L('4', 'four')]);
+    const [ann, ben] = [room.join('Ann'), room.join('Ben')];
+    room.settle();
+    ben.goTo(1, 1, 2, 1);
+    ben.type('x');
+    ann.goTo(1, 1);
+    ann.enter();
+    ann.goTo(3, 2);
+    ann.type('John');
+    ann.clock += 10_000;
+    ben.clock += 10_000;
+    ben.cut(1);
+    expect(ben.lines.map((l) => l.text)).toEqual(['one', 'four']);
+    while (ann.send() || ben.send());
+    while (ann.receive() || ben.receive());
+    expect(ben.lines.map((l) => l.text)).toEqual(['one', 'T', 'x', 'AJohn', 'four']);
+    ben.goTo(2, 1);
+    ben.type('y');
+    expect(ben.lines.map((l) => l.text)).toEqual(['one', 'T', 'xy', 'AJohn', 'four']);
+    room.settle();
+    expect(room.text).toBe('one / T / xy / AJohn / four');
+  });
 });
 
+describe('after Undo', () => {
+  const selected = (p: Person) => {
+    const { from, to } = p.state.selection;
+    return p.state.doc.textBetween(from, to, '/');
+  };
+  it('the words are selected again that something was typed over, so the next word replaces them', () => {
+    const { ann, room } = two(['1', 'Tomas considers the sock']);
+    ann.goTo(0, 6, 0, 15);
+    ann.type('takes');
+    ann.undo.undo(ann.state);
+    expect(selected(ann)).toBe('considers');
+    ann.undo.redo(ann.state);
+    expect(ann.picture).toBe('Tomas takes| the sock');
+    ann.undo.undo(ann.state);
+    ann.type('drops');
+    room.settle();
+    expect(room.text).toBe('Tomas drops the sock');
+  });
+  it('a colleague’s words are never selected with them, and those of later stay out as well', () => {
+    const { ann, ben, room } = two(['1', 'Tomas considers the sock'], ['2', 'He waits']);
+    ann.goTo(0, 6, 1, 2);
+    ann.type('stops.');
+    room.settle();
+    ben.goTo(0, 12);
+    ben.type(' BEN');
+    room.settle();
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toContain('considers the sock');
+    expect(room.text).toContain('BEN');
+    expect(selected(ann)).not.toContain('BEN');
+    ann.type('x');
+    room.settle();
+    expect(room.text).toContain('BEN');
+  });
+  it('stays selected while a colleague writes, and nobody notices what is selected with Ctrl+A', () => {
+    const { ann, ben, room } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+    ann.view.dispatch(ann.state.tr.setSelection(new AllSelection(ann.state.doc)));
+    ann.type('x');
+    ann.undo.undo(ann.state);
+    expect([ann.picture, selected(ann)]).toEqual(['one / two / three|', 'one/two/three']);
+    room.settle();
+    ben.goTo(0, 0);
+    ben.type('zero ');
+    room.settle();
+    expect(selected(ann)).toBe('one/two/three');
+  });
+});
+
+describe('the page of somebody who only reads', () => {
+  const bold = (person: Person, row: number, from: number, toRow: number, to: number) => {
+    person.goTo(row, from, toRow, to);
+    person.mark('bold');
+  };
+  it.each<[string, (ann: Person) => void]>([
+    ['bold words next to each other', (ann) => (bold(ann, 0, 0, 0, 4), bold(ann, 0, 4, 0, 9))],
+    ['bold words, and the space between them', (ann) => (bold(ann, 0, 0, 0, 3), bold(ann, 0, 4, 0, 9), bold(ann, 0, 3, 0, 4))],
+    ['bold over two lines', (ann) => bold(ann, 0, 4, 1, 3)],
+    ['italic inside of bold', (ann) => (bold(ann, 0, 0, 0, 14), ann.goTo(0, 5, 0, 9), ann.mark('italic'))],
+    ['bold, and plain again', (ann) => (bold(ann, 0, 0, 0, 4), ann.mark('bold'))],
+    ['a bold line that is erased letter by letter', (ann) => {
+      bold(ann, 1, 0, 1, 9);
+      ann.goTo(1, 9);
+      for (let i = 0; i < 9; i++) ann.backspace();
+    }],
+  ])('writes nothing by itself: %s', (_, work) => {
+    const { ann, ben, room } = two(['1', 'She waits for the bus'], ['2', 'It is late']);
+    const readers = [ben.doc, new Y.Doc()];
+    new ScriptDoc(readers[1]!);
+    let wrote = 0;
+    for (const doc of readers) doc.on('update', (_update: Uint8Array, origin: unknown) => void (origin === 'network' || wrote++));
+    const pass = () => Y.applyUpdate(readers[1]!, Y.encodeStateAsUpdate(room.doc), 'network');
+    pass();
+    work(ann);
+    room.settle();
+    pass();
+    ann.undo.undo(ann.state);
+    room.settle();
+    pass();
+    expect(wrote).toBe(0);
+  });
+});
 describe('what is selected', () => {
   /** Ann has selected line 2 with its line break; `text` is what she sees selected. */
   const selecting = () => {
@@ -703,6 +1783,108 @@ describe('what is selected', () => {
     expect(ben.lines.map((l) => l.text)).toEqual(['three', 'one', 'five', 'two', 'four']);
     expect(text()).toBe('ne/five/two/f');
     expect(ann.state.selection.head).toBeLessThan(ann.state.selection.anchor);
+  });
+  it('never takes in what a colleague has written somewhere else since', () => {
+    const { ann, ben, room, text } = selecting();
+    ben.goTo(0, 0);
+    ben.enter();
+    ben.goTo(0, 0);
+    ben.type('new');
+    expect(text()).toBe('two/');
+    ben.paste(1, ben.cut(0));
+    expect(ben.lines.map((l) => l.text)).toEqual(['one', 'new', 'two', 'three', 'four']);
+    ben.paste(2, ben.cut(1));
+    expect(ben.lines.map((l) => l.text)).toEqual(['one', 'two', 'new', 'three', 'four']);
+    expect(text()).toBe('two');
+    ann.backspace();
+    room.settle();
+    expect(room.text).toBe('one /  / new / three / four');
+  });
+  it('takes in what a colleague writes in it, and Undo selects that again as well', () => {
+    const { ann, ben, room, text } = selecting();
+    ann.goTo(0, 1, 2, 2);
+    ben.goTo(1, 1);
+    ben.type('X');
+    ben.enter();
+    ben.type('new');
+    expect(text()).toBe('ne/tX/newwo/th');
+    // It goes on belonging to it.
+    ben.paste(1, ben.cut(2));
+    expect(text()).toBe('ne/newwo/tX/th');
+    ben.clock += 10_000;
+    ann.type('!');
+    room.settle();
+    expect(room.text).toBe('o!ree / four');
+    ann.undo.undo(ann.state);
+    expect(text()).toBe('ne/newwo/tX/th');
+  });
+  it('is not cut in two by a word that comes in before the browser has told of the selection', () => {
+    const { ann, ben, room, text } = selecting();
+    ann.goTo(0, 0);
+    ben.goTo(1, 1);
+    ben.type('X');
+    ann.selecting = () => ann.goTo(0, 1, 2, 2);
+    room.settle();
+    expect(text()).toBe('ne/tXwo/th');
+  });
+  it('does not grow when a colleague brings back what stood right next to it', () => {
+    const { ann, ben, room } = two(['1', 'one two three'], ['2', 'end']);
+    for (const [from, to] of [[0, 4], [3, 9]] as const) {
+      ben.goTo(0, from, 0, to);
+      ben.backspace();
+      ben.undo.pause();
+    }
+    room.settle();
+    expect(room.text).toBe('two / end');
+    ann.goTo(0, 0, 0, 3);
+    for (let i = 0; i < 2; i++) {
+      ben.undo.undo(ben.state);
+      room.settle();
+    }
+    expect(room.text).toBe('one two three / end');
+    const { from, to } = ann.state.selection;
+    expect(ann.state.doc.textBetween(from, to)).toBe('two');
+  });
+  it('does not take back in what it has lost, when that is moved between its ends', () => {
+    const { ann, ben, room } = two(
+      ...['ONE', 'TWO', 'THREE', 'FOUR'].flatMap((name): [string, string, 'sceneHeading' | 'action'][] => [
+        [name, name, 'sceneHeading'],
+        [name.toLowerCase(), name.toLowerCase(), 'action'],
+      ]),
+    );
+    const selected = () => {
+      const { from, to } = ann.state.selection;
+      return ann.state.doc.textBetween(from, to, ' / ');
+    };
+    ann.goTo(0, 0, 5, 5);
+    expect(selected()).toBe('ONE / one / TWO / two / THREE / three');
+    // A scene that was not selected comes in between, so only the larger part stays selected.
+    ben.dragScene(6, 'one');
+    room.settle();
+    expect(room.text).toBe('ONE / one / FOUR / four / TWO / two / THREE / three');
+    expect(selected()).toBe('TWO / two / THREE / three');
+    ben.dragScene(0, 'two');
+    room.settle();
+    expect(room.text).toBe('FOUR / four / TWO / two / ONE / one / THREE / three');
+    expect(selected()).toBe('THREE / three');
+  });
+  it('does not grow again when a colleague moves lines out of it and back', () => {
+    const { ann, ben, room } = two(['1', 'ONE', 'sceneHeading'], ['2', 'one'], ['3', 'TWO', 'sceneHeading'], ['4', 'two'], ['5', 'THREE', 'sceneHeading'], ['6', 'three']);
+    const selected = () => {
+      const { from, to } = ann.state.selection;
+      return ann.state.doc.textBetween(from, to, ' / ');
+    };
+    ann.goTo(1, 0, 4, 5);
+    expect(selected()).toBe('one / TWO / two / THREE');
+    // The end of the selection is right behind its beginning now.
+    ben.dragScene(4, '2');
+    room.settle();
+    expect(room.text).toBe('ONE / one / THREE / three / TWO / two');
+    expect(selected()).toBe('one / THREE');
+    ben.undo.undo(ben.state);
+    room.settle();
+    expect(room.text).toBe('ONE / one / TWO / two / THREE / three');
+    expect(['one', 'THREE']).toContain(selected());
   });
   it('never takes in an empty line that was somewhere else', () => {
     const { ann, ben, room, text } = selecting();

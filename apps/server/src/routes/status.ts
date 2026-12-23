@@ -18,22 +18,31 @@ const ago = (then: Date) => {
 };
 
 export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
-  const unconverted = async () => {
-    const { rows } = await ctx.db.query<{ n: number }>('select count(*)::int as n from project_docs where format < $1', [SCRIPT_FORMAT]);
-    return rows[0]!.n;
-  };
-
-  /** What keeps scripts from being opened or stored. */
-  const troubles = async (): Promise<string[]> => {
-    const left = await unconverted();
+  /** What keeps scripts from being opened or stored. Somebody who asks for themselves hears the names of theirs. */
+  const troubles = async (userId: string | null = null): Promise<string[]> => {
+    const { rows: left } = await ctx.db.query<{ title: string | null }>(
+      `select case when m.user_id is not null then p.title end as title
+         from project_docs d join projects p on p.id = d.project_id
+         left join project_members m on m.project_id = p.id and m.user_id = $2
+        where d.format <> $1 order by p.title`,
+      [SCRIPT_FORMAT, userId],
+    );
+    const names = left.flatMap(({ title }) => (title === null ? [] : `“${title}”`));
+    const others = left.length - names.length;
+    if (others) names.push(`${others === 1 ? 'one' : others}${names.length ? ' more' : ''} script${others === 1 ? '' : 's'}`);
+    const which = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]?.replace(/^one/, 'One');
     return [
       ...(ctx.live.failing ? ['Scripts cannot be stored right now. Everybody should keep their pages open.'] : []),
-      ...(left ? [`${left === 1 ? 'One script' : `${left} scripts`} could not be converted by the last update and cannot be opened. Nothing in ${left === 1 ? 'it' : 'them'} is lost.`] : []),
+      ...(which ? [`${which} could not be converted by the last update and cannot be opened. Nothing in ${left.length === 1 ? 'it' : 'them'} is lost.`] : []),
     ];
   };
 
+  // For a host that starts the server again when this does not answer. Whatever `health` below complains
+  // about does not get better by that, but everybody would lose their connection.
+  app.get('/alive', { logLevel: 'warn', config: { open: true } }, async () => ({ ok: true }));
+
   // For whoever watches over the server: Docker, which asks all the time, and the update, which goes back when this does not turn out well.
-  app.get('/health', { logLevel: 'warn' }, async (_request, reply) => {
+  app.get('/health', { logLevel: 'warn', config: { open: true } }, async (_request, reply) => {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<string[]>((resolve) => {
       timer = setTimeout(resolve, HEALTH_MS, ['The database does not answer.']);
@@ -49,15 +58,16 @@ export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
     const { rows: owner } = await ctx.db.query(`select 1 from project_members where user_id = $1 and role = 'owner' limit 1`, [user.id]);
     if (!owner.length) return { status: null };
 
-    const problems = await troubles();
+    const problems = await troubles(user.id);
     const { blocks, bfree, bavail } = await statfs('/');
     const full = 1 - bavail / (blocks - bfree + bavail);
     if (full > DISK_FULL) problems.push(`The disk of the server is ${Math.round(full * 100)}% full. Once it is full, nothing can be stored any more.`);
 
+    // What was made while the clock of the server was wrong says nothing about today.
     const { rows } = await ctx.db.query<{ copy: boolean; good: Date | null; failure: string | null; since: Date }>(
       `select kind = 'copy' as copy, max(finished_at) filter (where ok) as good, min(finished_at) as since,
-              (array_agg(message order by finished_at desc) filter (where not ok))[1] as failure
-         from backup_runs group by 1`,
+              (array_agg(case when not ok then message end order by finished_at desc))[1] as failure
+         from backup_runs where finished_at < now() + interval '1 day' group by 1`,
     );
     const [backup, copy] = [false, true].map((kind) => rows.find((row) => row.copy === kind));
     const since = async () => (await ctx.db.query<{ applied_at: Date }>(`select applied_at from schema_migrations where name = '005_backup_runs.sql'`)).rows[0]!.applied_at;

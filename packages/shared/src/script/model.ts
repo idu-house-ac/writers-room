@@ -14,7 +14,9 @@
 import * as Y from 'yjs';
 import { ELEMENT_TYPES, type ElementType } from '../format/elements';
 import { Copies } from './copies';
+import { pushIds } from './ids';
 import { LayoutKeeper, isStart, type Layout, type Line, type Segment } from './layout';
+import { eachPiece } from './raw';
 
 /** The way scripts are stored. 1 was one Yjs element per line. */
 export const SCRIPT_FORMAT = 2;
@@ -75,12 +77,27 @@ export interface Copy {
 
 /**
  * When two people write something behind the same letter at the same moment, Yjs puts the one with
- * the lower client number first. So the kind of writing decides which number it is written under:
- * typed text first, then text a program puts in (Undo, going back to a version), then line starts.
- * That way a word stays in one piece while somebody is typing it, and on the line it was typed on.
+ * the lower client number first. So the kind of writing decides which number it is written under.
+ * Text that Undo puts back right behind its own original comes first: whatever somebody else wrote
+ * behind that letter goes behind it again. Then typed text, then what was typed instead of other
+ * text (it stands behind the first letter of that), then text a program puts in (going back to a
+ * version), then line starts. That way a word stays in one piece while somebody is typing it, and on
+ * the line it was typed on.
  */
-const RANGES = { typed: [1, 2 ** 31], placed: [2 ** 31, 2 ** 30], start: [2 ** 31 + 2 ** 30, 2 ** 30] } as const;
+const RANGES = {
+  returned: [1, 2 ** 30],
+  typed: [2 ** 30, 2 ** 29],
+  instead: [2 ** 30 + 2 ** 29, 2 ** 29],
+  placed: [2 ** 31, 2 ** 30],
+  start: [2 ** 31 + 2 ** 30, 2 ** 30],
+} as const;
 export type Writing = keyof typeof RANGES;
+
+/** Whether something was written as this kind of writing. */
+export function isKind(kind: Writing, client: number): boolean {
+  const [from, size] = RANGES[kind];
+  return client >= from && client < from + size;
+}
 
 function newClientId(kind: Writing): number {
   const [from, size] = RANGES[kind];
@@ -116,6 +133,13 @@ export function pushRun(runs: TextRun[], text: string, marks: readonly MarkName[
   else runs.push(marks.length ? { text, marks: MARKS.filter((mark) => marks.includes(mark)) } : { text });
 }
 
+/** The text of several pieces behind each other. */
+export function joinRuns(pieces: readonly { runs: readonly TextRun[] }[]): TextRun[] {
+  const out: TextRun[] = [];
+  for (const { runs } of pieces) for (const { text, marks } of runs) pushRun(out, text, marks);
+  return out;
+}
+
 export function sameRuns(a: readonly TextRun[], b: readonly TextRun[]): boolean {
   return a === b || (a.length === b.length && a.every((run, i) => run.text === b[i]!.text && sameMarks(run.marks, b[i]!.marks)));
 }
@@ -141,6 +165,8 @@ export class ScriptDoc {
   private readonly clients: Partial<Record<Writing, number>> = {};
   private readonly keeper: LayoutKeeper;
   private knownCopies: Copies | null = null;
+  /** The times of the moves that this program has made. */
+  private readonly stamps = new Set<number>();
 
   constructor(readonly doc: Y.Doc) {
     this.text = doc.getText('text');
@@ -149,6 +175,8 @@ export class ScriptDoc {
     this.keeper = new LayoutKeeper(this);
     // Yjs remembers positions in the text to find them faster. Edits by number would leave those behind.
     (this.text as unknown as { _searchMarker: null })._searchMarker = null;
+    // It also removes bold and the like that nothing stands in any more. That text can come back.
+    Object.defineProperty(this.text, '_hasFormatting', { get: () => false, set: () => undefined });
     // The first event of every transaction, before anybody else hears of the change.
     doc.on('beforeObserverCalls', this.onChange);
   }
@@ -217,16 +245,25 @@ export class ScriptDoc {
     return this.keeper.segment(this.startOf(id));
   }
 
-  /** Whether a character is in the script, visible or in a line that is taken out. */
-  isAlive(id: CharId): boolean {
-    const item = this.item(id);
-    return Boolean(item && !item.deleted && !this.copies().isExtra(id));
+  /** Whether the first of these characters was in a line that somebody took out, wherever it is now. */
+  wasTakenOut(ids: readonly IdRun[]): boolean {
+    return this.keeper.holds(ids);
   }
 
-  /** The character that stands for this one now, after it may have been erased and put back. */
+  /** The number that a character has now, after it may have been erased and put back; null when it is not there. */
   living(id: CharId): CharId | null {
     const last = this.copies().end(id);
-    return this.isAlive(last) ? last : null;
+    const item = this.item(last);
+    return item && !item.deleted ? last : null;
+  }
+
+  /** The same for many characters at a time, leaving out those that are not there. */
+  stillThere(ids: readonly IdRun[]): IdRun[] {
+    const out: IdRun[] = [];
+    eachPiece(this, this.copies().now(ids), (item, from, to) => {
+      if (!item.deleted) pushIds(out, item.id.client, from, to - from);
+    });
+    return out;
   }
 
   /** A time for a move, later than that of every move known here, also when somebody's clock is ahead. */
@@ -234,7 +271,12 @@ export class ScriptDoc {
     let latest = lastStamp;
     for (const move of this.moves) if (typeof move?.at === 'number' && Number.isFinite(move.at)) latest = Math.max(latest, move.at);
     lastStamp = Math.max(Date.now(), latest + 1);
+    this.stamps.add(lastStamp);
     return lastStamp;
+  }
+
+  isOwnMove({ at }: Move): boolean {
+    return this.stamps.has(at);
   }
 
   /** Write something under the client number that goes with its kind. */
@@ -250,7 +292,11 @@ export class ScriptDoc {
   }
 
   /** The numbers this program writes under. */
+  get own(): number[] {
+    return [this.doc.clientID, ...Object.values(this.clients)];
+  }
+
   isOwn(client: number): boolean {
-    return client === this.doc.clientID || Object.values(this.clients).includes(client);
+    return this.own.includes(client);
   }
 }

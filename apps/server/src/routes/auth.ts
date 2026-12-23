@@ -189,5 +189,3 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
     return { user: toCurrentUser(result.user), projectId: invite.project_id, roleLabel: ROLE_LABELS[invite.role] };
   });
 }
-
-export { normaliseEmail };

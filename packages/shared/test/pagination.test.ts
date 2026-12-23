@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FEATURE_PROFILE } from '../src/format/feature';
-import { columnChars, linesPerPage, shownText, typedOffset } from '../src/format/elements';
+import { columnChars, linesPerPage, shownText, typedOffsets } from '../src/format/elements';
 import { paginate, type ScriptBlock } from '../src/format/pagination';
 
 const P = FEATURE_PROFILE;
@@ -130,7 +130,14 @@ describe('paginate', () => {
     const { lines } = r.pages[0]!.entries[0]!;
     expect(lines[0]!.text).toBe('GROSS '.repeat(10).trim());
     expect(lines.map((l) => [l.start, l.end])).toEqual([[0, 50], [50, 100], [100, 120]]);
-    expect([0, 3, 4, 5, 6, 7].map((offset) => typedOffset('groß x', offset))).toEqual([0, 3, 3, 4, 5, 6]);
+    expect([0, 3, 4, 5, 6, 7].map(typedOffsets('groß x'))).toEqual([0, 3, 3, 4, 5, 6]);
+  });
+
+  it('goes through a paragraph as long as a book only once', () => {
+    const start = performance.now();
+    expect(paginate([block('action', 'word '.repeat(4_000_000))], P).pages.length).toBeGreaterThan(6000);
+    expect(paginate([block('sceneHeading', 'groß '.repeat(40_000))], P).pages).toHaveLength(1);
+    expect(performance.now() - start).toBeLessThan(3000);
   });
 
   it('is fast enough for a 120-page script', () => {

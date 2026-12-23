@@ -4,18 +4,23 @@
 alter table project_docs
   add column format  integer not null default 1,
   -- Changes when a backup is put back: browsers must not mix copies of another edition into the script.
-  add column edition uuid not null default gen_random_uuid();
+  add column edition uuid not null default gen_random_uuid(),
+  -- Goes up whenever the script is stored, so that two servers notice when they both have it open.
+  add column revision integer not null default 0;
 alter table project_docs alter column format set default 2;
 
+-- A server of the version before may still be running. Without this it would write what it knows into converted scripts.
+alter table project_docs rename column crdt_state to state;
+
 -- Every project has a script from the beginning. This is an empty one.
-alter table project_docs alter column crdt_state set default '\x0000';
+alter table project_docs alter column state set default '\x0000';
 insert into project_docs (project_id) select id from projects on conflict do nothing;
 
 -- What scripts were converted from. Copies in browsers may have words that never reached the server;
 -- they can only be read together with this.
 create table project_docs_v1 (
   project_id   uuid primary key references projects(id) on delete cascade,
-  crdt_state   bytea not null,
+  state        bytea not null,
   converted_at timestamptz not null default now()
 );
 

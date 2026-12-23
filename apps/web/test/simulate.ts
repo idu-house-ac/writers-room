@@ -1,7 +1,7 @@
 // Random writing sessions with several people, late messages and offline spells. Every word that
 // is typed is unique ("<Ann12>"), so afterwards it can be checked that each one is in the script
 // exactly once, in one piece, and in the scene it was written in.
-import { Pen, idAt, indexOfId, joinIds, runsText, sameRuns, sliceIds, type CharId, type IdRun, type Line, type ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
+import { Pen, idAt, indexOfId, joinIds, joinRuns, runsText, sameRuns, sliceIds, type CharId, type IdRun, type Line, type ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
 import type { ElementType } from '@writers-room/shared';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { allLines, nodeRuns } from '../src/editor/sync/lines';
@@ -281,8 +281,23 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       const ids = p.script.line(id ?? '')?.ids;
       return ids ? joinIds(sliceIds(ids, from - pos - 1, Math.min(text.length, to - pos - 1))).flatMap(([client, clock, length]) => Array.from({ length }, (_, i) => `${client},${clock + i}`)) : [];
     });
-  /** What people selected, and everything they could see at that moment. */
+  /** What people selected, and everything they have seen since. */
   const selected = new Map<Person, { inside: Set<string>; known: Set<string> }>();
+  const select = (p: Person) => {
+    const { from, to } = p.state.selection;
+    selected.set(p, { inside: new Set(numbers(p, from, to)), known: new Set(numbers(p, 0, p.state.doc.content.size)) });
+  };
+  /** After something has arrived: only what is new may have come into the selection. */
+  const stillSelected = (p: Person) => {
+    const was = selected.get(p);
+    const { empty, from, to } = p.state.selection;
+    if (!was || empty) return;
+    const now = numbers(p, from, to);
+    if (now.some((n) => was.known.has(n) && !was.inside.has(n))) problems.push(`more is selected than ${p.name} had selected: ${picture(p)}`);
+    // What was taken out of it can come back. What stands somewhere else now cannot.
+    const seen = new Set(numbers(p, 0, p.state.doc.content.size));
+    selected.set(p, { inside: new Set([...now, ...[...was.inside].filter((n) => !seen.has(n))]), known: new Set([...was.known, ...seen]) });
+  };
   const versions: ScriptLine[][] = [];
   /** Whether an end of the selection is in the middle of a word by now. */
   const stopsAround = (p: Person): boolean => {
@@ -311,12 +326,14 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
     for (const node of held) {
       pasted.push({ by: p, node });
       // A line that was cut moves when it is pasted, also when it came back in the meantime. The words
-      // are only copied when they are to be seen in another line at this moment.
+      // are only copied when they are to be seen in another line at this moment, or when the line has
+      // become another one before it was taken out for good.
       const id = node.attrs.id as string;
-      const joined = p.script.layout().starts.get(id)?.line;
-      const elsewhere = joined && joined.id !== id;
+      const { line, group } = p.script.layout().starts.get(id) ?? {};
+      const state = p.binding.cutState(node);
+      const elsewhere = (line && line.id !== id) || (!state && group && runsText(joinRuns(group.parts)) !== node.textContent);
       for (const m of wordsIn(node.textContent)) {
-        if (words.has(m) && (elsewhere || (visible(p).has(m) && p.binding.cutState(node) !== 'returned'))) words.get(m)!.copied = true;
+        if (words.has(m) && (elsewhere || (visible(p).has(m) && state !== 'returned'))) words.get(m)!.copied = true;
       }
     }
     p.undo.pause();
@@ -335,7 +352,7 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       if (next() < 0.5) p.goTo(from[0], from[1], row, to);
       else p.goTo(row, to, from[0], from[1]);
       const { from: a, to: b } = p.state.selection;
-      selected.set(p, { inside: new Set(numbers(p, a, b)), known: new Set(numbers(p, 0, p.state.doc.content.size)) });
+      select(p);
       say(`${p.name} selects ${JSON.stringify(p.state.doc.textBetween(a, b, '\n'))}`);
     },
     press: (p) => {
@@ -422,7 +439,8 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       const before = picture(p);
       if (!p.receive()) return;
       say(`server → ${p.name}: ${picture(p)}`);
-      if (letter && p.script.segmentOf(letter)?.line && p.script.isAlive(letter) && beside()?.join() !== letter.join()) problems.push(`${p.name}'s caret left its letter: ${before}  →  ${picture(p)}`);
+      stillSelected(p);
+      if (letter && p.script.segmentOf(letter)?.line && p.script.living(letter) && beside()?.join() !== letter.join()) problems.push(`${p.name}'s caret left its letter: ${before}  →  ${picture(p)}`);
     },
     type: (p) => {
       let now = typing.get(p);
@@ -537,6 +555,8 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
         const id = node.attrs.id as string;
         if (by === p && was.has(id) && !now.has(id)) for (const m of wordsIn(node.textContent)) if (words.has(m)) words.get(m)!.undone = true;
       }
+      // Undo selects again what was selected before.
+      if (!p.state.selection.empty) select(p);
       say(`${p.name} ${what}: ${picture(p)}`);
     },
     offline: (p) => {
@@ -557,10 +577,12 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
   /** What somebody has on the screen, in the ways in which an action may not change it. */
   const screen = (p: Person) => ({ text: p.lines.map((l) => l.text).join(''), lines: p.lines.map((l) => `${l.id}:${l.text}`).sort().join('\n') });
   const read = (p: Person) => JSON.stringify(p.script.read());
+  const withoutIds = (script: string) => script.replace(/"id":"[^"]*"/g, '');
   /** Undo right after something was done must bring back exactly what was there, and Redo what was done. */
   const thereAndBack = (p: Person, what: string, before: string) => {
     const after = read(p);
-    if (after === before) return;
+    // Nobody can see that an empty line has gone in place of another one, and Undo skips such a step.
+    if (withoutIds(after) === withoutIds(before)) return;
     p.undo.undo(p.state);
     if (read(p) !== before) return void problems.push(`Undo gave ${show(p.lines)} after ${what}`);
     p.undo.redo(p.state);

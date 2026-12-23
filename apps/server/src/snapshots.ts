@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
 import type { FormatProfileId, SnapshotDetail, SnapshotKind, SnapshotSummary, UserSummary } from '@writers-room/shared';
 import { longestRising, newLineId, type ScriptLine } from '@writers-room/shared/script';
+import { linesOfOldVersion, type OldNode } from './convert';
 import type { Queryable } from './db';
 import { blocksOf, pageCountOf } from './docs';
 
@@ -73,11 +74,13 @@ interface Row {
   created_at: Date;
   creator: UserSummary | null;
   author_list: UserSummary[];
-  lines?: Buffer;
+  lines?: Buffer | null;
+  /** In versions that could not be converted yet. */
+  content?: OldNode | null;
 }
 
 const SELECT = (withLines: boolean) => `
-  select s.id, s.kind, s.name, s.page_count, s.created_at, ${withLines ? 's.lines,' : ''}
+  select s.id, s.kind, s.name, s.page_count, s.created_at, ${withLines ? 's.lines, s.content,' : ''}
          case when cu.id is null then null else ${USER_JSON('cu')} end as creator,
          coalesce((select json_agg(${USER_JSON('au')}) from users au where au.id = any(s.authors)), '[]'::json) as author_list
     from snapshots s left join users cu on cu.id = s.created_by`;
@@ -100,7 +103,7 @@ export async function getSnapshot(db: Queryable, projectId: string, id: string):
   const { rows } = await db.query<Row>(`${SELECT(true)} where s.project_id = $1 and s.id = $2`, [projectId, id]);
   const row = rows[0];
   if (!row) return null;
-  const lines = JSON.parse((await promisify(gunzip)(row.lines!)).toString()) as VersionLine[];
+  const lines = row.lines ? (JSON.parse((await promisify(gunzip)(row.lines)).toString()) as VersionLine[]) : linesOfOldVersion(row.content!);
   return { detail: { ...toSummary(row), blocks: blocksOf(lines) }, lines };
 }
 

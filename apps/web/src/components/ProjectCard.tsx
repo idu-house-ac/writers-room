@@ -7,6 +7,7 @@ import { Menu } from './Menu';
 export function ProjectCard({
   project,
   here = [],
+  waiting = false,
   onArchive,
   onUnarchive,
   onDuplicate,
@@ -14,6 +15,8 @@ export function ProjectCard({
   project: ProjectSummary;
   /** People connected to this project's script right now. */
   here?: UserSummary[];
+  /** This browser may have words that never reached the server. */
+  waiting?: boolean;
   onArchive: () => void;
   onUnarchive: () => void;
   onDuplicate: () => void;
@@ -75,6 +78,7 @@ export function ProjectCard({
             </span>
           )}
         </div>
+        {waiting && <p className="notice small">This browser may have words that are not in this script yet. Open it to send them.</p>}
         <div className="row between" style={{ alignItems: 'flex-end' }}>
           <span className="small muted">
             {!project.pageCount ? 'No script yet' : project.pageCount === 1 ? '1 page' : `${project.pageCount} pages`}

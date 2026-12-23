@@ -225,6 +225,8 @@ export type LiveRefusal =
   | 'update-required'
   /** A backup was put back since the page was opened. */
   | 'other-edition'
+  /** The last update could not convert the script. It is tried again when the server starts. */
+  | 'not-converted'
   | 'signed-out'
   | 'no-access';
 
@@ -255,4 +257,6 @@ export type LiveMessage =
  */
 export interface LiveMark {
   mark: number;
+  /** How far it has written, for each of the numbers that it writes under. The server looks whether all of that has arrived. */
+  written: [client: number, clock: number][];
 }

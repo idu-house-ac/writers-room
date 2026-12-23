@@ -6,7 +6,7 @@ import type { OpenScript } from './collab';
 import { Words } from './Notices';
 
 /** Over the script when this page is not connected any more: why, and how to go on. */
-export function Ended({ script, refusal }: { script: OpenScript; refusal: LiveRefusal }) {
+export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclude<LiveRefusal, 'not-converted'> }) {
   const { user } = useAuth();
   const { unsaved } = script;
   const { kept } = script.getState();

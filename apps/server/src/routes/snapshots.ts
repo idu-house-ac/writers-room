@@ -21,15 +21,17 @@ const lineSchema = z.object({
   ids: z.array(z.tuple([count, count, count])).optional(),
 }) satisfies z.ZodType<ScriptLine>;
 
-/** What a browser had without a connection can be a whole script. */
-const LARGE = { bodyLimit: 48 * 1024 * 1024 };
+/** What a browser had without a connection can be a whole script: about 1 MB for a feature. */
+const LARGE = { bodyLimit: 16 * 1024 * 1024 };
 
 export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
-  /** Keep what somebody had written as a version of its own. Says whether there was anything new in it. */
+  /** Keep what somebody had written as a version of its own. Says whether it is not the script as it is now anyway. */
   const keepOwn = async (projectId: string, userId: string, lines: readonly VersionLine[]): Promise<boolean> => {
     const now = await ctx.live.read(projectId);
     if (hashOf(lines) === hashOf(now.lines)) return false;
-    return Boolean(await takeSnapshot(ctx.db, projectId, lines, { kind: 'offline', createdBy: userId, authors: [userId], profile: now.profile, unlessSameAs: 'any' }));
+    // Others can have had the same. Then it is in History already.
+    await takeSnapshot(ctx.db, projectId, lines, { kind: 'offline', createdBy: userId, authors: [userId], profile: now.profile, unlessSameAs: 'any' });
+    return true;
   };
 
   app.get<P>('/projects/:id/snapshots', async (request) => {
@@ -52,7 +54,7 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
     const { id } = request.params;
     await requireAction(ctx.db, id, user.id, 'name_draft');
     const { name } = parseBody(z.object({ name: z.string().trim().min(1, 'Give the draft a name.').max(120) }), request.body);
-    const { lines, profile } = await ctx.live.read(id);
+    const { lines, profile } = await ctx.live.readStored(id);
     await takeSnapshot(ctx.db, id, lines, { kind: 'named', name, createdBy: user.id, authors: [user.id], profile });
     reply.code(201);
     return { snapshots: await listSnapshots(ctx.db, id) };

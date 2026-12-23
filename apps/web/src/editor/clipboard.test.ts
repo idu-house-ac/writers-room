@@ -92,13 +92,21 @@ describe('pasted text', () => {
     expect(view.state.doc.child(6).attrs.id).toBe('l4');
     expect([view.state.selection.$from.index(0), view.state.selection.$from.parentOffset]).toEqual([6, 0]);
   });
-  it('becomes part of the line at the caret, which stays what it is', () => {
+  it('begins in the line at the caret, whose rest goes on behind the last pasted line', () => {
     const view = open([...script, ['action', 'She nods. He leaves.']]);
     select(view, 2, 0, 3, 6);
     const { html } = copy(view);
     select(view, 4, 9);
     paste(view, html);
-    expect(lines(view).slice(4)).toEqual([['action', 'She nods.ANNA'], ['action', 'Hello? He leaves.']]);
+    expect(lines(view).slice(4)).toEqual([['action', 'She nods.ANNA'], ['dialogue', 'Hello? He leaves.']]);
+  });
+  it('leaves the rest of the line what it is when it was copied up to the beginning of the next line', () => {
+    const view = open([...script, ['action', 'She nods. He leaves.']]);
+    select(view, 1, 0, 2, 0);
+    const { html } = copy(view);
+    select(view, 4, 9);
+    paste(view, html);
+    expect(lines(view).slice(4)).toEqual([['action', 'She nods.Anna waits.'], ['action', ' He leaves.']]);
   });
   it('is in capitals where it was shown in capitals', () => {
     const view = open([...script, ['action', 'Enter .'], ['action', '']]);
@@ -133,5 +141,24 @@ describe('pasted text', () => {
       expect(view.state.doc.textContent).toBe('SAFE');
       view.state.doc.check();
     }
+  });
+});
+
+describe('text that is cut and put back at once', () => {
+  it('leaves everything as it was, wherever it begins and ends', () => {
+    const start: [ElementType, string][] = [...script, ['transition', ''], ['sceneHeading', 'ext. bar - day'], ['action', ''], ['shot', 'the bell']];
+    const stops = start.flatMap(([, text], row) => [...new Set([0, Math.floor(text.length / 2), text.length])].map((offset) => [row, offset] as const));
+    const wrong: string[] = [];
+    for (const [i, from] of stops.entries()) {
+      for (const to of stops.slice(i + 1)) {
+        const view = open(start);
+        select(view, ...from, ...to);
+        const { html } = copy(view);
+        view.dispatch(view.state.tr.deleteSelection().setMeta('uiEvent', 'cut'));
+        paste(view, html);
+        if (JSON.stringify(lines(view)) !== JSON.stringify(start)) wrong.push(`${from} to ${to}: ${JSON.stringify(lines(view))}`);
+      }
+    }
+    expect(wrong).toEqual([]);
   });
 });

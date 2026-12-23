@@ -1,4 +1,4 @@
-import { SCRIPT, expect, test, withLines } from './script';
+import { SCRIPT, expect, test, withLines, type ScriptPage } from './script';
 
 test('what two people write at the same time stays where each of them wrote it', async ({ room }) => {
   const { olive, ben } = await room();
@@ -56,6 +56,50 @@ test('Undo takes back your own words and leaves those of a colleague', async ({ 
   await ben.reads(withLines(SCRIPT, 'action: Rain.', 'action: He waits. The street is empty.'));
   await ben.page.keyboard.press('ControlOrMeta+z');
   await olive.reads(withLines(SCRIPT, 'action: Rain.', 'action: He waits.'));
+});
+
+test('Undo selects the words again that were selected before, and none of a colleague', async ({ room }) => {
+  const { olive, ben } = await room();
+  const selected = () => olive.page.evaluate(() => getSelection()!.toString());
+  const instead = (words: string) => SCRIPT.map((line) => line.replace('Tomas drags', words));
+  const { left, y } = await olive.placeOf('Tomas drags', 'Rain. Tomas');
+  await olive.page.mouse.click(left, y);
+  for (const _ of 'Tomas drags') await olive.page.keyboard.press('Shift+ArrowRight');
+  expect(await selected()).toBe('Tomas drags');
+  await olive.type('Two men drag');
+  await ben.reads(instead('Two men drag'));
+  // Ben writes right behind these words.
+  const end = await ben.placeOf('Two men drag', 'Rain. Two men');
+  await ben.page.mouse.click(end.right, end.y);
+  await ben.type(', slowly,');
+  await olive.reads(instead('Two men drag, slowly,'));
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await ben.reads(instead('Tomas drags, slowly,'));
+  await expect.poll(selected).toBe('Tomas drags');
+  await olive.type('Nadia pulls');
+  await ben.reads(instead('Nadia pulls, slowly,'));
+  await olive.reads(instead('Nadia pulls, slowly,'));
+});
+
+test('the caret of a colleague does not change where the rows of a line end', async ({ room }) => {
+  // Among these are some that fill their first row exactly.
+  const lines = [57, 58, 59, 60, 61, 62].map((length) => `${'one two six ten '.repeat(4).slice(0, length - 1)}x`);
+  // Every line twice, to compare the one with the caret with the one without.
+  const { olive, ben } = await room({ script: ['sceneHeading: INT. DINER - DAY', ...lines.flatMap((line) => [`action: ${line}`, `action: ${line}`])] });
+  const height = (page: ScriptPage, row: number) => page.lines.nth(row).evaluate((line) => line.getBoundingClientRect().height);
+  for (let row = 1; row < 2 * lines.length; row += 2) {
+    for (const at of [row + 1, row]) {
+      const { width, height } = (await ben.lines.nth(at).boundingBox())!;
+      await ben.lines.nth(at).click({ position: { x: width - 2, y: height - 4 } });
+      await ben.page.waitForTimeout(100);
+      await ben.type('   ');
+    }
+    // Now Ben's caret is in the first of the two, behind the spaces.
+    await expect.poll(async () => (await olive.read())[row]).toMatch(/x {3}$/);
+    await expect(olive.lines.nth(row).locator('.remote-caret')).toHaveCount(1);
+    const want = await height(ben, row);
+    for (const page of [olive, ben]) for (const at of [row, row + 1]) expect(await height(page, at), `line ${at}`).toBe(want);
+  }
 });
 
 test('a scene that is moved takes along what a colleague is typing in it', async ({ room }) => {
@@ -135,4 +179,50 @@ test('the first line on the screen stays where it is while a colleague writes fu
   // The page breaks are worked out a moment later.
   await ben.page.waitForTimeout(500);
   expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+});
+
+test('the line that somebody writes in stays where it is while a colleague adds lines right above it', async ({ room }) => {
+  const long = Array.from({ length: 12 }, (_, i) => [...SCRIPT, `action: Part ${i + 1} ends here.`]).flat();
+  const { olive, ben } = await room({ script: long });
+  await ben.click('Part 7 ends here.');
+  const place = await ben.line('Part 7 ends here.');
+  const scroller = ben.page.locator('.paper-scroll');
+  await place.evaluate((line) => line.scrollIntoView({ block: 'center' }));
+  await ben.page.waitForTimeout(300);
+  const top = async () => (await place.boundingBox())!.y - (await scroller.boundingBox())!.y;
+  const before = await top();
+  // All of it is in view, and so is what stands above.
+  expect(before).toBeGreaterThan(150);
+  await olive.click('Part 7 ends here.', 'start');
+  for (let i = 0; i < 4; i++) await olive.page.keyboard.press('Enter');
+  await olive.page.keyboard.press('ArrowUp');
+  await olive.type('Something new.');
+  await expect.poll(async () => (await ben.read()).length).toBe(long.length + 4);
+  await ben.shows('Something new.');
+  await ben.page.waitForTimeout(500);
+  expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
+  await ben.type(' And so on.');
+  await olive.shows('Part 7 ends here. And so on.');
+});
+
+test('lines that are dragged with the mouse take along what a colleague is writing in them', async ({ room }) => {
+  const { olive, ben } = await room();
+  await ben.click('Rain. Tomas drags', 'start');
+  const behind = await ben.placeOf('TOMAS', 'TOMAS (V.O.)');
+  await ben.page.keyboard.down('Shift');
+  await ben.page.mouse.click(behind.left + 1, behind.y);
+  await ben.page.keyboard.up('Shift');
+  await olive.click('Rain. Tomas drags');
+  const from = await ben.placeOf('chair', 'Rain. Tomas drags');
+  const to = await ben.placeOf('Unpacked', 'Unpacked boxes');
+  const typing = olive.type(' It is a good chair, he thinks.');
+  await ben.page.mouse.move((from.left + from.right) / 2, from.y);
+  await ben.page.mouse.down();
+  await ben.page.mouse.move((from.left + from.right) / 2 + 8, from.y, { steps: 4 });
+  await ben.page.mouse.move(to.left + 1, to.y, { steps: 8 });
+  await ben.page.mouse.up();
+  await typing;
+  const without = SCRIPT.filter((line) => !line.startsWith('action: Rain.'));
+  const expected = withLines(without, 'sceneHeading: INT. NADIA', 'action: Rain. Tomas drags a chair under the awning. It is a good chair, he thinks.');
+  await Promise.all([olive.reads(expected), ben.reads(expected)]);
 });

@@ -125,6 +125,19 @@ export async function until(what: string, condition: () => unknown, ms = 5_000):
   }
 }
 
+/** The next time that the database is asked something like this, `work` is done before its answer is handed on. */
+export function afterQuery(ctx: TestContext, like: RegExp, work: () => Promise<unknown>): void {
+  const { query } = ctx.db;
+  const asked = async (...args: Parameters<typeof query>) => {
+    const answer = (await query.apply(ctx.db, args)) as unknown;
+    if (!like.test(String(args[0]))) return answer;
+    ctx.db.query = query;
+    await work();
+    return answer;
+  };
+  ctx.db.query = asked as unknown as typeof query;
+}
+
 /** The database refuses statements like this until the returned function is called. */
 export function refuseQueries(ctx: TestContext, like: RegExp): () => void {
   const { query } = ctx.db;

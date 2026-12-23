@@ -11,7 +11,7 @@ const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 /** True when cutting `text` at `at` would split an emoji (or another two-part character) in half. */
-function cutsPair(text: string, at: number): boolean {
+export function cutsPair(text: string, at: number): boolean {
   return at > 0 && at < text.length && isHigh(text.charCodeAt(at - 1)) && isLow(text.charCodeAt(at));
 }
 
@@ -51,8 +51,4 @@ export function differingMarks(have: readonly TextRun[], want: readonly TextRun[
     else out.push([i, i + 1, on]);
   }
   return out;
-}
-
-export function marksDiffer(have: readonly TextRun[], want: readonly TextRun[]): boolean {
-  return MARKS.some((mark) => differingMarks(have, want, mark).length > 0);
 }

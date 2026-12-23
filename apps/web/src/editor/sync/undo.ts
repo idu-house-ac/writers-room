@@ -2,8 +2,8 @@
 // permanent numbers of lines and characters, so it can be taken back wherever those are by then, and
 // whatever colleagues have written around them.
 import type { EditorState } from '@tiptap/pm/state';
-import { Pen, inBoth, joinIds, countIds, notIn, type Deed } from '@writers-room/shared/script';
-import type { SavedSelection, ScriptBinding } from './binding';
+import { Pen, countIds, inBoth, joinIds, notIn, sameRuns, type Deed, type ScriptLine } from '@writers-room/shared/script';
+import type { SavedChoice, ScriptBinding } from './binding';
 
 /** Origin of changes the writer makes outside the text itself: undo, redo, dragging a scene. */
 export const OWN_ACTION = 'own-action';
@@ -14,8 +14,8 @@ const MAX_STEPS = 500;
 
 interface Step {
   deeds: Deed[];
-  /** Where the caret was before it. */
-  before: SavedSelection | null;
+  /** What was selected before it, or where the caret was. */
+  before: SavedChoice | null;
 }
 
 export class ScriptUndo {
@@ -50,7 +50,7 @@ export class ScriptUndo {
   }
 
   /** Do something outside the text, such as moving a scene, as a step of its own. */
-  run(work: (pen: Pen) => void, before: SavedSelection | null = null): void {
+  run(work: (pen: Pen) => void, before: SavedChoice | null = null): void {
     const { binding } = this;
     const deeds: Deed[] = [];
     binding.batch(() => binding.script.doc.transact(() => work(new Pen(binding.script, deeds)), OWN_ACTION));
@@ -67,7 +67,7 @@ export class ScriptUndo {
     return this.step(this.undone, this.done, state);
   }
 
-  private remember(deeds: Deed[], before: SavedSelection | null): void {
+  private remember(deeds: Deed[], before: SavedChoice | null): void {
     if (!deeds.length) return;
     this.undone.length = 0;
     const now = this.binding.now();
@@ -81,23 +81,32 @@ export class ScriptUndo {
 
   private step(from: Step[], to: Step[], state: EditorState): boolean {
     const { binding } = this;
+    const { script } = binding;
     this.pause();
-    // A step can have nothing left to take back, because a colleague has removed what it was about.
-    for (let step = from.pop(); step; step = from.pop()) {
-      const { deeds, before } = step;
-      const back: Deed[] = [];
-      const here = binding.saveSelection(state);
-      binding.batch(() => {
-        binding.script.doc.transact(() => new Pen(binding.script, back).takeBack(deeds), OWN_ACTION);
-        if (back.length) binding.want(before);
-      });
-      if (!back.length) continue;
-      to.push({ deeds: back, before: here });
-      return true;
-    }
-    return false;
+    const before = binding.saveChoice(state);
+    const deeds: Deed[] = [];
+    let changed = false;
+    binding.batch(() => {
+      // Nobody sees anything of a step that took itself back, or that a colleague has removed since. So the
+      // next one is taken along. What one press of Undo takes back, one press of Redo brings again.
+      for (let step: Step | undefined; !changed && (step = from.pop()); ) {
+        const { deeds: done, before: wanted } = step;
+        const was = script.read();
+        const back: Deed[] = [];
+        script.doc.transact(() => new Pen(script, back).takeBack(done), OWN_ACTION);
+        binding.notCut(back);
+        deeds.push(...back);
+        changed = !readTheSame(was, script.lines);
+        if (changed) binding.want(wanted);
+      }
+    });
+    if (deeds.length) to.push({ deeds, before });
+    return changed;
   }
 }
+
+const readTheSame = (a: readonly ScriptLine[], b: readonly ScriptLine[]) =>
+  a.length === b.length && a.every(({ element, runs }, i) => element === b[i]!.element && sameRuns(runs, b[i]!.runs));
 
 /** Add to a step what was done next, telling neighbouring letters as one deed. */
 function addDeed(deeds: Deed[], next: Deed): void {

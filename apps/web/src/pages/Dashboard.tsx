@@ -1,13 +1,40 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FORMAT_LABELS, FORMAT_PROFILES, type FormatProfileId, type ProjectSummary, type UserSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
+import { useAuth } from '../auth';
 import { NewProjectDialog } from '../components/NewProjectDialog';
 import { ProjectCard } from '../components/ProjectCard';
 import { LastBackup, ServerProblems, useServerStatus } from '../components/ServerNotes';
 import { TopBar } from '../components/TopBar';
+import { waitingProjects } from '../editor/browserCopy';
+
+/** The projects of which this browser may have words that the server does not have. */
+function useWaiting(): ReadonlySet<string> {
+  const { user } = useAuth();
+  const [waiting, setWaiting] = useState<ReadonlySet<string>>(new Set());
+  const id = user?.id;
+  useEffect(() => {
+    if (!id) return;
+    let current = true;
+    const look = async () => {
+      const found = await waitingProjects(id);
+      if (!current) return;
+      setWaiting(found);
+      timer = setTimeout(look, found.size ? 2_000 : 10_000);
+    };
+    // A script that was left a moment ago is most likely still being sent.
+    let timer = setTimeout(look, 2_000);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [id]);
+  return waiting;
+}
 
 export function DashboardPage() {
   const server = useServerStatus();
+  const waiting = useWaiting();
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -100,7 +127,11 @@ export function DashboardPage() {
 
         {error && <p className="notice notice-error" role="alert" style={{ marginBottom: 16 }}>{error}</p>}
 
-        {projects === null ? (
+        {projects === null && error ? (
+          <button className="btn" onClick={load}>
+            Try again
+          </button>
+        ) : projects === null ? (
           <div className="spinner" role="status" aria-label="Loading projects" />
         ) : visible.length === 0 ? (
           <div className="empty">
@@ -122,6 +153,7 @@ export function DashboardPage() {
                 key={p.id}
                 project={p}
                 here={presence[p.id] ?? []}
+                waiting={waiting.has(p.id)}
                 onArchive={() => act(`/projects/${p.id}/archive`)}
                 onUnarchive={() => act(`/projects/${p.id}/unarchive`)}
                 onDuplicate={() => act(`/projects/${p.id}/duplicate`)}

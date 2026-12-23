@@ -2,7 +2,7 @@
 import WebSocket from 'ws';
 import * as Y from 'yjs';
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
-import type { LiveMessage, ProjectDetail } from '@writers-room/shared';
+import type { LiveMark, LiveMessage, ProjectDetail } from '@writers-room/shared';
 import { idAt, idToText, newLineId, Pen, runsText, SCRIPT_FORMAT, ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
 import { loadScript } from '../src/docs';
 import { until, type TestContext } from './helpers';
@@ -33,6 +33,8 @@ export class Page {
     class BrowserSocket extends WebSocket {
       constructor(url: string, protocols?: string | string[]) {
         super(url, protocols, { headers: { ...(cookie && { cookie }), ...(origin && { origin }) } });
+        // In a browser nothing happens when nobody listens.
+        this.on('error', () => undefined);
       }
     }
     this.socket = new HocuspocusProviderWebsocket({ url: `ws://127.0.0.1:${port}/collab`, WebSocketPolyfill: BrowserSocket, delay: 50, minDelay: 50, jitter: false });
@@ -74,6 +76,20 @@ export class Page {
     return this;
   }
 
+  /** Write a new line at the end that does not get through to the server. */
+  lose(text: string): this {
+    const lines = [...this.script.version(), { id: newLineId(), element: 'action' as const, runs: [{ text }] }];
+    // What comes from the server is not sent there.
+    this.doc.transact(() => new Pen(this.script).rewrite(lines), this.provider);
+    return this;
+  }
+
+  /** Take out all lines but these. */
+  keep(which: (row: number) => boolean): this {
+    this.rewrite(this.script.version().filter((_line, row) => which(row)));
+    return this;
+  }
+
   /** What a comment on these words is attached to. */
   anchors(row: number, from: number, to: number) {
     const { ids, runs } = this.script.lines[row]!;
@@ -82,7 +98,8 @@ export class Page {
 
   /** Say how far this page is; the server answers when everything until now is stored. */
   mark(n: number): void {
-    this.provider.sendStateless(JSON.stringify({ mark: n }));
+    const written = this.script.own.map((client): [number, number] => [client, Y.getState(this.doc.store, client)]);
+    this.provider.sendStateless(JSON.stringify({ mark: n, written } satisfies LiveMark));
   }
 
   heard<T extends LiveMessage['type']>(type: T): Extract<LiveMessage, { type: T }>[] {

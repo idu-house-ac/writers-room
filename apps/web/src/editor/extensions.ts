@@ -6,6 +6,7 @@ import { clipboardPlugin } from './clipboard';
 import { paginationPlugin, type ViewMode } from './pagination';
 import { remoteCaretsPlugin, type Presence } from './presence';
 import { searchPlugin } from './search';
+import { hearCaretPlugin } from './steady';
 import { scriptSyncPlugin, type ScriptBinding } from './sync/binding';
 import { lineIdsPlugin } from './sync/ids';
 import type { ScriptUndo } from './sync/undo';
@@ -33,6 +34,7 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
     const { profile, mode, binding, undo, presence } = this.options;
     const step = () => undo.pause();
     return [
+      hearCaretPlugin(),
       lineIdsPlugin(binding.cutState),
       scriptSyncPlugin(binding),
       autocompletePlugin(profile, step),

@@ -75,30 +75,41 @@ export function textNodes(schema: Schema, runs: readonly TextRun[]): PmNode[] {
 }
 
 /** Characters of a line that an edit left alone: where they stood in the document, and where they stand now. */
-interface Rest {
+export interface Rest {
   line: EditorLine;
   was: number;
   now: number;
   length: number;
 }
 
-/** What one step leaves of such a stretch, and where. */
-function afterStep(rest: Rest, map: StepMap): Rest[] {
-  const out: Rest[] = [];
-  const stop = rest.now + rest.length;
-  let at = rest.now;
+/** The text of these lines that is still there after an edit, in the order in which it stands. */
+export function keptText(lines: readonly EditorLine[], maps: readonly StepMap[]): Rest[] {
+  // Replacing a word everywhere takes thousands of steps, one next to the other. So the text is kept in
+  // two piles, that above the last step and that below it (the next one on top), and only what is in
+  // between is looked at. What is below has gone `shift` places further than it says.
+  const above: Rest[] = [];
+  const below: Rest[] = lines.flatMap((line) => (line.id && line.node.content.size ? [{ line, was: line.pos + 1, now: line.pos + 1, length: line.node.content.size }] : [])).reverse();
   let shift = 0;
-  const keep = (to: number) => {
-    if (to > at) out.push({ line: rest.line, was: rest.was + at - rest.now, now: at + shift, length: to - at });
+  /** `size` new places instead of those from `from` to `to`. */
+  const replace = (from: number, to: number, size: number) => {
+    for (let last; (last = above[above.length - 1]) && last.now + last.length > from; ) below.push({ ...above.pop()!, now: last.now - shift });
+    for (let next; (next = below[below.length - 1]) && next.now + shift < to; ) {
+      below.pop();
+      const { line, was, length } = next;
+      const now = next.now + shift;
+      const head = Math.min(length, from - now);
+      const gone = Math.min(length, to - now);
+      if (head > 0) above.push({ line, was, now, length: head });
+      if (gone < length) below.push({ line, was: was + gone, now: to - shift, length: length - gone });
+    }
+    shift += size - (to - from);
   };
-  map.forEach((oldStart, oldEnd, newStart, newEnd) => {
-    if (oldStart >= stop) return;
-    keep(oldStart);
-    at = Math.max(at, Math.min(oldEnd, stop));
-    shift += newEnd - newStart - (oldEnd - oldStart);
-  });
-  keep(stop);
-  return out;
+  for (const map of maps) {
+    const ranges: [number, number, number][] = [];
+    map.forEach((from, to, start, end) => void ranges.push([from, to, end - start]));
+    for (const range of ranges.reverse()) replace(...range);
+  }
+  return [...above, ...below.reverse().map((rest) => ({ ...rest, now: rest.now + shift }))];
 }
 
 /** The text of every line after an edit, told as characters that were there before and new ones. */
@@ -107,8 +118,7 @@ export function trackText(
   maps: readonly StepMap[],
   idsOf: (line: EditorLine) => readonly IdRun[],
 ): Map<EditorLine, Piece[]> {
-  let rests: Rest[] = before.filter((l) => l.id && l.node.content.size).map((line) => ({ line, was: line.pos + 1, now: line.pos + 1, length: line.node.content.size }));
-  for (const map of maps) rests = rests.flatMap((rest) => afterStep(rest, map));
+  const rests = keptText(before, maps);
   const mapping = new Mapping([...maps]);
   const left = new Set(rests.map((rest) => rest.line));
   const had = new Map(before.map((line) => [line.id, line]));

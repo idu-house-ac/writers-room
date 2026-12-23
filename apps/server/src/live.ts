@@ -2,13 +2,13 @@
 // Hocuspocus keeps the same in all browsers over WebSockets at /collab. This decides who is let in
 // and for how long, stores what is written and says so when it is stored, and takes the automatic
 // versions.
-import { Hocuspocus, isTransactionOrigin, type Connection, type Document, type LocalTransactionOrigin } from '@hocuspocus/server';
+import { Hocuspocus, isTransactionOrigin, OutgoingMessage, type Connection, type Document, type LocalTransactionOrigin } from '@hocuspocus/server';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { z } from 'zod';
 import { can, type FormatProfileId, type LiveMessage, type LiveRefusal, type Role, type UserSummary } from '@writers-room/shared';
 import { isUntidy, Pen, SCRIPT_FORMAT, ScriptDoc, tidy, type ScriptLine } from '@writers-room/shared/script';
-import { reattachComments } from './anchors';
+import { CommentKeeper } from './anchors';
 import type { Db } from './db';
 import { loadScript, pageCountOf, stateOf, storeScript } from './docs';
 import { replaceLines, takeSnapshot, withIds, type Version } from './snapshots';
@@ -40,8 +40,12 @@ interface Seat {
   sessionId: string | null;
   user: UserSummary;
   role: Role;
+  /** Which script the page knows, see `Room`. */
+  edition: string;
   /** The number under which this page says where its caret is. */
   client: number | null;
+  /** It has sent everything it had that was not here, and nothing that it has sent since was refused. */
+  whole: boolean;
   /** The page asked to hear when everything up to its mark `n` is stored. For that the changes up to `at` must be. */
   marks: { n: number; at: number }[];
   /** The last mark that it was told of. */
@@ -65,6 +69,8 @@ interface Room {
   readonly script: ScriptDoc;
   readonly edition: string;
   readonly profile: FormatProfileId;
+  /** The one in the database that this is based on. */
+  revision: number;
   /** Its changes are counted. This many there have been, and this many are in the database. */
   changes: number;
   stored: number;
@@ -78,20 +84,25 @@ interface Room {
   versioned: number;
   versionAt: number;
   authors: Set<string>;
+  readonly comments: CommentKeeper;
   /** This many were there when its comments were last looked after. */
   commented: number;
 }
 
 const MARKS_KEPT = 1_000;
+/** The kind of message with which a page sends everything it has that is not here. */
+const ALL_IT_HAS = 1;
 /** The code with which a page is told to connect again. */
 const RESET = { code: 4205, reason: 'Reset Connection' };
 const RESTART = { code: 1012, reason: 'Restart' };
 
 /** Tidying changes nothing that anybody sees, and it is only done right before storing. */
 const TIDYING: LocalTransactionOrigin = { source: 'local', skipStoreHooks: true };
+/** The same for what another server has stored: it is stored again together with the rest. */
+const FROM_ANOTHER_SERVER: LocalTransactionOrigin = { source: 'local', skipStoreHooks: true };
 
 const helloSchema = z.object({ v: z.number(), edition: z.string().max(100) });
-const markSchema = z.object({ mark: z.int().nonnegative() });
+const markSchema = z.object({ mark: z.int().nonnegative(), written: z.array(z.tuple([z.int().nonnegative(), z.int().nonnegative()])).max(20) });
 const charSchema = z.tuple([z.int().nonnegative(), z.int().nonnegative()]).nullable();
 const pointSchema = z.object({ left: charSchema, right: charSchema });
 const cursorSchema = z.object({ anchor: pointSchema, head: pointSchema });
@@ -133,6 +144,12 @@ export class LiveScripts {
       onAuthenticate: ({ documentName, token, context, connectionConfig }) => this.letIn(documentName, token, context, connectionConfig),
       connected: ({ connection }) => this.welcome(connection),
       onLoadDocument: ({ document }) => this.load(document),
+      beforeSync: async ({ connection, type }) => {
+        const { context: seat, document } = connection;
+        // A backup was put back after this page was let in and before its script was loaded.
+        if (this.rooms.get(document)!.edition !== seat.edition) this.end(connection, 'other-edition');
+        if (type === ALL_IT_HAS) seat.whole = !connection.readOnly;
+      },
       onStateless: async ({ connection, payload }) => this.onMark(connection, payload),
       beforeHandleAwareness: async ({ connection, states, removedClients }) => this.checkPresence(connection, states, removedClients),
       onStoreDocument: ({ document }) => this.write(this.rooms.get(document)!),
@@ -168,7 +185,7 @@ export class LiveScripts {
   /** A WebSocket that was opened with this session. */
   connect(socket: WebSocket, sessionId: string | null): void {
     if (this.stopping) return socket.close(RESTART.code, RESTART.reason);
-    const seat: Partial<Seat> = { sessionId, client: null, marks: [], told: -1, warned: false };
+    const seat: Partial<Seat> = { sessionId, client: null, whole: false, marks: [], told: -1, warned: false };
     const client = this.server.handleConnection(socket, new Request('http://localhost/collab'), seat as Seat);
     socket.on('message', (data) => {
       const { buffer, byteOffset, byteLength } = data as Buffer;
@@ -178,12 +195,12 @@ export class LiveScripts {
     socket.on('pong', () => client.touch());
   }
 
-  private async letIn(projectId: string, token: string, { sessionId }: Seat, connection: { readOnly: boolean }): Promise<Pick<Seat, 'user' | 'role'>> {
+  private async letIn(projectId: string, token: string, { sessionId }: Seat, connection: { readOnly: boolean }): Promise<Pick<Seat, 'user' | 'role' | 'edition'>> {
     // Pages from before an update say something else here, and must not write in the way they know.
     const hello = readJson(helloSchema, token);
     if (hello?.v !== SCRIPT_FORMAT) throw refuse('update-required');
-    const { rows } = await this.db.query<UserSummary & { role: Role | null; edition: string | null }>(
-      `select u.id, u.name, u.email, u.avatar_url as "avatarUrl", u.colour, m.role, d.edition
+    const { rows } = await this.db.query<UserSummary & { role: Role | null; edition: string; format: number }>(
+      `select u.id, u.name, u.email, u.avatar_url as "avatarUrl", u.colour, m.role, d.format, d.edition
          from sessions s join users u on u.id = s.user_id
          left join project_members m on m.user_id = u.id and m.project_id = $2
          left join project_docs d on d.project_id = m.project_id
@@ -192,16 +209,17 @@ export class LiveScripts {
       [sessionId, isId(projectId) ? projectId : null],
     );
     if (!rows[0]) throw refuse('signed-out');
-    const { role, edition, ...user } = rows[0];
+    const { role, edition, format, ...user } = rows[0];
     if (!role) throw refuse('no-access');
     if (edition !== hello.edition) throw refuse('other-edition');
+    if (format !== SCRIPT_FORMAT) throw refuse('not-converted');
     const room = this.room(projectId);
     if (room && room.edition !== edition) {
       this.putAside(room);
       throw new Error('The script as it was before a backup was put back is still open');
     }
     connection.readOnly = !can(role, 'edit');
-    return { user, role };
+    return { user, role, edition };
   }
 
   private async welcome(page: Page): Promise<void> {
@@ -249,6 +267,9 @@ export class LiveScripts {
         page.context.role = role;
         page.readOnly = !can(role, 'edit');
         send(page, { type: 'role', role });
+        if (page.readOnly) page.context.whole = false;
+        // What it sent until now was not taken, and what it sends from now on can only go in after that.
+        else page.send(new OutgoingMessage(page.messageAddress).createSyncMessage().writeFirstSyncStepFor(page.document).toUint8Array());
       }
     });
   }
@@ -298,13 +319,15 @@ export class LiveScripts {
   // --- Storing ---------------------------------------------------------------------------------------
 
   private async load(document: Document): Promise<void> {
-    const { state, edition, profile } = await loadScript(this.db, document.name);
+    const { state, edition, revision, profile } = await loadScript(this.db, document.name);
     Y.applyUpdate(document, state);
+    const script = new ScriptDoc(document);
     const room: Room = {
       document,
-      script: new ScriptDoc(document),
+      script,
       edition,
       profile,
+      revision,
       changes: 0,
       stored: 0,
       changedAt: 0,
@@ -314,6 +337,7 @@ export class LiveScripts {
       versioned: 0,
       versionAt: Date.now(),
       authors: new Set(),
+      comments: new CommentKeeper(script),
       commented: 0,
     };
     this.rooms.set(document, room);
@@ -335,7 +359,7 @@ export class LiveScripts {
   }
 
   private async write(room: Room): Promise<void> {
-    const { document, script, edition, profile } = room;
+    const { document, script, profile } = room;
     if (room.stored === room.changes) return;
     let pages: number | null = null;
     try {
@@ -349,9 +373,16 @@ export class LiveScripts {
     }
     const count = room.changes;
     try {
-      const done = await storeScript(this.db, document.name, edition, stateOf(script), pages, room.editor);
+      const there = await storeScript(this.db, document.name, room, stateOf(script), pages, room.editor);
       room.failures = 0;
-      if (!done) return this.putAside(room);
+      if (!there) return this.putAside(room);
+      if (there !== 'stored') {
+        // Another server is running as well, as in the middle of some updates. What people have written there belongs in here, too.
+        room.revision = there.revision;
+        Y.applyUpdate(document, there.state, FROM_ANOTHER_SERVER);
+        return await this.write(room);
+      }
+      room.revision++;
       room.stored = count;
     } catch (error) {
       const wait = this.opts.retries[Math.min(room.failures++, this.opts.retries.length - 1)]!;
@@ -374,12 +405,16 @@ export class LiveScripts {
   private onMark(connection: Connection, payload: string): void {
     const page = connection as Page;
     const { document, context: seat } = page;
-    const mark = payload.length < 100 ? readJson(markSchema, payload)?.mark : undefined;
+    const said = payload.length < 2_000 ? readJson(markSchema, payload) : null;
+    if (!said) return;
+    const { mark, written } = said;
     const room = this.rooms.get(document)!;
-    if (mark === undefined) return;
     if (this.server.documents.get(document.name) !== document) return this.hangUp(page, RESET);
-    // A page that may only read has nothing to store. If it wrote something all the same, that was not taken.
-    if (page.readOnly && mark > 0) return;
+    // Words from before this mark may still be on their way. A page that may only read has nothing to store;
+    // if it wrote something all the same, that was not taken.
+    if (!seat.whole && !(page.readOnly && mark === 0)) return;
+    // Something never got here, and what comes after it cannot go in without it. When the page connects again, it sends everything.
+    if (!page.readOnly && written.some(([client, clock]) => Y.getState(document.store, client) < clock)) return this.hangUp(page, RESET);
     const last = seat.marks.at(-1);
     if (last?.at === room.changes) last.n = mark;
     else seat.marks.push({ n: mark, at: room.changes });
@@ -430,13 +465,18 @@ export class LiveScripts {
 
   /** The last person has left. */
   private async leave(room: Room): Promise<void> {
-    await this.alone(room, () => this.write(room));
     await this.takeVersion(room);
     await this.lookAfterComments(room);
   }
 
+  /**
+   * An automatic version. Like every other one it is taken after the script itself was stored: words that
+   * only the version has would be there twice when somebody goes back to it before the page comes back
+   * that they were written in.
+   */
   private takeVersion(room: Room): Promise<void> {
     return this.alone(room, async () => {
+      await this.write(room);
       const { document, script, profile, changes, authors } = room;
       if (room.versioned === changes) return;
       room.authors = new Set();
@@ -453,10 +493,10 @@ export class LiveScripts {
 
   private lookAfterComments(room: Room): Promise<void> {
     return this.alone(room, async () => {
-      const { document, script, changes } = room;
+      const { document, comments, changes } = room;
       if (room.commented === changes) return;
       try {
-        if (await reattachComments(this.db, document.name, script)) this.tell(document.name, { type: 'comments' });
+        if (await comments.look(this.db, document.name)) this.tell(document.name, { type: 'comments' });
         room.commented = changes;
       } catch (error) {
         this.opts.log(`The comments of project ${document.name} could not be looked after`, error);
@@ -471,6 +511,11 @@ export class LiveScripts {
     this.server.documents.get(projectId)?.broadcastStateless(JSON.stringify(message));
   }
 
+  /** A comment was put somewhere. */
+  commented(projectId: string, threadId: string): void {
+    this.room(projectId)?.comments.placed(threadId);
+  }
+
   /** Who has these scripts open. */
   presence(projectIds: readonly string[]): Record<string, UserSummary[]> {
     const out: Record<string, UserSummary[]> = {};
@@ -479,6 +524,13 @@ export class LiveScripts {
       if (people.size) out[id] = [...people.values()];
     }
     return out;
+  }
+
+  /** The same as `read`, to make a version of it. */
+  async readStored(projectId: string): ReturnType<LiveScripts['read']> {
+    const room = this.room(projectId);
+    if (room) await this.alone(room, () => this.write(room));
+    return this.read(projectId);
   }
 
   /** A script as it reads now, whether it is open or not. */
@@ -499,10 +551,16 @@ export class LiveScripts {
     const direct = await this.server.openDirectConnection(projectId, { user: by } as Seat);
     try {
       const room = this.rooms.get(direct.document!)!;
-      const { script, document, profile, changes } = room;
+      const { script, document, profile } = room;
+      await this.alone(room, () => this.write(room));
+      let kept = room.changes;
       const before = await takeSnapshot(this.db, projectId, script.version(), { kind: 'pre_restore', createdBy: by.id, authors: [...room.authors], profile });
-      // Somebody may have written on while that was being stored.
-      const late = room.changes === changes ? null : script.version();
+      // Somebody may have written on while that was being stored. Nothing is taken out before it is in the history.
+      for (let i = 0; i < 10 && kept !== room.changes; i++) {
+        kept = room.changes;
+        await replaceLines(this.db, before!, script.version(), profile);
+      }
+      const late = kept === room.changes ? null : script.version();
       await direct.transact(() => new Pen(script, null, 'placed').rewrite(withIds(lines, script.lines)));
       Object.assign(room, { versioned: room.changes, versionAt: Date.now(), authors: new Set() } satisfies Partial<Room>);
       if (late) await replaceLines(this.db, before!, late, profile).catch((error: unknown) => this.opts.log(`The last words before going back in project ${projectId} are not in the history`, error));

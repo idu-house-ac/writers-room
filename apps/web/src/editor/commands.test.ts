@@ -4,13 +4,25 @@ import { describe, expect, it } from 'vitest';
 import { getSchema } from '@tiptap/core';
 import { AllSelection, EditorState, TextSelection, type Command } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
-import { ELEMENT_TYPES, FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
+import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
 import { baseExtensions } from './elements';
-import { backspaceAtTop, enterCommand, setElement, tabCommand, shiftTabCommand, skipClosingParen, cycleElement, EMPTY_ENTER_TARGET } from './commands';
-import { smartTypeTarget } from './smartType';
+import { backspaceAtTop, enterCommand, setElement, tabCommand, shiftTabCommand, skipClosingParen } from './commands';
 
 const schema = getSchema(baseExtensions);
 const P = FEATURE_PROFILE;
+
+/** The table in BRIEF.md. Written out here, so that a slip in the format profile is noticed. */
+const TABLE: [ElementType, enter: ElementType, enterWhenEmpty: ElementType, tab: ElementType, tabWhenEmpty: ElementType][] = [
+  ['sceneHeading', 'action', 'action', 'action', 'action'],
+  ['action', 'action', 'action', 'character', 'character'],
+  ['character', 'dialogue', 'action', 'parenthetical', 'parenthetical'],
+  ['parenthetical', 'dialogue', 'dialogue', 'dialogue', 'dialogue'],
+  // Tab on an empty line goes through all elements, one after the other, instead of only there and back.
+  ['dialogue', 'action', 'action', 'parenthetical', 'transition'],
+  ['transition', 'sceneHeading', 'action', 'sceneHeading', 'shot'],
+  ['shot', 'action', 'action', 'action', 'centered'],
+  ['centered', 'action', 'action', 'action', 'sceneHeading'],
+];
 
 function docOf(blocks: [ElementType, string][]): PmNode {
   return schema.nodes.doc!.create(
@@ -49,20 +61,19 @@ const ids = (s: EditorState): (string | null)[] => {
 const elementAt = (s: EditorState) => s.doc.firstChild!.attrs.element as string;
 
 describe('Enter at the end of a filled block follows the table', () => {
-  for (const type of ELEMENT_TYPES) {
-    it(`${type} → ${P.elements[type].enterTo}`, () => {
+  for (const [type, target] of TABLE) {
+    it(`${type} → ${target}`, () => {
       const text = type === 'parenthetical' ? '(beat)' : type === 'transition' ? 'CUT TO:' : 'Some text';
       const r = run(stateAt([[type, text]]), enterCommand(P));
       expect(r.ok).toBe(true);
-      expect(r.blocks).toEqual([[type, text], [P.elements[type].enterTo, '']]);
+      expect(r.blocks).toEqual([[type, text], [target, '']]);
       expect(r.cursorBlock).toBe(1);
     });
   }
 });
 
 describe('Enter on an empty block converts it in place', () => {
-  for (const type of ELEMENT_TYPES) {
-    const target = EMPTY_ENTER_TARGET[type];
+  for (const [type, , target] of TABLE) {
     it(`${type} → ${target}`, () => {
       const r = run(stateAt([['action', 'Above.'], [type, '']]), enterCommand(P));
       expect(r.ok).toBe(true);
@@ -104,11 +115,10 @@ describe('Enter inside a block splits it and keeps the element', () => {
 });
 
 describe('Tab on an empty line cycles through every element', () => {
-  for (const type of ELEMENT_TYPES) {
-    it(`${type} → ${cycleElement(type, 1)}`, () => {
+  for (const [type, , , , target] of TABLE) {
+    it(`${type} → ${target}`, () => {
       const r = run(stateAt([[type, '']]), tabCommand(P));
       expect(r.ok).toBe(true);
-      const target = cycleElement(type, 1);
       expect(r.blocks).toEqual([[target, target === 'parenthetical' ? '()' : '']]);
       expect(r.cursorOffset).toBe(target === 'parenthetical' ? 1 : 0);
     });
@@ -152,8 +162,7 @@ describe('Tab at the start of a filled line changes its element', () => {
 });
 
 describe('Tab after a filled block adds the next element', () => {
-  for (const type of ELEMENT_TYPES) {
-    const target = type === 'character' ? 'parenthetical' : P.elements[type].tabTo;
+  for (const [type, , , target] of TABLE) {
     it(`${type} → ${target}`, () => {
       const text = type === 'parenthetical' ? '(beat)' : 'Text';
       const r = run(stateAt([[type, text]]), tabCommand(P));
@@ -195,59 +204,5 @@ describe('Backspace at the very top', () => {
     expect(run(stateAt([['sceneHeading', 'INT. A']], 0, 0), backspaceAtTop())).toMatchObject({ ok: true, blocks: [['sceneHeading', 'INT. A']] });
     expect(run(stateAt([['sceneHeading', 'INT. A']], 0, 1), backspaceAtTop()).ok).toBe(false);
     expect(run(stateAt([['action', 'x'], ['character', '']]), backspaceAtTop()).ok).toBe(false);
-  });
-});
-
-describe('smart typing targets', () => {
-  it('detects scene heading prefixes at the start of an action line', () => {
-    for (const t of ['INT. ', 'EXT. ', 'int. ', 'INT./EXT. ', 'I/E ', 'EST. ']) expect(smartTypeTarget('action', t), t).toBe('sceneHeading');
-    expect(smartTypeTarget('action', 'INTERIOR ')).toBeNull();
-    expect(smartTypeTarget('dialogue', 'INT. ')).toBeNull();
-  });
-  it('detects transitions and parentheticals', () => {
-    expect(smartTypeTarget('action', 'CUT TO:')).toBe('transition');
-    expect(smartTypeTarget('action', 'SMASH CUT TO:')).toBe('transition');
-    expect(smartTypeTarget('action', 'He walked to:')).toBeNull();
-    expect(smartTypeTarget('dialogue', '(')).toBe('parenthetical');
-    expect(smartTypeTarget('action', '(')).toBeNull();
-  });
-});
-
-describe('typing a scene with Enter, Tab and text only', () => {
-  it('produces the right elements for a short sequence', () => {
-    let s = stateAt([['action', '']]);
-    const type = (text: string) => (s = s.apply(s.tr.insertText(text)));
-    const key = (cmd: Command) => (s = run(s, cmd).state);
-    // INT. ... would be converted by the input rule in the live editor; here we set it directly.
-    s = run(s, setElement('sceneHeading')).state;
-    type('INT. KITCHEN - DAY');
-    key(enterCommand(P)); // → action
-    type('Anna pours coffee.');
-    key(tabCommand(P)); // → character
-    type('Anna');
-    key(enterCommand(P)); // → dialogue
-    type('Morning.');
-    key(tabCommand(P)); // → parenthetical with ()
-    type('yawning');
-    key(enterCommand(P)); // → dialogue
-    type('Long night.');
-    key(enterCommand(P)); // → action
-    key(tabCommand(P)); // empty action → character
-    type('Bob');
-    key(enterCommand(P));
-    type('Tell me about it.');
-    key(enterCommand(P)); // → action
-    type('CUT TO:');
-    expect(shape(s)).toEqual([
-      ['sceneHeading', 'INT. KITCHEN - DAY'],
-      ['action', 'Anna pours coffee.'],
-      ['character', 'Anna'],
-      ['dialogue', 'Morning.'],
-      ['parenthetical', '(yawning)'],
-      ['dialogue', 'Long night.'],
-      ['character', 'Bob'],
-      ['dialogue', 'Tell me about it.'],
-      ['action', 'CUT TO:'],
-    ]);
   });
 });

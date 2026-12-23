@@ -13,7 +13,16 @@ const nameOf = (projectId: string, edition: string) => `wr2:${projectId}:${editi
 /** Up to version 1 of the way scripts are stored. */
 const oldName = (projectId: string) => `writers-room-${projectId}`;
 
-const PENDING = 'pending-';
+/** Under such a name every page notes that there are words in here which the server may not have, and which ones. */
+const UNSENT = 'pending-';
+
+/** What somebody has written in a page and the server may not have. */
+export interface Unsent {
+  /** The id of whoever wrote it. */
+  by: string;
+  /** The numbers that the page writes under, and up to where the server has everything. */
+  stored: [client: number, clock: number][];
+}
 
 const answer = <T>(request: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
@@ -37,36 +46,58 @@ async function existing(name: string): Promise<IDBDatabase | null> {
 }
 
 export class BrowserCopy {
-  /** Something could not be written, so this copy is not complete any more. */
+  /** Something could not be written, so this copy is not complete any more, and nothing is added to it. */
   broken = false;
+  /** The notes that earlier pages have left about words which the server may not have. */
+  private earlier: string[] = [];
 
   private constructor(
     private readonly store: IndexeddbPersistence,
     private readonly tab: string,
-    /** The marks that earlier pages have left: they had words in here that the server may not have. */
-    private readonly earlier: readonly string[],
     private readonly onBroken: () => void,
   ) {
-    const fail = () => {
-      if (this.broken) return;
-      this.broken = true;
-      this.onBroken();
-    };
-    for (const event of ['error', 'abort', 'close']) store.db!.addEventListener(event, fail);
+    // When the storage is gone, the library throws. Then nobody after it would hear of a change any more,
+    // and nothing would be sent.
+    store.doc.off('update', store._storeUpdate);
+    store.doc.on('update', this.write);
   }
+
+  private readonly write = (update: Uint8Array, origin: unknown): void => {
+    try {
+      this.store._storeUpdate(update, origin);
+    } catch {
+      this.fail();
+    }
+  };
+
+  private readonly fail = (): void => {
+    if (this.broken) return;
+    this.broken = true;
+    void this.close();
+    this.onBroken();
+  };
 
   /** Loads what is kept into the document. Null when this browser does not store anything for us. */
   static async open(projectId: string, edition: string, doc: Y.Doc, onBroken: () => void): Promise<BrowserCopy | null> {
     try {
       // The library does not say when it cannot store anything, so try that first.
       (await within(OPEN_MS, answer(indexedDB.open('wr-check')))).close();
-      const store = new IndexeddbPersistence(nameOf(projectId, edition), doc);
-      await within(OPEN_MS, store.whenSynced);
-      const keys = await within(OPEN_MS, answer(store.db!.transaction('custom').objectStore('custom').getAllKeys()));
-      return new BrowserCopy(store, `${PENDING}${doc.clientID}`, keys.map(String).filter((key) => key.startsWith(PENDING)), onBroken);
+      const copy = new BrowserCopy(new IndexeddbPersistence(nameOf(projectId, edition), doc), `${UNSENT}${doc.clientID}`, onBroken);
+      await copy.load();
+      return copy;
     } catch {
       return null;
     }
+  }
+
+  private async load(): Promise<void> {
+    const { store } = this;
+    await within(OPEN_MS, store.whenSynced);
+    const db = store.db!;
+    // The last of these comes when somebody wants to delete all this: another tab, or whoever clears the browser.
+    for (const event of ['error', 'abort', 'close', 'versionchange']) db.addEventListener(event, this.fail);
+    const keys = await within(OPEN_MS, answer(db.transaction('custom').objectStore('custom').getAllKeys()));
+    this.earlier = keys.map(String).filter((key) => key.startsWith(UNSENT));
   }
 
   get hadPending(): boolean {
@@ -74,10 +105,10 @@ export class BrowserCopy {
   }
 
   /** Remember that there are words in here that the server has not stored yet, or that it has them all. */
-  async setPending(pending: boolean): Promise<void> {
-    if (pending) return this.note(this.tab, 'yes');
+  async setUnsent(unsent: Unsent | null): Promise<void> {
+    if (unsent) return this.note(this.tab, JSON.stringify(unsent));
     // What earlier pages had left in here was sent with this one.
-    for (const mark of [this.tab, ...this.earlier]) await this.note(mark, null);
+    for (const name of [this.tab, ...this.earlier]) await this.note(name, null);
   }
 
   /** A note that survives a reload. */
@@ -91,41 +122,79 @@ export class BrowserCopy {
   }
 
   async close(): Promise<void> {
+    this.store.doc.off('update', this.write);
     await this.store.destroy().catch(() => undefined);
   }
 
   /** Remove the copy from this browser. */
   async clear(): Promise<void> {
+    this.store.doc.off('update', this.write);
     await this.store.clearData().catch(() => undefined);
   }
 }
 
 export interface StrayCopy {
-  /** Stored in the way of version 1; only the server can still read that. */
+  /** Stored in the way of version 1; only the server can still read that, and nobody knows what it had been sent. */
   old: boolean;
+  /** What the pages before have written in it and the server may not have. */
+  unsent: Unsent[];
   update: Uint8Array;
   remove(): void;
 }
 
-/** Copies in this browser that do not belong to the script as it is now, but have words that the server may not have. */
+const isUnsent = (value: unknown): value is Unsent => typeof (value as Unsent | null)?.by === 'string' && Array.isArray((value as Unsent).stored);
+
+async function unsentIn(db: IDBDatabase): Promise<Unsent[]> {
+  const notes = db.transaction('custom').objectStore('custom');
+  const [names, values] = await Promise.all([answer(notes.getAllKeys()), answer(notes.getAll())]);
+  return names.flatMap((name, i) => {
+    if (!String(name).startsWith(UNSENT)) return [];
+    try {
+      const note: unknown = JSON.parse(String(values[i]));
+      return isUnsent(note) ? [note] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+const databases = async () => ((await indexedDB.databases?.()) ?? []).flatMap(({ name }) => name ?? []);
+
+/** Copies in this browser of the script as it was before an update, or before a backup was put back. */
 export async function strayCopies(projectId: string, edition: string): Promise<StrayCopy[]> {
   const out: StrayCopy[] = [];
   try {
-    const others = ((await indexedDB.databases?.()) ?? []).flatMap(({ name }) => (name?.startsWith(nameOf(projectId, '')) && name !== nameOf(projectId, edition) ? [name] : []));
+    const others = (await databases()).filter((name) => name.startsWith(nameOf(projectId, '')) && name !== nameOf(projectId, edition));
     for (const name of [oldName(projectId), ...others]) {
       const db = await existing(name);
       if (!db) continue;
-      const old = name === oldName(projectId);
-      const stores = db.transaction(['updates', 'custom']);
-      const updates = (await answer(stores.objectStore('updates').getAll())) as Uint8Array[];
-      const keys = await answer(stores.objectStore('custom').getAllKeys());
+      const updates = (await answer(db.transaction('updates').objectStore('updates').getAll())) as Uint8Array[];
+      const unsent = await unsentIn(db);
       db.close();
       const remove = () => void indexedDB.deleteDatabase(name);
-      if (updates.length && (old || keys.some((key) => String(key).startsWith(PENDING)))) out.push({ old, update: Y.mergeUpdates(updates), remove });
+      if (updates.length) out.push({ old: name === oldName(projectId), unsent, update: Y.mergeUpdates(updates), remove });
       else remove();
     }
   } catch {
     /* no storage, no copies */
+  }
+  return out;
+}
+
+/** The ids of the projects of which this browser has words of somebody that the server may not have. */
+export async function waitingProjects(by: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  try {
+    for (const name of await databases()) {
+      const [kind, projectId] = name.split(':');
+      const db = kind === 'wr2' ? await existing(name) : null;
+      if (!db) continue;
+      const unsent = await unsentIn(db);
+      db.close();
+      if (unsent.some((note) => note.by === by)) out.add(projectId!);
+    }
+  } catch {
+    /* no storage, no words */
   }
   return out;
 }

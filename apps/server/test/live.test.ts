@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import type { ProjectDetail } from '@writers-room/shared';
 import { SCRIPT_FORMAT } from '@writers-room/shared/script';
-import { addMember, createProject, createTestApp, makeUser, refuseQueries, signIn, tokenFromMail, until, wait, type TestContext, type TestUser } from './helpers';
-import { openPage, storedText, type Page, type PageOptions } from './page';
+import { addMember, afterQuery, createProject, createTestApp, makeUser, refuseQueries, signIn, tokenFromMail, until, wait, type TestContext, type TestUser } from './helpers';
+import { openPage, Page, storedText, type PageOptions } from './page';
 
 let ctx: TestContext;
 let owner: TestUser;
@@ -183,6 +183,32 @@ describe('"Saved"', () => {
     await until('the second is saved, too', () => page.savedUpTo === 2);
   });
 
+  it('is not said while words from before the mark are still on their way', async () => {
+    // Written without a connection. The mark is the first thing that gets through when it is back.
+    const page = new Page(await ctx.port(), owner.cookie, project, {});
+    pages.push(page);
+    page.add('written on the train');
+    page.mark(1);
+    await until('the page has the script', () => page.synced);
+    await wait(100);
+    expect(page.savedUpTo).toBe(-1);
+    page.mark(1);
+    await until('it is said now', () => page.savedUpTo === 1);
+    expect(await storedText(ctx, project.id)).toContain('written on the train');
+  });
+
+  it('is not said for words that did not get through, and what comes after them; the page sends them again', async () => {
+    const page = await open(owner);
+    page.lose('lost on the way');
+    page.add('what came after it');
+    page.mark(2);
+    await until('it has connected again', () => page.synced === 2);
+    expect(page.savedUpTo).toBe(-1);
+    page.mark(2);
+    await until('everything is stored', () => page.savedUpTo === 2);
+    expect(await storedText(ctx, project.id)).toContain('lost on the way / what came after it');
+  });
+
   it('is not said to somebody whose words are not taken', async () => {
     const r = await open(reader);
     r.add('sneaky');
@@ -258,6 +284,15 @@ describe('ending somebody’s access', () => {
     await addMember(ctx, project.id, writer.id, 'writer');
   });
 
+  it('removing somebody also reaches a page that is being let in at that moment', async () => {
+    afterQuery(ctx, /d\.edition\s+from sessions/, () => request(owner, 'DELETE', membership(writer)));
+    const page = await open(writer);
+    await until('the page hears it', () => page.heard('ended').length);
+    expect(page.heard('ended')).toEqual([{ type: 'ended', reason: 'no-access' }]);
+    await until('the connection is closed', () => page.closed.length);
+    await addMember(ctx, project.id, writer.id, 'writer');
+  });
+
   it('leaving a project ends it, too', async () => {
     const page = await open(writer);
     await endsWith(page, 'no-access', () => request(writer, 'DELETE', membership(writer)));
@@ -297,6 +332,24 @@ describe('ending somebody’s access', () => {
     again.mark(1);
     await until('it is stored', () => again.savedUpTo === 1);
     expect(await storedText(ctx, project.id)).toContain('allowed again');
+  });
+
+  it('words that were not taken do not keep later ones out', async () => {
+    const page = await open(writer);
+    await request(owner, 'PATCH', membership(writer), { role: 'reader' });
+    // The page does not know that yet.
+    page.add('Too late, or too early.');
+    page.mark(1);
+    await until('the page hears it', () => page.heard('role').at(-1)?.role === 'reader');
+    await wait(100);
+    expect(page.savedUpTo).toBe(-1);
+    // It was a mistake.
+    await request(owner, 'PATCH', membership(writer), { role: 'writer' });
+    await until('the page hears it', () => page.heard('role').at(-1)?.role === 'writer');
+    page.write(...page.texts.slice(0, -1), 'Too late, or too early. And on.');
+    page.mark(2);
+    await until('it is stored', () => page.savedUpTo === 2);
+    expect(await storedText(ctx, project.id)).toContain('Too late, or too early. And on.');
   });
 
   it('several changes one right after the other end with the last one', async () => {
@@ -383,6 +436,19 @@ describe('when a backup was put back', () => {
     expect(fresh.reads).toBe(before);
   });
 
+  it('at the very moment when somebody opens the script, it is not mixed with the one from before', async () => {
+    const old = project;
+    afterQuery(ctx, /d\.edition\s+from sessions/, () => ctx.db.query('update project_docs set edition = gen_random_uuid() where project_id = $1', [project.id]));
+    const page = await open(owner);
+    await until('the page hears it', () => page.heard('ended').length);
+    expect(page.heard('ended')).toEqual([{ type: 'ended', reason: 'other-edition' }]);
+    expect(page.reads).toBe('');
+    page.close();
+    await everybodyLeft();
+    project = (await request(owner, 'GET', `/api/projects/${project.id}`)).json().project;
+    expect(project.edition).not.toBe(old.edition);
+  });
+
   it('a page with the new edition waits until the old script is put away', async () => {
     const old = await open(owner);
     await ctx.db.query('update project_docs set edition = gen_random_uuid() where project_id = $1', [project.id]);
@@ -417,6 +483,37 @@ async function holdQueries(like: RegExp): Promise<(() => void) & { waiting: () =
   };
   return Object.assign(release, { waiting: () => waiting });
 }
+
+describe('two servers at the same time, as in the middle of some updates', () => {
+  it('do not write over what people have written on the other one', async () => {
+    const other = await createTestApp({ keepData: true });
+    try {
+      const olive = await open(owner);
+      const will = await openPage(other, writer.cookie, project);
+      pages.push(will);
+      let n = 0;
+      const write = async (page: Page, text: string) => {
+        page.add(text);
+        page.mark(++n);
+        await until('it is stored', () => page.savedUpTo === n);
+        expect(await storedText(ctx, project.id)).toContain(text);
+      };
+      await write(olive, 'Olive one.');
+      await write(will, 'Will one.');
+      expect(await storedText(ctx, project.id)).toContain('Olive one.');
+      expect(will.texts).toContain('Olive one.');
+      await write(olive, 'Olive two.');
+      await write(olive, 'Olive three.');
+      await write(will, 'Will two.');
+      const text = await storedText(ctx, project.id);
+      for (const words of ['Olive one.', 'Will one.', 'Olive two.', 'Olive three.', 'Will two.']) expect(text.split(words)).toHaveLength(2);
+      expect(will.reads).toBe(text);
+      will.close();
+    } finally {
+      await other.close();
+    }
+  });
+});
 
 describe('now and then', () => {
   it('looks whether everybody may still be here, whoever took it away from them', async () => {

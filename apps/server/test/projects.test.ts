@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cookieFrom, createProject, createTestApp, makeUser, tokenFromMail, until, type TestContext } from './helpers';
+import { afterQuery, cookieFrom, createProject, createTestApp, makeUser, tokenFromMail, until, wait, type TestContext } from './helpers';
 import { openPage, storedText } from './page';
 
 let ctx: TestContext;
@@ -230,8 +230,8 @@ describe('scripts of projects', () => {
     expect(copy).toMatchObject({ title: 'Original (copy)', pageCount: 1, myRole: 'owner' });
     expect(copy.edition).not.toBe(project.edition);
     expect(await storedText(ctx, copy.id)).toBe('INT. ROOM - DAY / What is left.');
-    const { rows } = await ctx.db.query('select crdt_state from project_docs where project_id = $1', [copy.id]);
-    expect(rows[0].crdt_state.toString('latin1')).not.toContain('secret');
+    const { rows } = await ctx.db.query('select state from project_docs where project_id = $1', [copy.id]);
+    expect(rows[0].state.toString('latin1')).not.toContain('secret');
     expect((await get(`/api/projects/${copy.id}/snapshots`, owner.cookie)).json().snapshots).toEqual([]);
     page.close();
   });
@@ -249,7 +249,6 @@ describe('invitations of people who have to go', () => {
   const people = async (...names: string[]) => Promise.all(names.map((name) => makeUser(ctx, `${name}@invites.example.com`, name)));
   const invite = (id: string, cookie: string, email: string) => post(`/api/projects/${id}/invites`, cookie, { email, role: 'writer' });
   const open = async (id: string, cookie: string) => (await get(`/api/projects/${id}/invites`, cookie)).json().invites.map(({ email }: { email: string }) => email).toSorted();
-  const accept = (cookie: string) => post(`/api/auth/invites/${tokenFromMail(ctx, 'invite')}/accept`, cookie, {});
 
   it('are withdrawn: those to them, and those from them', async () => {
     const [ada, bob] = await people('ada', 'bob');
@@ -272,9 +271,50 @@ describe('invitations of people who have to go', () => {
     const { id } = await createProject(ctx, cem!.cookie, 'Theirs');
     await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, dora!.id]);
     await invite(id, dora!.cookie, 'from.dora@example.com');
+    const token = tokenFromMail(ctx, 'invite');
+    expect((await get(`/api/auth/invites/${token}`, '')).statusCode).toBe(200);
     const answer = await patch(`/api/projects/${id}/members/${dora!.id}`, cem!.cookie, { role: 'writer' });
     expect(answer.json().project.invites).toEqual([]);
-    expect((await accept(dora!.cookie)).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await get(`/api/auth/invites/${token}`, '')).statusCode).toBe(404);
+  });
+
+  it('are not made any more, nor sent again, by somebody who has to go at that very moment', async () => {
+    const [ida, jon] = await people('ida', 'jon');
+    for (const again of [false, true]) {
+      const { id } = await createProject(ctx, ida!.cookie, 'Theirs');
+      await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, jon!.id]);
+      if (again) await invite(id, ida!.cookie, 'friend@example.com');
+      const [pending] = (await get(`/api/projects/${id}/invites`, ida!.cookie)).json().invites;
+      const { length } = ctx.mailer.messages;
+      afterQuery(ctx, /as my_role/, async () => expect((await del(`/api/projects/${id}/members/${jon!.id}`, ida!.cookie)).statusCode).toBe(200));
+      const res = again ? await post(`/api/projects/${id}/invites/${pending.id}/resend`, jon!.cookie) : await invite(id, jon!.cookie, 'friend@example.com');
+      expect(res.statusCode).toBe(404);
+      expect(ctx.mailer.messages).toHaveLength(length);
+      expect(await open(id, ida!.cookie)).toEqual(again ? ['friend@example.com'] : []);
+    }
+  });
+
+  it('belong to whoever sent them last, because the link that they got then is the one that counts', async () => {
+    const [kim, lou] = await people('kim', 'lou');
+    const { id } = await createProject(ctx, kim!.cookie, 'Theirs');
+    await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, lou!.id]);
+    const [{ id: pending }] = (await invite(id, kim!.cookie, 'friend@example.com')).json().invites;
+    const { invites, link } = (await post(`/api/projects/${id}/invites/${pending}/resend`, lou!.cookie)).json();
+    expect(invites).toMatchObject([{ email: 'friend@example.com', invitedBy: { name: 'lou' } }]);
+    await del(`/api/projects/${id}/members/${lou!.id}`, kim!.cookie);
+    expect(await open(id, kim!.cookie)).toEqual([]);
+    expect((await get(`/api/auth/invites/${link.split('/').pop()}`, '')).statusCode).toBe(404);
+  });
+
+  it('are not there when somebody was removed while they were inviting', async () => {
+    const [mia, ned] = await people('mia', 'ned');
+    for (let i = 0; i < 8; i++) {
+      const { id } = await createProject(ctx, mia!.cookie, 'Theirs');
+      await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, ned!.id]);
+      const inviting = Array.from({ length: 4 }, (_, n) => wait(n * 2).then(() => invite(id, ned!.cookie, `friend${n}@example.com`)));
+      await Promise.all([...inviting, wait(i).then(() => del(`/api/projects/${id}/members/${ned!.id}`, mia!.cookie))]);
+      expect(await open(id, mia!.cookie)).toEqual([]);
+    }
   });
 
   it('stay when somebody leaves by themselves, except the one to them', async () => {

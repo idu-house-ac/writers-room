@@ -31,7 +31,7 @@ async function run(db: Db, command: string | undefined, { email, name, password 
       ]);
       if (!rows[0]) throw new Refusal(`There is no account for ${email}. The command list-users shows all of them.`);
       await db.query('delete from sessions where user_id = $1', [rows[0].id]);
-      return `${email} has a new password and is signed out everywhere.`;
+      return `${email} has a new password and is signed out everywhere within a minute.`;
     }
     case 'list-users': {
       const { rows } = await db.query<{ email: string; name: string; created_at: Date }>('select email, name, created_at from users order by created_at');

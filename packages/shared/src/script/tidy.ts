@@ -1,5 +1,6 @@
 // Writes down what the layout works out by itself, so that it stays that way whatever happens next.
 // It never changes anything that anybody sees.
+import { joinsTo, isHead } from './layout';
 import type { ScriptDoc } from './model';
 import { eraseText } from './raw';
 
@@ -10,11 +11,14 @@ export function isUntidy(script: ScriptDoc): boolean {
 
 /** Only the server does this, at quiet moments: in between two messages of somebody it could settle something that the next one is about. */
 export function tidy(script: ScriptDoc): void {
-  // Lines that were taken out or joined, but are shown all the same because of what somebody else did.
-  const lines = script.layout().segments.filter((segment) => segment.anyway);
-  for (const { map } of lines) map.set('off', { on: true });
-  if (lines.length) script.forget();
-  // Text that was put back twice. A line that held nothing else does not stay behind as an empty one.
-  for (const { extra, ids, off, line, map } of script.layout().segments) if (extra && !ids.length && !off && !line) map.set('off', { gone: [] });
+  settleLines(script);
+  // Text that was put back twice.
   eraseText(script, script.copies().extra);
+}
+
+/** Lines that were taken out or joined, but can be seen all the same because of what somebody else did, count from now on. */
+export function settleLines(script: ScriptDoc): void {
+  const seen = script.layout().segments.filter((segment) => segment.anyway);
+  for (const segment of seen) segment.map.set('off', isHead(segment) ? { on: true } : { to: joinsTo(segment), held: true });
+  if (seen.length) script.forget();
 }

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CommentThread, ProjectDetail } from '@writers-room/shared';
 import { idToText } from '@writers-room/shared/script';
-import { addMember, createProject, createTestApp, makeUser, until, wait, type TestContext, type TestUser } from './helpers';
+import { addMember, afterQuery, createProject, createTestApp, makeUser, until, wait, type TestContext, type TestUser } from './helpers';
 import { openPage, type Page } from './page';
 
 let ctx: TestContext;
@@ -63,6 +63,17 @@ describe('comment threads', () => {
     expect(o.json().unread).toBe(1);
     // the author of the reply gets nothing
     expect((await get('/api/notifications', writer.cookie)).json().unread).toBe(1); // still only the earlier mention
+  });
+
+  it('replies are nothing to somebody who is not in the project any more', async () => {
+    const former = await makeUser(ctx, 'former@example.com', 'Former');
+    await addMember(ctx, projectId, former.id, 'commenter');
+    const { thread } = (await post(`/api/projects/${projectId}/comments`, former.cookie, { ...anchor, body: 'Is this right?' })).json();
+    expect((await del(`/api/projects/${projectId}/members/${former.id}`, owner.cookie)).statusCode).toBe(200);
+    const res = await post(`/api/projects/${projectId}/comments/${thread.id}/replies`, writer.cookie, { body: 'The end is a secret. @Former', mentions: [former.id] });
+    expect(res.statusCode).toBe(201);
+    expect((await get('/api/notifications', former.cookie)).json()).toEqual({ notifications: [], unread: 0 });
+    await ctx.db.query('delete from comment_threads where id = $1', [thread.id]);
   });
 
   it('marks notifications read', async () => {
@@ -187,5 +198,143 @@ describe('comments whose words are gone', () => {
     expect(now[twice.id]).toEqual({ anchorStart: twice.anchorStart, anchorEnd: twice.anchorEnd });
     again.close();
     await everybodyLeft();
+  });
+
+  it.each<[string, (page: Page) => ReturnType<Page['anchors']>]>([
+    ['were there all along, in a script that has only just been written', (page) => page.anchors(4, 0, 15)],
+    ['are there, while their own have not reached the server yet', () => ({ anchorStart: idToText([77, 3]), anchorEnd: idToText([77, 17]), quotedText: 'Something moves' })],
+  ])('do not go to words that %s', async (_which, wordsOf) => {
+    const theirs = await createProject(ctx, owner.cookie);
+    const page = await openPage(ctx, owner.cookie, theirs);
+    page.write('Something moves.', 'Ann looks up.', 'It is quiet.', 'Ben waits.', 'Something moves.');
+    page.mark(1);
+    await until('it is stored', () => page.savedUpTo === 1);
+    const url = `/api/projects/${theirs.id}/comments`;
+    const made = (await post(url, owner.cookie, { ...wordsOf(page), body: 'What is it?' })).json().thread as CommentThread;
+    page.keep((row) => row < 4);
+    page.mark(2);
+    await until('it is stored', () => page.savedUpTo === 2);
+    page.close();
+    await until('nobody is connected any more', () => !ctx.live.presence([theirs.id])[theirs.id]);
+    await wait(200);
+    const [now] = (await get(url, owner.cookie)).json().threads as CommentThread[];
+    expect(now).toMatchObject({ anchorStart: made.anchorStart, anchorEnd: made.anchorEnd });
+  });
+
+  it.each(['made', 'attached'])('do not go to words that were there already, when their own go in the moment in which they are %s', async (which) => {
+    const theirs = await createProject(ctx, owner.cookie);
+    const url = `/api/projects/${theirs.id}/comments`;
+    const page = await openPage(ctx, owner.cookie, theirs);
+    page.write('It is quiet.').mark(1);
+    await until('it is stored', () => page.savedUpTo === 1);
+    const earlier = which === 'made' ? null : ((await post(url, owner.cookie, { ...page.anchors(0, 0, 5), body: 'Is it?' })).json().thread as CommentThread);
+    page.add('Something moves.').add('Something moves.').mark(2);
+    await until('it is stored', () => page.savedUpTo === 2);
+    const { quotedText, ...there } = page.anchors(2, 0, 15);
+    // The line is gone before the server looks after the comments.
+    afterQuery(ctx, /into comment_threads|update comment_threads/, async () => {
+      page.keep((row) => row < 2);
+      await wait(100);
+    });
+    if (earlier) await patch(`${url}/${earlier.id}`, owner.cookie, { ...there, quotedText });
+    else await post(url, owner.cookie, { ...there, quotedText, body: 'What is it?' });
+    page.close();
+    await until('nobody is connected any more', () => !ctx.live.presence([theirs.id])[theirs.id]);
+    await wait(200);
+    expect((await get(url, owner.cookie)).json().threads).toMatchObject([there]);
+  });
+});
+
+describe('comments whose words go while somebody is writing', () => {
+  let own: TestContext;
+  let ann: TestUser;
+  beforeAll(async () => {
+    own = await createTestApp({ live: { checkEvery: 20 } });
+    ann = await makeUser(own, 'ann@example.com', 'Ann');
+  });
+  afterAll(() => own.close());
+
+  /** A script with these lines, open in front of Ann. */
+  const write = async (...lines: string[]) => {
+    const theirs = await createProject(own, ann.cookie);
+    const page = await openPage(own, ann.cookie, theirs);
+    page.write(...lines);
+    page.mark(1);
+    await until('it is stored', () => page.savedUpTo === 1);
+    const url = `/api/projects/${theirs.id}/comments`;
+    const ask = async (method: 'GET' | 'POST' | 'PATCH', at = '', payload?: object) => (await own.app.inject({ method, url: `${url}${at}`, headers: { cookie: ann.cookie }, ...(payload && { payload }) })).json();
+    return {
+      page,
+      comment: async (anchors: ReturnType<Page['anchors']>) => ((await ask('POST', '', { ...anchors, body: 'What is it?' })) as { thread: CommentThread }).thread.id,
+      attach: (id: string, anchors: ReturnType<Page['anchors']>) => ask('PATCH', `/${id}`, anchors),
+      anchor: async () => {
+        const [thread] = ((await ask('GET')) as { threads: CommentThread[] }).threads;
+        return { anchorStart: thread!.anchorStart, anchorEnd: thread!.anchorEnd };
+      },
+      /** Until the comments have been looked after twice, and nothing has changed since. Lines come with that. */
+      looks: async () => {
+        const { query } = own.db;
+        let n = 0;
+        own.db.query = ((...args: Parameters<typeof query>) => {
+          if (/from comment_threads where/.test(String(args[0]))) n++;
+          return query.apply(own.db, args);
+        }) as unknown as typeof query;
+        await until('the comments have been looked after twice', () => {
+          page.add(' ');
+          return n > 1;
+        });
+        own.db.query = query;
+        await wait(100);
+      },
+    };
+  };
+
+  it('do not go to the same words in another scene', async () => {
+    const { page, comment, anchor, looks } = await write('INT. KITCHEN - DAY', 'Ann cooks.', 'EXT. STREET - DAY', 'Ben runs.', 'INT. KITCHEN - DAY', 'Ben eats.');
+    const { quotedText, ...first } = page.anchors(0, 0, 18);
+    await comment({ ...first, quotedText });
+    await looks();
+    // The scene goes. The other one, which reads the same, was there all the time.
+    page.keep((line) => line > 1);
+    await looks();
+    expect(page.texts.slice(0, 4)).toEqual(['EXT. STREET - DAY', 'Ben runs.', 'INT. KITCHEN - DAY', 'Ben eats.']);
+    expect(await anchor()).toEqual(first);
+    // Somebody types it once more. Then that is where it belongs.
+    page.add('Int. kitchen - day');
+    const { quotedText: _, ...there } = page.anchors(page.texts.length - 1, 0, 18);
+    await until('the comment is there', async () => (await anchor()).anchorStart !== first.anchorStart);
+    expect(await anchor()).toEqual(there);
+    page.close();
+  });
+
+  it('do not go to a short word that is written somewhere else', async () => {
+    const { page, comment, anchor, looks } = await write('INT. CAFE - DAY', 'Cat hums.', ...Array.from({ length: 12 }, (_, i) => `Line ${i}.`));
+    const { quotedText, ...first } = page.anchors(1, 0, 3);
+    await comment({ ...first, quotedText });
+    page.keep((line) => line !== 1);
+    await looks();
+    page.add('Cat sleeps.');
+    await looks();
+    expect(await anchor()).toEqual(first);
+    page.close();
+  });
+
+  it('do not go to words that were there already when somebody attached them to others', async () => {
+    const { page, comment, attach, anchor, looks } = await write('Something moves.', 'It is quiet.');
+    const id = await comment(page.anchors(0, 0, 15));
+    page.keep((line) => line > 0);
+    await looks();
+    // Twice, so that nobody knows which one is meant.
+    page.add('Something moves.').add('Something moves.');
+    await looks();
+    const { quotedText, ...second } = page.anchors(page.texts.indexOf('Something moves.'), 0, 15);
+    expect(await anchor()).not.toEqual(second);
+    await attach(id, { ...second, quotedText });
+    expect(await anchor()).toEqual(second);
+    page.keep((line) => line !== page.texts.indexOf('Something moves.'));
+    expect(page.texts.filter((text) => text === 'Something moves.')).toHaveLength(1);
+    await looks();
+    expect(await anchor()).toEqual(second);
+    page.close();
   });
 });

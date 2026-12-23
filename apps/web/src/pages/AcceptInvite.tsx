@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, type CurrentUser, type InvitePreview } from '@writers-room/shared';
 import { api, ApiError, errorMessage } from '../api';
-import { useAuth } from '../auth';
+import { useAuth, Waiting } from '../auth';
 import { Wordmark } from '../components/Wordmark';
 
 export function AcceptInvitePage() {
@@ -52,7 +52,7 @@ export function AcceptInvitePage() {
             </p>
           </>
         ) : !invite || loading ? (
-          <div className="spinner" role="status" aria-label="Loading" />
+          <Waiting away={loading === 'away'} />
         ) : (
           <>
             <div>

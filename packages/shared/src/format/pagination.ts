@@ -1,5 +1,5 @@
 // The one pagination engine. The page view, the page count and (from M6) the PDF all call this.
-import { columnChars, linesPerPage, shownText, typedOffset, type ElementType, type FormatProfile } from './elements';
+import { columnChars, linesPerPage, shownText, typedOffsets, type ElementType, type FormatProfile } from './elements';
 import { characterName } from './script';
 import { wrapText, type WrappedLine } from './wrap';
 
@@ -57,7 +57,10 @@ function measure(blocks: ScriptBlock[], profile: FormatProfile, cache?: Map<stri
     if (!lines) {
       const shown = shownText(profile, b.type, b.text);
       lines = wrapText(shown, columnChars(profile, b.type));
-      if (shown.length !== b.text.length) lines = lines.map((line) => ({ ...line, start: typedOffset(b.text, line.start), end: typedOffset(b.text, line.end) }));
+      if (shown.length !== b.text.length) {
+        const typed = typedOffsets(b.text);
+        lines = lines.map((line) => ({ ...line, start: typed(line.start), end: typed(line.end) }));
+      }
       cache?.set(key, lines);
     }
     return { index, type: b.type, lines, blankBefore: rule.blankLinesBefore };
@@ -132,8 +135,8 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
     pageOfBlock[m.index] = page.number;
   };
 
-  /** Place part of a splittable block: lines [0, upto) now, the rest as a new Measured for later. */
-  const pushHead = (m: Measured, upto: number, more: boolean): Measured => {
+  /** Place the first part of a splittable block: lines [0, upto). */
+  const pushHead = (m: Measured, upto: number, more: boolean) => {
     const first = atTop();
     const blank = first ? 0 : m.blankBefore;
     const head = m.lines.slice(0, upto);
@@ -150,7 +153,6 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
     });
     page.usedLines += blank + upto + (more ? 1 : 0);
     pageOfBlock[m.index] = page.number;
-    return { ...m, lines: m.lines.slice(upto) };
   };
 
   // When a tail of a block continues on a new page we carry its original line offset.
@@ -204,32 +206,32 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
       }
       if (upto >= minLines) {
         for (const m of head) pushWhole(m);
-        const rest = pushHead(body, upto, bodyRule.splittable === 'sentence');
+        pushHead(body, upto, bodyRule.splittable === 'sentence');
         newPage();
         const cue = bodyRule.splittable === 'sentence' ? `${cueFor(blocks, body.index, profile)} ${profile.continuation.contd}`.trim() : undefined;
-        // Continue the remainder, possibly across several more pages.
-        let remainder = rest;
+        // Continue the remainder, possibly across several more pages. Somebody can paste a whole book
+        // as one paragraph, so every line of it is only taken in hand once.
         let offset = upto;
         for (;;) {
-          const restCost = remainder.lines.length + (cue ? 1 : 0);
-          if (restCost + tailCost <= remaining()) {
-            pushTail(remainder, offset, cue);
+          const left = body.lines.length - offset;
+          if (left + (cue ? 1 : 0) + tailCost <= remaining()) {
+            pushTail({ ...body, lines: body.lines.slice(offset) }, offset, cue);
             for (const m of tail) pushWhole(m);
             break;
           }
           const room = remaining() - (cue ? 1 : 0) - moreCost;
-          let cut = Math.min(room, remainder.lines.length - minLines);
+          let cut = Math.min(room, left - minLines);
           if (bodyRule.splittable === 'sentence') {
-            while (cut >= minLines && !endsSentence(remainder.lines[cut - 1]!.text)) cut--;
+            while (cut >= minLines && !endsSentence(body.lines[offset + cut - 1]!.text)) cut--;
           }
           if (cut < minLines) {
             // Cannot split again sensibly: put the remainder here and let the tail start the next page.
-            pushTail(remainder, offset, cue);
+            pushTail({ ...body, lines: body.lines.slice(offset) }, offset, cue);
             newPage();
             for (const m of tail) pushWhole(m);
             break;
           }
-          const headLines = remainder.lines.slice(0, cut);
+          const headLines = body.lines.slice(offset, offset + cut);
           page.entries.push({
             block: body.index,
             type: body.type,
@@ -243,7 +245,6 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
             more: bodyRule.splittable === 'sentence' || undefined,
           });
           page.usedLines += cut + (cue ? 1 : 0) + moreCost;
-          remainder = { ...remainder, lines: remainder.lines.slice(cut) };
           offset += cut;
           newPage();
         }
@@ -256,15 +257,10 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
     // Move the whole group to a fresh page (unless the page is already empty: then it simply does not
     // fit on any page and we place it anyway, letting it overflow in pieces).
     if (!atTop()) newPage();
-    let overflowed = false;
     for (const m of group) {
-      if (cost(m, atTop()) > remaining() && !atTop()) {
-        newPage();
-        overflowed = true;
-      }
+      if (cost(m, atTop()) > remaining() && !atTop()) newPage();
       pushWhole(m);
     }
-    void overflowed;
   }
 
   pages.push(page);

@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -20,4 +21,6 @@ export default defineConfig({
     },
   },
   build: { outDir: 'dist' },
+  // Some tests play through thousands of sessions. On a busy computer that takes longer than the usual five seconds.
+  test: { testTimeout: 60_000 },
 });

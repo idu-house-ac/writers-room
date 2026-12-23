@@ -2,9 +2,9 @@
 // only edits made here are looked at.
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
-import { Mapping, type StepMap } from '@tiptap/pm/transform';
+import type { StepMap } from '@tiptap/pm/transform';
 import { newLineId } from '@writers-room/shared/script';
-import { allLines, changedWindow } from './lines';
+import { allLines, changedWindow, keptText } from './lines';
 
 /** Set on transactions that bring a change of the shared script into the editor. */
 export const FROM_SCRIPT = 'from-script';
@@ -33,40 +33,33 @@ export interface IdChanges {
 export function assignIds(before: PmNode, after: PmNode, maps: readonly StepMap[], cutState: CutState, cut = false): IdChanges {
   const changes: IdChanges = { set: [], remove: [], pasted: [] };
   const window = changedWindow(before, after);
-  const same = (l: { id: string | null }, i: number) => l.id && l.id === window.before[i]!.id;
   /** Lines that had text before they were cut. */
   const emptied = new Set(cut ? window.before.filter((l) => l.node.content.size).map((l) => l.id) : []);
   const leftBehind = (l: { id: string | null; node: PmNode }) => !l.node.content.size && emptied.has(l.id);
-  if (window.before.length === window.after.length && window.after.every(same) && !window.after.some(leftBehind)) return changes;
+  // Typing: one line that stays the same line.
+  if (window.before.length === 1 && window.after.length === 1 && window.after[0]!.id && window.after[0]!.id === window.before[0]!.id && !leftBehind(window.after[0]!)) return changes;
 
-  // The lines whose text is still there, by the first line it is in now.
-  const mapping = new Mapping([...maps]);
   const first = window.after[0]?.index ?? 0;
-  const texts = new Map<number, string[]>();
-  const old = new Set<string>();
-  for (const { id, pos, node } of window.before) {
-    if (!id) continue;
-    old.add(id);
-    const start = mapping.map(pos + 1, 1);
-    const end = mapping.map(pos + 1 + node.content.size, -1);
-    if (start >= end) continue;
-    const row = after.resolve(start);
-    // A place between two lines belongs to the text behind it.
-    const index = (row.depth ? row.index(0) + (row.parentOffset === row.parent.content.size ? 1 : 0) : row.index(0)) - first;
-    texts.set(index, [...(texts.get(index) ?? []), id]);
+  const old = new Set(window.before.map((l) => l.id));
+  /** Lines with text that is still there, and the rows that have any text from before. */
+  const alive = new Set<string>();
+  const filled = new Set<number>();
+  /** The line that the text of a row begins with, unless that has begun further up. */
+  const begins = new Map<number, string>();
+  for (const { line, now } of keptText(window.before, maps)) {
+    const row = after.resolve(now).index(0) - first;
+    if (!alive.has(line.id!) && !filled.has(row)) begins.set(row, line.id!);
+    alive.add(line.id!);
+    filled.add(row);
   }
 
-  const used = new Set<string>();
-  const chosen = window.after.map((line, i) => {
-    const id = texts.get(i)?.find((candidate) => !used.has(candidate)) ?? null;
-    if (id) used.add(id);
-    return id;
-  });
+  const used = new Set(begins.values());
   const outside = () => allLines(after).filter((l) => l.index < first || l.index >= first + window.after.length);
   /** Whether a pasted line can go on being the line that it was. */
-  const canStay = (id: string, node: PmNode): boolean => {
-    if (used.has(id)) return false;
-    if (old.has(id)) return true;
+  const canStay = (id: string, node: PmNode, row: number): boolean => {
+    // Text from another line cannot go into it, only into a new one that begins right in front of that text.
+    if (used.has(id) || filled.has(row)) return false;
+    if (old.has(id)) return !alive.has(id);
     const state = cutState(node);
     if (!state) return false;
     const other = outside().find((l) => l.id === id);
@@ -76,12 +69,19 @@ export function assignIds(before: PmNode, after: PmNode, maps: readonly StepMap[
     return true;
   };
   window.after.forEach((line, i) => {
-    let id = chosen[i] ?? null;
-    if (!id && line.id && !leftBehind(line) && canStay(line.id, line.node)) id = line.id;
+    let id = begins.get(i) ?? null;
+    if (!id && line.id && !leftBehind(line) && canStay(line.id, line.node, i)) id = line.id;
     id ??= newLineId();
     used.add(id);
     if (id !== line.id) changes.set.push({ pos: line.pos, id });
   });
+  // Enter in the empty line that only this page has makes two lines of it, and both are real now.
+  if (!window.before.length && window.after.length) {
+    const { index, pos, node } = window.after[window.after.length - 1]!;
+    const [above, below] = [after.maybeChild(first - 1), after.maybeChild(index + 1)];
+    if (above && !above.attrs.id) changes.set.push({ pos: window.after[0]!.pos - above.nodeSize, id: newLineId() });
+    if (below && !below.attrs.id) changes.set.push({ pos: pos + node.nodeSize, id: newLineId() });
+  }
   return changes;
 }
 

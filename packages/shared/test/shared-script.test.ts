@@ -34,10 +34,16 @@ class Writer {
     return idAt(this.script.line(id)!.ids, at)!;
   }
 
+  /** The line above another one. */
+  above(id: string): string | null {
+    const { lines } = this.script;
+    return lines[lines.indexOf(this.script.line(id)!) - 1]?.id ?? null;
+  }
+
   /** Change the text of one line. */
   write(id: string, text: string): Deed[] {
     const { element, ...rest } = this.script.line(id)!;
-    return this.do((pen) => pen.apply({ above: null, before: [id], after: [{ id, element, pieces: piecesOf({ element, ...rest }, [{ text }]) }] }));
+    return this.do((pen) => pen.apply({ above: this.above(id), before: [id], after: [{ id, element, pieces: piecesOf({ element, ...rest }, [{ text }]) }] }));
   }
 
   /** Press Enter in a line. */
@@ -45,17 +51,17 @@ class Writer {
     const { runs, element } = this.script.line(id)!;
     const text = runsText(runs);
     const part = (from: number, to = Infinity): Piece[] => (text.slice(from, to) ? [{ ids: this.ids(id, from, to), runs: [{ text: text.slice(from, to) }] }] : []);
-    return this.do((pen) => pen.apply({ above: null, before: [id], after: [{ id, element, pieces: part(0, at) }, { id: into, element, pieces: part(at) }] }));
+    return this.do((pen) => pen.apply({ above: this.above(id), before: [id], after: [{ id, element, pieces: part(0, at) }, { id: into, element, pieces: part(at) }] }));
   }
 
   /** Press Backspace at the start of the second line. */
   join(id: string, next: string): Deed[] {
     const pieces = [id, next].flatMap((l): Piece[] => (this.ids(l).length ? [{ ids: this.ids(l), runs: this.script.line(l)!.runs }] : []));
-    return this.do((pen) => pen.apply({ above: null, before: [id, next], after: [{ id, element: this.script.line(id)!.element, pieces }] }));
+    return this.do((pen) => pen.apply({ above: this.above(id), before: [id, next], after: [{ id, element: this.script.line(id)!.element, pieces }] }));
   }
 
   takeOut(...ids: string[]): Deed[] {
-    return this.do((pen) => pen.apply({ above: null, before: ids, after: [] }));
+    return this.do((pen) => pen.apply({ above: this.above(ids[0]!), before: ids, after: [] }));
   }
 
   undo(deeds: Deed[]): Deed[] {
@@ -122,17 +128,13 @@ describe('numbers of characters', () => {
       { was: [[2, 1, 2]], now: [[3, 0, 2]] },
       { was: [[1, 3, 4]], now: [[4, 0, 4]] },
     ]);
-    expect(copies.next([1, 1])).toEqual([2, 1]);
-    expect(copies.next([2, 2])).toEqual([3, 1]);
-    expect(copies.next([1, 6])).toEqual([4, 3]);
-    expect(copies.extra).toEqual([[4, 0, 2]]);
+    expect(copies.now([[1, 0, 9]])).toEqual([[2, 0, 1], [3, 0, 2], [2, 3, 2], [4, 2, 2], [1, 7, 2]]);
+    expect(copies.end([2, 2])).toEqual([3, 1]);
     // The ones that are too many stand for those that count.
-    expect(copies.next([4, 1])).toEqual([2, 4]);
-    expect(copies.isExtra([4, 1])).toBe(true);
-    expect(copies.isExtra([4, 2])).toBe(false);
-    expect(copies.end([1, 1])).toEqual([3, 0]);
-    expect(copies.has(1, 0, 1)).toBe(true);
-    expect(copies.has(1, 7, 20)).toBe(false);
+    expect(copies.extra).toEqual([[4, 0, 2]]);
+    expect(copies.end([4, 1])).toEqual([2, 4]);
+    // All of them know what they were at first.
+    expect(copies.first([[3, 0, 2], [4, 0, 4], [7, 0, 1]])).toEqual([[1, 1, 6], [7, 0, 1]]);
   });
 
   it('also counts it once when one of them erased it and put it back again', () => {
@@ -156,9 +158,21 @@ describe('numbers of characters', () => {
       { was: 'x', now: null },
       null,
     ] as never);
-    copies.end([1, 1]);
-    copies.end([2, 0]);
+    expect(copies.end([1, 1])).toEqual([1, 1]);
+    expect(copies.end([2, 0])).toEqual([3, 0]);
     expect(copies.end([5, 0])).toEqual([5, 0]);
+  });
+
+  it('does not grow without end when broken data says the same many times', () => {
+    // Each of these would make the lists several times as long as the one before.
+    const same = { was: [[1, 0, 2], [1, 5, 2]], now: [[2, 0, 4]] };
+    const twice = Array.from({ length: 60 }, (_, i) => ({ was: [[i + 2, 0, 2 ** i], [i + 2, 0, 2 ** i]], now: [[i + 3, 0, 2 ** (i + 1)]] }));
+    const all = Array.from({ length: 60 }, (_, i) => ({ was: Array.from({ length: i + 1 }, (_, k) => [100 + k, 0, 2 ** k]), now: [[101 + i, 0, 2 ** (i + 1) - 1]] }));
+    const began = performance.now();
+    const copies = new Copies([...Array.from({ length: 60 }, () => same), ...twice, { was: [[1, 9, 1]], now: [[100, 0, 1]] }, ...all] as never);
+    expect(copies.extra).toEqual([]);
+    expect(copies.now([[1, 0, 10]])).toHaveLength(5);
+    expect(performance.now() - began).toBeLessThan(1000);
   });
 });
 
@@ -302,6 +316,18 @@ describe('what two people do at the same moment', () => {
     ann.do((pen) => pen.move(['3'], null));
     ben.do((pen) => pen.move(['3', '4'], '1'));
     expect(sync(ann, ben).split(' / ').sort()).toEqual(['four', 'one', 'three', 'two']);
+  });
+
+  it('a move that arrives before the lines it is about counts as soon as they are there', () => {
+    const [ann, ben] = two(line('1', 'one'), line('2', 'two'), line('3', 'three'));
+    const before = Y.encodeStateVector(ben.doc);
+    ben.do((pen) => pen.move(['1'], '3'));
+    expect(ben.text).toBe('two / three / one');
+    const late = new Writer();
+    Y.applyUpdate(late.doc, Y.encodeStateAsUpdate(ben.doc, before));
+    expect(late.text).toBe('');
+    late.get(ann);
+    expect(late.text).toBe('two / three / one');
   });
 
   it('a line put in where lines are being moved stays with its neighbours', () => {
@@ -514,6 +540,29 @@ describe('what is stored', () => {
     ben.split('2', 2, 'n');
     expect(sync(ann, ben)).toBe('a😁b👩‍🚀 / 日本 /  é ß');
     expect(ann.text).not.toContain('\ufffd');
+  });
+
+  it('reads the same whatever arrives first', () => {
+    const [ann, ben] = two(line('1', 'one two'), line('2', 'three'), line('3', 'four'), line('4', 'five'));
+    // Both put the same word back, one of them moves lines, the other joins two and takes one out.
+    const erased = ann.write('1', 'one ');
+    ben.get(ann);
+    ann.undo(erased);
+    ben.undo(erased);
+    ann.do((pen) => pen.move(['1'], '4'));
+    ben.join('2', '3');
+    ben.takeOut('4');
+    const text = sync(ann, ben);
+    expect(ann.script.copies().extra.length).toBeGreaterThan(0);
+    const all = Y.decodeStateVector(Y.encodeStateVector(ann.doc));
+    for (const last of all.keys()) {
+      const late = new Writer();
+      Y.applyUpdate(late.doc, Y.encodeStateAsUpdate(ann.doc, Y.encodeStateVector(new Map([[last, all.get(last)!]]))));
+      late.script.layout();
+      late.get(ann);
+      expect(late.text).toBe(text);
+      expect(late.script.read()).toEqual(ann.script.read());
+    }
   });
 
   it('is only tidied in ways that nobody sees', () => {

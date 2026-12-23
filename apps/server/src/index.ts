@@ -1,8 +1,8 @@
 import { buildApp } from './app';
 import { bootstrapOwner } from './bootstrap';
 import { loadConfig } from './config';
-import { convertScripts } from './convert';
-import { createDb, migrate } from './db';
+import { prepareDatabase } from './convert';
+import { createDb } from './db';
 import { LiveScripts } from './live';
 import { createMailer } from './mail';
 
@@ -21,9 +21,7 @@ for (let attempt = 1; ; attempt++) {
   }
 }
 
-const applied = await migrate(db);
-if (applied.length) console.log(`Applied migrations: ${applied.join(', ')}`);
-await convertScripts(db, console.log);
+await prepareDatabase(db, console.log);
 
 const live = new LiveScripts(db);
 const app = await buildApp({ config, db, mailer: createMailer(config, (m) => app.log.info(m)), rateLimit: true, live });

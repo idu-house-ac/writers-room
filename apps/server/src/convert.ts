@@ -4,8 +4,7 @@
 import * as Y from 'yjs';
 import { ELEMENT_TYPES, type ElementType, type FormatProfileId } from '@writers-room/shared';
 import { countIds, idAt, idToText, MARKS, pushRun, runsText, SCRIPT_FORMAT, type ScriptDoc, type TextRun } from '@writers-room/shared/script';
-import { reattachComments } from './anchors';
-import { withTransaction, type Db, type Queryable } from './db';
+import { migrate, withTransaction, type Db, type Queryable } from './db';
 import { newScript, pageCountOf, stateOf } from './docs';
 import { hashOf, packLines } from './snapshots';
 
@@ -36,7 +35,7 @@ export function linesOfOldScript(doc: Y.Doc): OldLine[] {
     });
 }
 
-interface OldNode {
+export interface OldNode {
   type: string;
   text?: string;
   marks?: { type: string }[];
@@ -95,11 +94,12 @@ export function convertScript(state: Uint8Array): { old: Y.Doc; script: ScriptDo
 }
 
 async function convertProject(db: Queryable, projectId: string): Promise<void> {
-  const { rows } = await db.query<{ crdt_state: Buffer; format_profile: FormatProfileId }>(
-    'select d.crdt_state, p.format_profile from project_docs d join projects p on p.id = d.project_id where d.project_id = $1 for update of d',
+  const { rows } = await db.query<{ state: Buffer; format_profile: FormatProfileId }>(
+    'select d.state, p.format_profile from project_docs d join projects p on p.id = d.project_id where d.project_id = $1 and d.format = 1 for update of d',
     [projectId],
   );
-  const { crdt_state: state, format_profile: profile } = rows[0]!;
+  if (!rows[0]) return;
+  const { state, format_profile: profile } = rows[0];
   const { old, script } = convertScript(new Uint8Array(state));
 
   const { rows: threads } = await db.query<{ id: string; anchor_start: string; anchor_end: string }>('select id, anchor_start, anchor_end from comment_threads where project_id = $1', [projectId]);
@@ -107,7 +107,6 @@ async function convertProject(db: Queryable, projectId: string): Promise<void> {
     const [first, last] = letters(script, oldPlace(old, anchor_start), oldPlace(old, anchor_end)) ?? ['', ''];
     await db.query('update comment_threads set anchor_start = $2, anchor_end = $3 where id = $1', [id, first, last]);
   }
-  await reattachComments(db, projectId, script);
 
   const { rows: versions } = await db.query<{ id: string }>('select id from snapshots where project_id = $1 and lines is null', [projectId]);
   for (const { id } of versions) {
@@ -116,8 +115,8 @@ async function convertProject(db: Queryable, projectId: string): Promise<void> {
     await db.query('update snapshots set lines = $2, content_hash = $3, content = null, crdt_snapshot = null where id = $1', [id, await packLines(lines), hashOf(lines)]);
   }
 
-  await db.query('insert into project_docs_v1 (project_id, crdt_state) values ($1, $2) on conflict (project_id) do update set crdt_state = excluded.crdt_state, converted_at = now()', [projectId, state]);
-  await db.query('update project_docs set crdt_state = $2, page_count = $3, format = $4, edition = gen_random_uuid() where project_id = $1', [
+  await db.query('insert into project_docs_v1 (project_id, state) values ($1, $2)', [projectId, state]);
+  await db.query('update project_docs set state = $2, page_count = $3, format = $4, edition = gen_random_uuid() where project_id = $1', [
     projectId,
     Buffer.from(stateOf(script)),
     pageCountOf(script.lines, profile),
@@ -125,9 +124,28 @@ async function convertProject(db: Queryable, projectId: string): Promise<void> {
   ]);
 }
 
+/**
+ * What a server does with the database before anything else. Of two that start at the same time, the
+ * second one waits until the first is done with it.
+ */
+export async function prepareDatabase(db: Db, log: (message: string) => void): Promise<void> {
+  const client = await db.connect();
+  try {
+    await client.query(`select pg_advisory_lock(hashtext('writers-room: prepare'))`);
+    const applied = await migrate(db);
+    if (applied.length) log(`Applied migrations: ${applied.join(', ')}`);
+    await convertScripts(db, log);
+  } finally {
+    // The lock ends with its connection.
+    client.release(true);
+  }
+}
+
 /** Convert what is still stored in format 1. A script that cannot be converted stays as it is; the others are not held up by it. */
 export async function convertScripts(db: Db, log: (message: string) => void): Promise<void> {
-  const { rows } = await db.query<{ project_id: string }>('select project_id from project_docs where format < $1 order by updated_at desc', [SCRIPT_FORMAT]);
+  // The version before may have made projects while this one was already starting. They have no script yet.
+  await db.query('insert into project_docs (project_id) select id from projects on conflict do nothing');
+  const { rows } = await db.query<{ project_id: string }>('select project_id from project_docs where format = 1 order by updated_at desc');
   for (const [i, { project_id: id }] of rows.entries()) {
     try {
       await withTransaction(db, (tx) => convertProject(tx, id));
@@ -143,9 +161,9 @@ export async function convertScripts(db: Db, log: (message: string) => void): Pr
  * never reached the server, otherwise null.
  */
 export async function unsentLinesOf(db: Queryable, projectId: string, update: Uint8Array): Promise<OldLine[] | null> {
-  const { rows } = await db.query<{ crdt_state: Buffer }>('select crdt_state from project_docs_v1 where project_id = $1', [projectId]);
+  const { rows } = await db.query<{ state: Buffer }>('select state from project_docs_v1 where project_id = $1', [projectId]);
   const doc = new Y.Doc();
-  if (rows[0]) Y.applyUpdate(doc, new Uint8Array(rows[0].crdt_state));
+  if (rows[0]) Y.applyUpdate(doc, new Uint8Array(rows[0].state));
   const before = linesOfOldScript(doc);
   Y.applyUpdate(doc, update);
   const lines = linesOfOldScript(doc);

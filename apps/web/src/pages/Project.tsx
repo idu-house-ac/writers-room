@@ -1,14 +1,35 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useParams } from 'react-router';
 import { can, ROLE_LABELS, type ProjectDetail, type Role } from '@writers-room/shared';
-import { api, ApiError } from '../api';
+import { api, ApiError, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { OpenScript, type Notice } from '../editor/collab';
+import { strayCopies } from '../editor/browserCopy';
+import { OpenScript, unsentWords, type Notice } from '../editor/collab';
 import { EditorScreen } from '../editor/EditorScreen';
 import { Words } from '../editor/Notices';
 
 const loadProject = (id: string) => api<{ project: ProjectDetail }>(`/projects/${id}`).then((r) => r.project);
+
+interface LeftWords {
+  text: string;
+  forget: () => void;
+}
+
+/**
+ * Whoever may not open a project does not keep a copy of its script in this browser, apart from words
+ * of their own that the server never got. Those can be copied first.
+ */
+async function clearCopies(projectId: string, by: string): Promise<LeftWords | null> {
+  const mine: { words: string; remove: () => void }[] = [];
+  for (const copy of await strayCopies(projectId, '')) {
+    const words = unsentWords(copy, by);
+    if (words) mine.push({ words, remove: copy.remove });
+    // What somebody else has written here, or an earlier version of Writers Room had stored, is not lost without a word.
+    else if (!copy.old && copy.unsent.every((note) => note.by === by)) copy.remove();
+  }
+  return mine.length ? { text: mine.map(({ words }) => words).join('\n'), forget: () => mine.forEach(({ remove }) => remove()) } : null;
+}
 
 export function ProjectPage() {
   const { id = '' } = useParams();
@@ -17,6 +38,7 @@ export function ProjectPage() {
   me.current = user;
   const [opened, setOpened] = useState<{ project: ProjectDetail; script: OpenScript } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [left, setLeft] = useState<LeftWords | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   /** Goes up when the script has to be opened anew. */
   const [round, setRound] = useState(0);
@@ -28,6 +50,7 @@ export function ProjectPage() {
     let current = true;
     let script: OpenScript | null = null;
     setError(null);
+    setLeft(null);
     void (async () => {
       try {
         const project = await loadProject(id);
@@ -39,7 +62,11 @@ export function ProjectPage() {
       } catch (err) {
         if (!current) return;
         if (err instanceof ApiError && err.status === 401) setUser(null);
-        else setError(err instanceof ApiError ? (err.status === 404 ? 'This project does not exist or you are not a member of it.' : err.message) : 'Writers Room cannot be reached right now.');
+        else {
+          const gone = err instanceof ApiError && err.status === 404;
+          setError(gone ? 'This project does not exist or you are not a member of it.' : errorMessage(err));
+          if (gone && me.current) void clearCopies(id, me.current.id).then((words) => current && setLeft(words));
+        }
       }
     })();
     return () => {
@@ -53,8 +80,14 @@ export function ProjectPage() {
 
   if (error) {
     return (
-      <main className="page">
+      <main className="page" style={{ maxWidth: 720 }}>
         <p className="notice notice-error">{error}</p>
+        {left && (
+          <>
+            <p style={{ marginTop: 16 }}>This browser has words of yours that may never have reached the server. Copy them if you want to keep them.</p>
+            <Words text={left.text} onCopied={left.forget} />
+          </>
+        )}
         <div className="row" style={{ marginTop: 12 }}>
           <button className="btn" onClick={() => setRound((n) => n + 1)}>
             Try again
@@ -92,21 +125,27 @@ function OpenProject(props: {
       script.onLive((message) => {
         if (message.type !== 'role') return;
         const { role } = message;
-        const words = can(role, 'edit') ? '' : script.unsent();
+        // What was still on its way when that was decided is not in the script.
+        const lost = !can(role, 'edit') && script.unsaved;
+        const words = lost ? script.unsent() : '';
+        onNotices((list) => list.filter(({ until }) => until !== 'other role' && !(until === 'editing' && can(role, 'edit'))));
         onProject((p) => ({ ...p, myRole: role }));
         loadProject(project.id).then((p) => onProject(() => p), console.error);
-        tell(words ? { text: `${roleText(role)} These last words of yours may not be in it any more.`, words } : { text: roleText(role) });
-        // The page must not go on showing words that nobody else has.
-        if (words) void script.forget().then(() => reopen.current());
+        tell({ text: roleText(role), until: 'other role' });
+        if (lost) tell({ text: `Your last changes may not be in the script.${words && ' Copy these words if you want to keep them.'}`, words });
+        // The page must not go on showing what nobody else has.
+        if (lost) void script.forget().then(() => reopen.current());
+        // Now the words can go in that this browser had to hold back.
+        else if (can(role, 'edit') && script.holdsBack) reopen.current();
       }),
-    [script, project.id, onProject, tell],
+    [script, project.id, onProject, onNotices, tell],
   );
 
   useEffect(() => {
     if (refusal !== 'other-edition') return;
     let current = true;
     script
-      .keepUnsent()
+      .keepOwn()
       .catch((err) => {
         console.error(err);
         // Then the words stay in this browser and are sent when the script is open again.
@@ -115,7 +154,7 @@ function OpenProject(props: {
       })
       .then((kept) => {
         if (!current) return;
-        tell({ text: `This script was put back from a backup.${kept ? ' What you had is in History as your own copy.' : ''}`, inHistory: kept });
+        tell({ text: `This script was put back from a backup.${kept ? ' What you had is in History as a version of its own.' : ''}`, inHistory: kept });
         reopen.current();
       })
       .catch(() => undefined);
@@ -132,7 +171,7 @@ function OpenProject(props: {
         <p className="notice" role="alert" style={{ margin: '12px 0' }}>
           You are no longer a member of this project, so it is closed.{words && ' These last words of yours may not be in the script. Copy them if you want to keep them.'}
         </p>
-        {words && <Words text={words} />}
+        {words && <Words text={words} onCopied={() => void script.forget()} />}
         <p style={{ marginTop: 16 }}>
           <Link to="/">Back to projects</Link>
         </p>

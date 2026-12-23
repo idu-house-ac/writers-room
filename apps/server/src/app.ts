@@ -11,7 +11,7 @@ import { HttpError, notFound, sendError } from './errors';
 import { protectiveHeaders } from './headers';
 import type { LiveScripts } from './live';
 import type { Mailer } from './mail';
-import { refuseOtherSites, requireUser, setupAuth } from './plugins/auth';
+import { isService, refuseOtherSites, requireUser, setupAuth } from './plugins/auth';
 import { authRoutes } from './routes/auth';
 import { commentRoutes } from './routes/comments';
 import { projectRoutes } from './routes/projects';
@@ -30,6 +30,9 @@ export interface AppContext {
 
 /** The longest message a browser may send at once. A long script that was written without a connection is far shorter. */
 const MAX_MESSAGE = 32 * 1024 * 1024;
+/** How long pages have to answer the server's goodbye when it stops, and how long the last answers may take. */
+const GOODBYE_MS = 500;
+const LAST_ANSWERS_MS = 2_000;
 
 /** What the log says about a request. In a link to an invitation or a new password the last part is a key, which must not be kept. */
 const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: url.replace(/(\/(?:invites?|reset-password)\/)[^/?#]+/g, '$1…'), remoteAddress: ip });
@@ -43,7 +46,10 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
       serializers: { req: logged as never },
       ...(log ? { stream: log } : dev && { transport: { target: 'pino-pretty', options: { translateTime: 'HH:MM:ss', ignore: 'pid,hostname' } } }),
     },
-    trustProxy: true,
+    // The web server in front, on this very machine, says where a request comes from. What visitors claim themselves does not count.
+    trustProxy: ['loopback', 'linklocal', 'uniquelocal'],
+    // Somebody who opens a page while the server is stopping gets it.
+    return503OnClosing: false,
   });
 
   const headers = protectiveHeaders(ctx.config.APP_ORIGIN);
@@ -56,7 +62,7 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
       max: 600,
       timeWindow: '1 minute',
       // A whole office can have one address. The files of the app are more than half of what it asks for, and cost nothing.
-      allowList: ({ url }) => !/^\/(api|collab)\b/.test(url),
+      allowList: ({ url }) => !isService(url),
     });
   }
   setupAuth(app, { config: ctx.config, db: ctx.db });
@@ -73,6 +79,12 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
 
   // Writing together. Who somebody is and what they may do is decided in live.ts.
   await app.register(websocket, { options: { maxPayload: MAX_MESSAGE } });
+  // When the server stops, it says goodbye to every page. One on a computer that sleeps does not answer, and must
+  // not keep it from stopping. Nor must a connection that a browser has opened ahead of time and not used yet.
+  app.addHook('preClose', async () => {
+    setTimeout(() => app.websocketServer.clients.forEach((client) => client.terminate()), GOODBYE_MS).unref();
+    setTimeout(() => app.server.closeAllConnections(), LAST_ANSWERS_MS).unref();
+  });
   app.get('/collab', { websocket: true, onRequest: async (request) => refuseOtherSites(request, ctx.config) }, (socket, request) => ctx.live.connect(socket, request.sessionId));
 
   await app.register(

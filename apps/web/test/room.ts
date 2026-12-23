@@ -7,10 +7,10 @@ import { Fragment, Slice, type Node as PmNode } from '@tiptap/pm/model';
 import * as Y from 'yjs';
 import { Pen, ScriptDoc, isUntidy, runsText, tidy, type MarkName, type ScriptLine } from '@writers-room/shared/script';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
-import { pasteLines } from '../src/editor/clipboard';
+import { moveSelected, pasteLines } from '../src/editor/clipboard';
 import { baseExtensions } from '../src/editor/elements';
 import { ScriptBinding, scriptSyncPlugin } from '../src/editor/sync/binding';
-import { lineIdsPlugin } from '../src/editor/sync/ids';
+import { FROM_SCRIPT, lineIdsPlugin } from '../src/editor/sync/ids';
 import { allLines } from '../src/editor/sync/lines';
 import { ScriptUndo } from '../src/editor/sync/undo';
 
@@ -18,9 +18,11 @@ export const schema = getSchema(baseExtensions);
 
 /** The parts of ProseMirror's EditorView that plugins use, without a page behind them. */
 export class TestView {
-  readonly dom = { ownerDocument: new EventTarget() };
+  readonly dom = { ownerDocument: new EventTarget(), closest: () => null };
   state: EditorState;
   focused = false;
+  /** Nobody else is there: what somebody does here must stay exactly as they did it. */
+  exact = false;
   private readonly views: PluginView[] = [];
 
   constructor(plugins: Plugin[]) {
@@ -31,7 +33,9 @@ export class TestView {
   dispatch(tr: Transaction): void {
     const previous = this.state;
     this.state = previous.apply(tr);
+    const { doc } = this.state;
     for (const view of this.views) view.update?.(this as unknown as EditorView, previous);
+    if (this.exact && !tr.getMeta(FROM_SCRIPT) && !this.state.doc.eq(doc)) throw new Error(`the script does not read like the page: ${this.state.doc}, not ${doc}`);
   }
 
   hasFocus(): boolean {
@@ -56,6 +60,8 @@ export class Person {
   fromServer: Uint8Array[] = [];
   /** Pretend time, so that tests decide who is "typing right now". */
   clock = 0;
+  /** A caret or a selection that the browser has not told the editor of yet. */
+  selecting: (() => void) | null = null;
 
   constructor(
     readonly name: string,
@@ -64,7 +70,12 @@ export class Person {
   ) {
     if (client) this.doc.clientID = client;
     this.script = new ScriptDoc(this.doc);
-    this.binding = new ScriptBinding(this.script, { now: () => this.clock });
+    const hear = () => {
+      const { selecting } = this;
+      this.selecting = null;
+      selecting?.();
+    };
+    this.binding = new ScriptBinding(this.script, { now: () => this.clock, hear });
     this.undo = new ScriptUndo(this.binding);
     this.view = new TestView([lineIdsPlugin(this.binding.cutState), scriptSyncPlugin(this.binding)]);
     this.binding.flush();
@@ -191,6 +202,21 @@ export class Person {
     return copied;
   }
 
+  /** Replace a word everywhere, all in one step. */
+  replaceAll(word: string, by: string): void {
+    const { tr } = this.state;
+    for (const { pos, text } of this.lines.reverse()) {
+      for (let at = text.lastIndexOf(word); at >= 0; at = at ? text.lastIndexOf(word, at - 1) : -1) tr.insertText(by, pos + 1 + at, pos + 1 + at + word.length);
+    }
+    this.view.dispatch(tr);
+  }
+
+  /** Drag what is selected with the mouse and drop it somewhere else. */
+  drop(row: number, offset: number): void {
+    this.binding.clip(this.state);
+    moveSelected(this.view, this.lines[row]!.pos + 1 + offset, FEATURE_PROFILE);
+  }
+
   /**
    * Take whole lines out; the result can be given to `paste`. They are selected up to the beginning of
    * the next line, or only to the end of the last one: then an empty line stays (`leaves`).
@@ -265,8 +291,12 @@ export class Room {
     return person;
   }
 
+  /** How often the server had something to tidy up. */
+  tidied = 0;
+
   /** What the server does by itself now and then. Nobody may see anything of it. */
   tidy(): void {
+    this.tidied++;
     const before = JSON.stringify(this.script.read());
     this.doc.transact(() => tidy(this.script), 'tidy');
     if (JSON.stringify(this.script.read()) !== before) throw new Error(`tidying changed the script: ${before}  →  ${JSON.stringify(this.script.read())}`);

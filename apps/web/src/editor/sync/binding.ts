@@ -5,7 +5,7 @@
 // In: a change of the shared script reaches the editor as the smallest possible edit: letters go in
 // or out one by one, lines are put in or taken out. Nothing is redrawn as a whole, so everybody's
 // caret, selection and place on the page stay where they are.
-import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { AllSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PmNode, Schema } from '@tiptap/pm/model';
 import type { StepMap } from '@tiptap/pm/transform';
 import * as Y from 'yjs';
@@ -14,11 +14,16 @@ import {
   MARKS,
   Pen,
   differingMarks,
+  eachPiece,
   findPlace,
   idAt,
+  joinIds,
+  joinRuns,
+  notIn,
   leftOf,
   longestRising,
   partition,
+  pushIds,
   runsText,
   sameIds,
   sameRuns,
@@ -32,6 +37,7 @@ import {
   type ScriptDoc,
   type ScriptEdit,
   type TextPlace,
+  type TextRun,
 } from '@writers-room/shared/script';
 import { FROM_SCRIPT, lineIdsKey, type CutState } from './ids';
 import { allLines, changedWindow, findLine, lineAt, nodeRuns, positionOf, textNodes, trackText, type EditorLine } from './lines';
@@ -55,6 +61,11 @@ export interface SavedSelection {
   head: Point;
 }
 
+/** The same with what was in it, for selecting it again (used by Undo). */
+export interface SavedChoice extends SavedSelection {
+  chosen: Chosen | null;
+}
+
 interface SyncState {
   /** The document that `maps` start from. */
   from: PmNode;
@@ -67,6 +78,9 @@ export const syncKey = new PluginKey<SyncState>('script-sync');
 
 /** A line somebody typed in less than this long ago does not vanish under their hands. */
 export const TYPING_MS = 3000;
+
+/** A line that is changed in more than about this many places at once is put in anew. */
+const MANY_CHANGES = 8;
 
 /** Origin of the change that keeps such a line. */
 const KEEP = 'keep-line';
@@ -91,24 +105,28 @@ export class ScriptBinding {
   private held = 0;
   /** Somebody else changed the script since the last look. */
   private others = false;
+  /** How far everybody had written before that. */
+  private drawn: ReadonlyMap<number, number> | null = null;
   /** Everything that changed since the last look was done here, by something other than typing. */
   private byUndo = false;
   private lastTyped = -Infinity;
   /** Where the caret was when its line was taken away, in case the line comes back. */
   private lost: SavedSelection | null = null;
   /** The whole lines this person cut or copied last, as they were then. */
-  private clipboard: ReadonlyMap<string, PmNode> = new Map();
+  private clipboard: ReadonlyMap<string, { node: PmNode; ids: readonly IdRun[] }> = new Map();
+  /** How far everybody had written then. */
+  private clippedAt: ReadonlyMap<number, number> = new Map();
   /** Those of them that this person has taken out since. Pasting one puts the same line in again. */
   private readonly takenOut = new Set<string>();
   /** What this person selected last. */
   private chosen: Chosen | null = null;
-  /** Set by Undo: where to put the caret once its change is in the editor. */
-  private wanted: SavedSelection | null = null;
+  /** Set by Undo: what to select once its change is in the editor. */
+  private wanted: SavedChoice | null = null;
   /** Origins of changes this person makes outside the text itself. */
   readonly ownOrigins: Set<unknown> = new Set<unknown>([this, KEEP]);
 
-  /** Told about every edit made in the editor, and where the caret was before it (used by Undo). */
-  onEdit: ((deeds: Deed[], before: SavedSelection) => void) | null = null;
+  /** Told about every edit made in the editor, and what was selected before it (used by Undo). */
+  onEdit: ((deeds: Deed[], before: SavedChoice) => void) | null = null;
 
   constructor(
     readonly script: ScriptDoc,
@@ -145,7 +163,9 @@ export class ScriptBinding {
   // --- From the shared script into the editor -------------------------------------------------
 
   private readonly onTransaction = (tx: Y.Transaction): void => {
-    if (!this.ownOrigins.has(tx.origin)) this.others = true;
+    if (this.ownOrigins.has(tx.origin)) return;
+    this.others = true;
+    this.drawn ??= tx.beforeState;
   };
 
   /** Do several things to the shared script and bring them into the editor in one go. */
@@ -167,6 +187,7 @@ export class ScriptBinding {
     if (this.others) {
       this.options.hear?.(host);
       this.others = false;
+      this.drawn = null;
       this.keepLine(host.state);
     }
     if (script.layout() === this.shownLayout && !this.wanted) return;
@@ -251,7 +272,7 @@ export class ScriptBinding {
     if (stretch.whole) {
       // An empty script shows one empty line that nobody else can see until something is typed in it.
       if (old.length === 1 && placeholder) return;
-      for (const { id } of old) if (id && this.byUndo) this.tookOut(id);
+      if (this.byUndo) for (const { id } of old) if (id) this.tookOut(id);
       tr.replaceWith(0, state.doc.content.size, state.schema.nodes.line!.create());
       this.shown.clear();
       return;
@@ -307,6 +328,8 @@ export class ScriptBinding {
     // Characters never change places within a line, so both lists can be walked side by side.
     const stays = partition(was, line.ids).map((p) => ({ length: p.run[2], shared: p.shared }));
     const arrives = partition(line.ids, was).map((p) => ({ length: p.run[2], shared: p.shared }));
+    // The editor makes a copy of the script for every step, so a line with changes all over goes in as a whole.
+    if (stays.length > MANY_CHANGES) return void tr.replaceWith(pos + 1, pos + 1 + had.content.size, textNodes(schema, runs));
     let at = pos + 1;
     let offset = 0;
     for (;;) {
@@ -346,6 +369,8 @@ export class ScriptBinding {
 
   /** Called after every change of the editor's state. */
   update(state: EditorState, previous: EditorState): void {
+    // Tiptap attaches the editor anew when it takes it off the page. That is not an edit.
+    if (!this.filled) return;
     const sync = syncKey.getState(state)!;
     const incoming = sync !== syncKey.getState(previous) && sync.from === state.doc;
     const own = !incoming && (state.doc !== previous.doc || !state.selection.eq(previous.selection));
@@ -356,7 +381,9 @@ export class ScriptBinding {
       this.lastTyped = this.now();
       this.outgoing(sync, state, previous);
     }
-    if (own) this.chosen = state.selection.empty ? null : { ...this.selected(state), at: this.written() };
+    // What has not been put into the editor yet was not there when this was selected.
+    if (own) this.chosen = state.selection.empty ? null : { ...this.selected(state), at: this.drawn ?? this.written(), backward: state.selection.head < state.selection.anchor };
+    else if (incoming && this.chosen && !state.selection.empty) this.chosen = this.stillChosen(this.chosen, state);
     if (edited && !this.held) this.flush();
   }
 
@@ -366,27 +393,59 @@ export class ScriptBinding {
     return new Map([...store.clients.keys()].map((client) => [client, Y.getState(store, client)]));
   }
 
-  /** Call this when somebody cuts or copies what is selected. */
+  /** Call this when somebody cuts or copies what is selected, or drops it somewhere else. */
   clip({ doc, selection: { from, to, empty } }: EditorState): void {
     if (empty) return;
     const whole = allLines(doc).filter(({ pos, node }) => from <= pos + 1 && to >= pos + 1 + node.content.size);
-    this.clipboard = new Map(whole.flatMap(({ id, node }) => (id ? [[id, node]] : [])));
+    this.clipboard = new Map(whole.flatMap(({ id, node }) => (id ? [[id, { node, ids: this.shown.get(id)?.ids ?? [] }]] : [])));
+    this.clippedAt = this.written();
     this.takenOut.clear();
   }
 
+  /**
+   * This person has taken out a line. It only counts as cut when what is stored of it is just what is on
+   * the clipboard, apart from what others have written in it since.
+   */
   private tookOut(id: string): void {
-    if (this.clipboard.has(id)) this.takenOut.add(id);
+    const { script } = this;
+    const copied = this.clipboard.get(id);
+    const group = script.layout().starts.get(id)?.group;
+    if (!copied || group?.head.id !== id) return;
+    const copies = script.copies();
+    const had = copies.first(copied.ids);
+    const runs = joinRuns(group.parts);
+    const same: { run: IdRun; runs: TextRun[] }[] = [];
+    let offset = 0;
+    for (const { run, shared } of partition(copies.first(group.ids), had)) {
+      if (shared) same.push({ run, runs: sliceRuns(runs, offset, offset + run[2]) });
+      else if (script.isOwn(run[0]) || run[1] < (this.clippedAt.get(run[0]) ?? 0)) return;
+      offset += run[2];
+    }
+    if (sameIds(joinIds(same.map((s) => s.run)), had) && sameRuns(joinRuns(same), nodeRuns(copied.node))) this.takenOut.add(id);
   }
 
-  /** Whether a line that is being pasted was cut here, and what became of it (see `CutState`). */
+  /** Undo has written or erased something in lines that this person had cut before. They are not what is on the clipboard any more. */
+  notCut(deeds: readonly Deed[]): void {
+    if (!this.takenOut.size) return;
+    const { script } = this;
+    for (const deed of deeds) {
+      if (deed.did !== 'write' && deed.did !== 'erase') continue;
+      eachPiece(script, deed.ids, (item, from) => {
+        const segment = script.segmentOf([item.id.client, from]);
+        if (segment) this.takenOut.delete((segment.group?.head ?? segment).id);
+      });
+    }
+  }
+
+  /** Whether a line that is being pasted was cut here, and what became of it (see `CutState`). Otherwise this makes a copy. */
   readonly cutState: CutState = (node) => {
     const id = node.attrs.id as string | null;
-    if (!id || !this.clipboard.get(id)?.content.eq(node.content)) return null;
+    if (!id || !this.takenOut.has(id) || !this.clipboard.get(id)!.node.content.eq(node.content)) return null;
     const segment = this.script.layout().starts.get(id);
-    if (!segment) return null;
-    if (!segment.line) return 'gone';
-    // It is there, so this makes a copy, unless a colleague brought it back after it was cut here.
-    return segment.line.id === id && this.takenOut.has(id) ? 'returned' : null;
+    if (segment?.line) return segment.line.id === id ? 'returned' : null;
+    // A colleague whose words these were can have taken them back since.
+    const empty = node.content.size > 0 && !segment?.group?.ids.length;
+    return segment && !empty ? 'gone' : null;
   };
 
   get syncedDoc(): PmNode | null {
@@ -410,7 +469,7 @@ export class ScriptBinding {
         return { id: line.id, element: line.node.attrs.element, pieces: whole ? null : pieces };
       }),
     };
-    const before = this.saveSelection(previous);
+    const before = this.saveChoice(previous);
     const deeds: Deed[] = [];
     this.held++;
     try {
@@ -418,10 +477,10 @@ export class ScriptBinding {
     } finally {
       this.held--;
     }
-    for (const line of window.before) {
-      if (!line.id || now.has(line.id)) continue;
-      this.tookOut(line.id);
-      this.shown.delete(line.id);
+    for (const { id } of window.before) {
+      if (!id || now.has(id)) continue;
+      this.tookOut(id);
+      this.shown.delete(id);
     }
     // The editor shows these lines already. If one reads differently after all, the script is right.
     const layout = script.layout();
@@ -448,18 +507,42 @@ export class ScriptBinding {
     return { left: leftOf(line, $pos.parentOffset), right: idAt(line.ids, $pos.parentOffset) };
   }
 
-  saveSelection(state: EditorState): SavedSelection {
-    return { anchor: this.point(state.doc, state.selection.anchor), head: this.point(state.doc, state.selection.head) };
+  saveSelection({ doc, selection: { anchor, head } }: EditorState): SavedSelection {
+    // Everything, selected with Ctrl+A, begins and ends outside the lines.
+    const inside = (pos: number) => Math.min(Math.max(pos, 1), doc.content.size - 1);
+    return { anchor: this.point(doc, inside(anchor)), head: this.point(doc, inside(head)) };
   }
 
-  /** Put the caret here after the next change of the shared script (used by Undo). */
-  want(selection: SavedSelection | null): void {
+  saveChoice(state: EditorState): SavedChoice {
+    return { ...this.saveSelection(state), chosen: state.selection.empty ? null : this.chosen };
+  }
+
+  /** Select this after the next change of the shared script (used by Undo). */
+  want(selection: SavedChoice | null): void {
     this.wanted = selection;
   }
 
   /** Whether the line that the caret was in has been taken out, so that the caret goes back if it returns. */
   get caretWaits(): boolean {
     return this.lost !== null;
+  }
+
+  /**
+   * After somebody else's change, and after Undo: a selection is what can be seen in it now (see
+   * `largest`), and what was taken out of it and can come back. What has gone from it to another place
+   * does not return to it by itself.
+   */
+  private stillChosen(chosen: Chosen, state: EditorState): Chosen {
+    const { script } = this;
+    const { lines, ids } = this.selected(state);
+    const { byId } = script.layout();
+    const copies = script.copies();
+    const unseen: IdRun[] = [];
+    eachPiece(script, copies.now(notIn(copies.first(chosen.ids), copies.first(ids))), (item, from, to) => {
+      if (item.deleted || !script.segmentOf([item.id.client, from])?.line) pushIds(unseen, item.id.client, from, to - from);
+    });
+    const taken = [...chosen.lines].filter(([id]) => id && !byId.has(id));
+    return { ...chosen, lines: new Map([...taken, ...lines]), ids: [...ids, ...unseen], at: this.written() };
   }
 
   /** The characters in the selection and the lines that it touches. */
@@ -495,50 +578,64 @@ export class ScriptBinding {
   }
 
   private restoreSelection(tr: Transaction, state: EditorState, before: SavedSelection): void {
-    const position = (place: TextPlace | null) => place && positionOf(tr.doc, place);
-    const set = (anchor: number, head: number) => {
+    const set = ({ anchor, head }: Ends) => {
       if (anchor === tr.selection.anchor && head === tr.selection.head && tr.selection instanceof TextSelection) return;
       tr.setSelection(TextSelection.create(tr.doc, anchor, head));
     };
 
-    const wanted = this.wanted;
+    const { wanted } = this;
     this.wanted = null;
-    for (const saved of [wanted, this.lost]) {
-      const place = saved && this.locate(saved.head, 'caret');
-      if (!place || (place.state === 'removed' && saved !== wanted)) continue;
-      const head = position(place);
-      if (head === null) continue;
+    // Whatever stands there by now and was not selected then is not selected now, also when it is new.
+    const chosen = wanted?.chosen ? { ...wanted.chosen, at: this.written() } : null;
+    const again = wanted && this.placeOf(tr.doc, wanted, chosen);
+    if (again) {
       this.lost = null;
-      set(head, head);
+      this.chosen = again.anchor === again.head ? null : chosen;
+      set(again);
       // What Undo has changed can be far away.
-      if (saved === wanted) tr.scrollIntoView();
+      tr.scrollIntoView();
       return;
     }
+    const lost = this.lost && this.placeOf(tr.doc, this.lost, null);
+    if (lost && !lost.removed) {
+      this.lost = null;
+      return set(lost);
+    }
 
-    const { empty } = state.selection;
+    // Everything stays everything.
+    if (state.selection instanceof AllSelection) return;
     if (!before.head.left) {
       // The caret is in the empty line that only this page has.
       const own = findLine(tr.doc, null);
-      if (own) set(own.pos + 1, own.pos + 1);
+      if (own) set({ anchor: own.pos + 1, head: own.pos + 1 });
       return;
     }
-    const backward = state.selection.head < state.selection.anchor;
-    const place = this.locate(before.head, empty ? 'caret' : backward ? 'start' : 'end');
-    const head = position(place);
-    if (!place || head === null) return;
-    if (place.state === 'removed') {
-      // Its line has been taken out. Go back when it returns, unless the writer has gone elsewhere by then.
-      if (empty) this.lost ??= before;
-      return set(head, head);
-    }
-    if (empty) return set(head, head);
-    const end = this.locate(before.anchor, backward ? 'end' : 'start');
-    const anchor = end?.state === 'removed' ? null : position(end);
-    if (anchor === null || !this.chosen || (backward ? anchor < head : anchor > head)) return set(head, head);
-    const stays = this.largest(tr.doc, this.chosen, Math.min(anchor, head), Math.max(anchor, head));
-    if (!stays) return set(head, head);
-    if (backward) set(stays.to, stays.from);
-    else set(stays.from, stays.to);
+    const { empty } = state.selection;
+    const now = this.placeOf(tr.doc, before, empty ? null : this.chosen);
+    if (!now) return;
+    // Its line has been taken out. Go back when it returns, unless the writer has gone elsewhere by then.
+    if (now.removed && empty) this.lost ??= before;
+    set(now);
+  }
+
+  /**
+   * Where a caret or a selection is by now, or null when that place is not in the script. Of a
+   * selection, this is what there still is of it (see `largest`), or just the place where it ended.
+   */
+  private placeOf(doc: PmNode, { anchor, head }: SavedSelection, chosen: Chosen | null): (Ends & { removed: boolean }) | null {
+    const position = (place: TextPlace | null) => place && positionOf(doc, place);
+    const place = this.locate(head, !chosen ? 'caret' : chosen.backward ? 'start' : 'end');
+    const to = position(place);
+    if (!place || to === null) return null;
+    const removed = place.state === 'removed';
+    const caret = { anchor: to, head: to, removed };
+    if (!chosen || removed) return caret;
+    const end = this.locate(anchor, chosen.backward ? 'end' : 'start');
+    const from = end?.state === 'removed' ? null : position(end);
+    if (from === null || (chosen.backward ? from < to : from > to)) return caret;
+    const stays = this.largest(doc, chosen, Math.min(from, to), Math.max(from, to));
+    if (!stays) return caret;
+    return chosen.backward ? { anchor: stays.to, head: stays.from, removed } : { anchor: stays.from, head: stays.to, removed };
   }
 
   /**
@@ -562,25 +659,29 @@ export class ScriptBinding {
       const [start, end] = [pos + 1, pos + 1 + node.content.size];
       const line = this.shown.get(id!);
       const next = rows[i + 1];
-      // Lines in the middle that are as they were are selected as a whole.
-      if (line && i > 0 && next && line === lines.get(id)) part.holds += node.content.size;
+      // Lines in the middle that are as they were are selected as a whole. A line break belongs to the line that it begins.
+      if (line && i > 0 && next && line === lines.get(id)) part.holds += node.content.size + 1;
       else if (line) {
-        mine ??= new IdSet(ids);
+        // Text that somebody took out and put back is still the same text.
+        const copies = this.script.copies();
+        mine ??= new IdSet(copies.first(ids));
         let offset = i ? 0 : from - start;
-        const pieces = partition(sliceIds(line.ids, offset, to - start), mine);
+        const pieces = partition(copies.first(sliceIds(line.ids, offset, to - start)), mine);
         const strange = i > 0 && !lines.has(id) && Boolean(old([...line.start, 1])) && !pieces.some((p) => p.shared);
         if (strange) close(edge);
+        else if (i > 0 && lines.has(id) && !(pieces[0] && !pieces[0].shared && old(pieces[0].run))) part.holds++;
+        let begins = false;
         for (const { run, shared } of pieces) {
           const there = shared ? 0 : old(run);
           if (shared) part.holds += run[2];
           else if (there) {
-            // The line break belongs to the line that it begins.
             if (!strange) close(offset ? start + offset : edge);
             part = { from: start + offset + there, to: from, holds: 0 };
+            begins = true;
           }
           offset += run[2];
         }
-        if (next && (strange || part.from === end)) part = { from: next.pos + 1, to: from, holds: 0 };
+        if (next && (strange || (begins && part.from === end))) part = { from: next.pos + 1, to: from, holds: 0 };
       }
       edge = end;
     });
@@ -589,14 +690,21 @@ export class ScriptBinding {
   }
 }
 
+interface Ends {
+  anchor: number;
+  head: number;
+}
+
 /** What this person selected, as it was then. */
-interface Chosen {
+export interface Chosen {
   /** The lines that the selection touched. Those between the first and the last one are in it as a whole. */
   lines: ReadonlyMap<string | null, Line | null>;
   /** The characters in it. */
   ids: readonly IdRun[];
   /** How far everybody had written. */
   at: ReadonlyMap<number, number>;
+  /** It was made from the end to the beginning. */
+  backward: boolean;
 }
 
 /** Ties a binding to an editor. */
@@ -618,6 +726,8 @@ export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
       handleDOMEvents: {
         copy: (view) => (binding.clip(view.state), false),
         cut: (view) => (binding.clip(view.state), false),
+        // What is dragged from one place to another is cut and pasted right now (see clipboard.ts).
+        drop: (view) => (view.dragging && binding.clip(view.state), false),
       },
     },
     view(view) {

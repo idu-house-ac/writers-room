@@ -77,16 +77,23 @@ export function shownText(profile: FormatProfile, type: ElementType, text: strin
   return profile.elements[type].textCase === 'upper' ? text.toUpperCase() : text;
 }
 
-/** Which character of the typed text an offset in the shown text belongs to. They differ after an ß, which is shown as SS. */
-export function typedOffset(typed: string, offset: number): number {
+/**
+ * Which character of the typed text an offset in the shown text belongs to. They differ after an ß,
+ * which is shown as SS. To be asked with rising offsets: it goes through the text only once.
+ */
+export function typedOffsets(typed: string): (offset: number) => number {
   let shown = 0;
   let at = 0;
-  for (const char of typed) {
-    shown += char.toUpperCase().length;
-    if (shown > offset) break;
-    at += char.length;
-  }
-  return at;
+  return (offset) => {
+    while (at < typed.length) {
+      const char = String.fromCodePoint(typed.codePointAt(at)!);
+      const next = shown + char.toUpperCase().length;
+      if (next > offset) break;
+      shown = next;
+      at += char.length;
+    }
+    return at;
+  };
 }
 
 /** Characters per line for an element, from its width and the page's pitch. */

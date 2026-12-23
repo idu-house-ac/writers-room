@@ -8,7 +8,7 @@ import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import type { Point, SavedSelection, ScriptBinding } from './sync/binding';
 import { positionOf } from './sync/lines';
-import { hearCaret } from './steady';
+import { hearCaret, keepSteady } from './steady';
 
 export interface Collaborator {
   clientId: number;
@@ -19,6 +19,8 @@ export interface Collaborator {
   pos: number | null;
   /** The other end of the selection; the same as `pos` when there is only a caret. */
   anchor: number | null;
+  /** Spaces between the last word and a caret at the end of its line (see `draw`). */
+  behind: number;
 }
 
 /** The part of a Yjs Awareness that is used here. */
@@ -30,7 +32,7 @@ export interface Presence {
   off(event: 'change', listener: () => void): void;
 }
 
-type Person = Omit<Collaborator, 'pos' | 'anchor'> & { cursor: SavedSelection | null };
+type Person = Omit<Collaborator, 'pos' | 'anchor' | 'behind'> & { cursor: SavedSelection | null };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -64,10 +66,11 @@ export const presenceKey = new PluginKey<PresenceState>('presence');
 /** Everybody else who is in this script now. */
 export const collaborators = (state: EditorState): Collaborator[] => presenceKey.getState(state)?.people ?? [];
 
-function caretDom({ name, color }: Collaborator): HTMLElement {
+function caretDom({ name, color, behind }: Collaborator): HTMLElement {
   const caret = document.createElement('span');
   caret.className = 'remote-caret';
   caret.style.setProperty('--c', color);
+  caret.style.setProperty('--behind', String(behind));
   const label = document.createElement('span');
   label.className = 'remote-caret-label';
   label.textContent = name;
@@ -75,12 +78,21 @@ function caretDom({ name, color }: Collaborator): HTMLElement {
   return caret;
 }
 
+function spacesBefore(doc: PmNode, pos: number): number {
+  const { parent, parentOffset } = doc.resolve(pos);
+  return parentOffset < parent.content.size ? 0 : / *$/.exec(parent.textContent)![0].length;
+}
+
+/**
+ * Spaces at the end of a full row take no room, but anything that stands behind them begins a new row.
+ * So a caret behind them goes into the page in front of them, and the style sheet moves it to its place.
+ */
 function draw(doc: PmNode, people: readonly Collaborator[]): DecorationSet {
   const decorations: Decoration[] = [];
   for (const person of people) {
-    const { pos, anchor, clientId, name, color } = person;
+    const { pos, anchor, behind, clientId, name, color } = person;
     if (pos === null) continue;
-    decorations.push(Decoration.widget(pos, () => caretDom(person), { side: -1, key: `caret-${clientId}-${color}-${name}`, ignoreSelection: true }));
+    decorations.push(Decoration.widget(pos - behind, () => caretDom(person), { side: -1, key: `caret-${clientId}-${color}-${name}-${behind}`, ignoreSelection: true }));
     if (anchor !== null && anchor !== pos) decorations.push(Decoration.inline(Math.min(anchor, pos), Math.max(anchor, pos), { class: 'remote-selection', style: `--c: ${color}` }));
   }
   return DecorationSet.create(doc, decorations);
@@ -101,7 +113,8 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
       const person = clientId === presence.clientID ? null : readPerson(clientId, state);
       if (!person) continue;
       const { cursor, ...rest } = person;
-      people.push({ ...rest, pos: cursor && position(cursor.head), anchor: cursor && position(cursor.anchor) });
+      const pos = cursor && position(cursor.head);
+      people.push({ ...rest, pos, anchor: cursor && position(cursor.anchor), behind: pos ? spacesBefore(doc, pos) : 0 });
     }
     return people.sort((a, b) => a.clientId - b.clientId);
   };
@@ -141,7 +154,8 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
       const show = () => {
         if (view.isDestroyed) return;
         const people = located(view.state);
-        if (!sameAs(people, collaborators(view.state))) view.dispatch(view.state.tr.setMeta(presenceKey, people).setMeta('addToHistory', false));
+        // A caret takes no room, but a script can also change its height because of one.
+        if (!sameAs(people, collaborators(view.state))) keepSteady(view, () => view.dispatch(view.state.tr.setMeta(presenceKey, people).setMeta('addToHistory', false)));
       };
       const changed = () => {
         if (!view.isDestroyed) hearCaret(view);

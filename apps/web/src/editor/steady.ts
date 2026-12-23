@@ -1,5 +1,6 @@
 // The page changes while somebody is working in it, because colleagues write. This keeps the place that
 // is being looked at where it is on the screen, and the caret where this person has just put it.
+import { Plugin } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { allLines, findLine } from './sync/lines';
 
@@ -11,6 +12,28 @@ import { allLines, findLine } from './sync/lines';
  */
 export function hearCaret(view: EditorView): void {
   view.dom.ownerDocument.dispatchEvent(new Event('selectionchange'));
+}
+
+/** What somebody does that the editor answers from the caret or the selection that it knows. */
+const ACTIONS = ['mousedown', 'keydown', 'beforeinput', 'copy', 'cut', 'paste', 'dragstart'] as const;
+
+/**
+ * The same goes for what this person does next. When the page is busy for a moment, an arrow key and a
+ * letter arrive together. Without this the letter would replace the lines that were selected before.
+ */
+export function hearCaretPlugin(): Plugin {
+  return new Plugin({
+    view(view) {
+      const { ownerDocument } = view.dom;
+      const hear = () => {
+        // While a letter is being composed, the caret is the business of the browser.
+        if (!view.composing) hearCaret(view);
+      };
+      // On the document, before anything else: the buttons next to the text go by the selection as well.
+      for (const action of ACTIONS) ownerDocument.addEventListener(action, hear, true);
+      return { destroy: () => ACTIONS.forEach((action) => ownerDocument.removeEventListener(action, hear, true)) };
+    },
+  });
 }
 
 /** Something in view that stays put: how high it is now, and a way to measure it again. */

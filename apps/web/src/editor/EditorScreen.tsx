@@ -98,6 +98,8 @@ export function EditorScreen(props: {
 
   const editor = useEditor(
     {
+      // Nobody here listens to Tiptap's "delete" event, and finding out what was deleted takes steps times steps.
+      enableCoreExtensions: { delete: false },
       extensions: [
         ...baseExtensions,
         ScreenplayKit.configure({ profile, undo: script.undo }),
@@ -113,6 +115,13 @@ export function EditorScreen(props: {
   useEffect(() => {
     if (editor && editor.isEditable !== canEdit) editor.setEditable(canEdit, false);
   }, [editor, canEdit]);
+  // Whoever has signed in again over the script goes on writing where they were.
+  const ended = refusal !== null;
+  const hadEnded = useRef(false);
+  useEffect(() => {
+    if (hadEnded.current && !ended) editor?.view.focus();
+    hadEnded.current = ended;
+  }, [editor, ended]);
   useEditorTick(editor);
   if (import.meta.env.DEV) (window as unknown as { __wrEditor?: unknown }).__wrEditor = editor;
   const comments = useComments(project.id, editor, script);
@@ -210,6 +219,12 @@ export function EditorScreen(props: {
         e.preventDefault();
         startComment();
       }
+      // Undo and Redo also work while the keyboard is on a button. Text fields have their own.
+      const redo = e.key.toLowerCase() === 'y' || e.shiftKey;
+      if (editor && canEdit && (e.metaKey || e.ctrlKey) && !e.altKey && /^[yz]$/i.test(e.key) && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable], [role=dialog]'))) {
+        e.preventDefault();
+        script.undo[redo ? 'redo' : 'undo'](editor.state);
+      }
       if (e.key === 'Escape') {
         if (findOpen) setFindOpen(false);
         else if (focus) setFocus(false);
@@ -217,7 +232,7 @@ export function EditorScreen(props: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [findOpen, focus, startComment]);
+  }, [findOpen, focus, startComment, editor, canEdit, script]);
 
   const people = editor ? collaborators(editor.state) : [];
 
@@ -377,13 +392,19 @@ export function EditorScreen(props: {
       <div className="editor-body">
         <Sidebar editor={editor} undo={script.undo} loaded={loaded} canEdit={canEdit} people={people} />
         <div className="paper-scroll" ref={scroller} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus()}>
-          {!loaded && (
-            <div className="paper-loading" role="status">
-              <div className="spinner" />
-              <p>Loading the script…</p>
-              {state.slow && <p className="small muted">The server is not answering yet. This page keeps trying, and shows the script as soon as it is there.</p>}
-            </div>
-          )}
+          {!loaded &&
+            (refusal === 'not-converted' ? (
+              <div className="paper-loading" role="alert">
+                <p>The last update could not convert this script, so it cannot be opened right now. Nothing in it is lost.</p>
+                <p className="small muted">Its versions can still be read in History. Please tell whoever looks after the server.</p>
+              </div>
+            ) : (
+              <div className="paper-loading" role="status">
+                <div className="spinner" />
+                <p>Loading the script…</p>
+                {state.slow && <p className="small muted">The server is not answering yet. This page keeps trying, and shows the script as soon as it is there.</p>}
+              </div>
+            ))}
           <div className="paper-wrap" hidden={!loaded} style={{ ['--zoom' as string]: zoom }}>
             <EditorContent editor={editor} />
           </div>
@@ -393,7 +414,7 @@ export function EditorScreen(props: {
             </button>
           )}
         </div>
-        {historyOpen && <HistoryPanel project={project} editor={editor} onClose={() => setHistoryOpen(false)} refreshKey={historyKey} />}
+        {historyOpen && <HistoryPanel project={project} editor={editor} loaded={loaded} onClose={() => setHistoryOpen(false)} refreshKey={historyKey} />}
         {commentsOpen && (
           <CommentsPanel
             project={project}
@@ -437,7 +458,7 @@ export function EditorScreen(props: {
         <span>Enter and Tab move between elements · {mode === 'page' ? 'Page view' : 'Draft view'}</span>
       </footer>
 
-      {refusal && <Ended script={script} refusal={refusal} />}
+      {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} />}
       {sharing && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} />}
       {toast && (
         <div className="toast" role="status">

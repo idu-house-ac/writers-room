@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CommentThread, ProjectDetail, SnapshotDetail, SnapshotSummary } from '@writers-room/shared';
 import { type ScriptLine } from '@writers-room/shared/script';
 import { hashOf, withIds, type VersionLine } from '../src/snapshots';
-import { addMember, createProject, createTestApp, makeUser, refuseQueries, until, wait, type TestContext, type TestUser } from './helpers';
+import { addMember, afterQuery, createProject, createTestApp, makeUser, refuseQueries, until, wait, type TestContext, type TestUser } from './helpers';
 import { openPage, storedText, type Page } from './page';
 
 let ctx: TestContext;
@@ -179,6 +179,64 @@ describe('the version history', () => {
     expect(await storedText(ctx, project.id)).toBe(reads);
     ctx.complaints.length = 0;
   });
+
+  it('nor when that is so for words that somebody wrote in the meantime', async () => {
+    const page = await openPage(ctx, writer.cookie, project);
+    let repair = () => {};
+    afterQuery(ctx, /insert into snapshots/, async () => {
+      page.add('Written while it was going back.');
+      page.mark(1);
+      await until('it is stored', () => page.savedUpTo === 1);
+      repair = refuseQueries(ctx, /update snapshots/);
+    });
+    expect((await post(owner, `/${draft.id}/restore`)).statusCode).toBe(500);
+    repair();
+    expect(await storedText(ctx, project.id)).toContain('Written while it was going back.');
+    expect(page.texts).toContain('Written while it was going back.');
+    await leave(page);
+  });
+});
+
+describe('a version has no words that are not in the stored script yet', () => {
+  // Otherwise these would be there twice when the server ends right then, somebody goes back to that version, and then the page comes back that they were written in.
+  let slow: TestContext;
+  let page: Page;
+  beforeAll(async () => {
+    slow = await createTestApp({ keepData: true, live: { debounce: 60_000, maxDebounce: 60_000 } });
+    page = await openPage(slow, writer.cookie, project);
+  });
+  afterAll(async () => {
+    page.close();
+    await slow.close();
+  });
+
+  const taken = async (text: string, path: string, payload?: object) => {
+    page.add(text);
+    await until('the server has it', async () => (await slow.live.read(project.id)).lines.some(({ runs }) => runs[0]?.text === text));
+    expect(await storedText(slow, project.id)).not.toContain(text);
+    let stored = '';
+    afterQuery(slow, /insert into snapshots/, async () => void (stored = await storedText(slow, project.id)));
+    await slow.app.inject({ method: 'POST', url: url(path), headers: { cookie: owner.cookie }, ...(payload && { payload }) });
+    expect(stored).toContain(text);
+  };
+
+  it('when somebody names a draft', () => taken('For the draft.', '', { name: 'Right away' }));
+  it('when somebody goes back to another one', async () => taken('Before going back.', `/${(await versions())[0]!.id}/restore`));
+  it('when it is an automatic one', async () => {
+    const own = await createTestApp({ keepData: true, live: { debounce: 60_000, maxDebounce: 60_000, checkEvery: 20, versionEvery: 0 } });
+    try {
+      const other = await createProject(own, owner.cookie, 'Another');
+      let stored = '';
+      afterQuery(own, /insert into snapshots/, async () => void (stored = await storedText(own, other.id)));
+      const writing = await openPage(own, owner.cookie, other);
+      writing.add('For the automatic one.');
+      await until('there is a version', () => stored);
+      expect(stored).toBe('For the automatic one.');
+      writing.close();
+    } finally {
+      await own.close();
+    }
+  });
 });
 
 describe('what somebody wrote without a connection', () => {
@@ -190,7 +248,9 @@ describe('what somebody wrote without a connection', () => {
     const [own] = await versions();
     expect(own).toMatchObject({ kind: 'offline', createdBy: { name: 'Will' }, authors: [{ name: 'Will' }], pageCount: 1 });
     expect(await reading(own!.id)).toBe('INT. ON THE TRAIN - DAY / Written in a tunnel.');
-    expect((await post(writer, '/own', { lines })).json()).toEqual({ kept: false });
+    const { length } = await versions();
+    expect((await post(writer, '/own', { lines })).json()).toEqual({ kept: true });
+    expect(await versions()).toHaveLength(length);
   });
 
   it('is not kept when the script reads like that', async () => {

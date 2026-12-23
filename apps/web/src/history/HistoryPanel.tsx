@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import type { Editor } from '@tiptap/core';
 import { can, type ProjectDetail, type SnapshotDetail, type SnapshotSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
@@ -8,8 +8,20 @@ import { docBlocks } from '../editor/blocks';
 import { snapshotLabel, snapshotTitle } from './names';
 import { VersionDialog } from './VersionDialog';
 
-export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | null; onClose: () => void; refreshKey: number }) {
-  const { project, editor } = props;
+interface Props {
+  project: ProjectDetail;
+  editor: Editor | null;
+  /** The script is there, so versions can be compared with it. */
+  loaded: boolean;
+  onClose: () => void;
+  refreshKey: number;
+}
+
+/** A script can have thousands of versions, so the list is not drawn again with every letter that is typed. */
+export const HistoryPanel = memo(Panel, (a, b) => a.project === b.project && a.editor === b.editor && a.loaded === b.loaded && a.refreshKey === b.refreshKey);
+
+function Panel(props: Props) {
+  const { project, editor, loaded } = props;
   const canName = can(project.myRole, 'name_draft');
   const canRestore = can(project.myRole, 'restore_version');
   const [snapshots, setSnapshots] = useState<SnapshotSummary[] | null>(null);
@@ -21,6 +33,7 @@ export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | n
   const [dialog, setDialog] = useState<{ mode: 'preview'; a: SnapshotDetail } | { mode: 'compare'; a: SnapshotDetail | 'current'; b: SnapshotDetail | 'current' } | null>(null);
 
   const load = useCallback(async () => {
+    setError(null);
     try {
       const r = await api<{ snapshots: SnapshotSummary[] }>(`/projects/${project.id}/snapshots`);
       setSnapshots(r.snapshots);
@@ -98,7 +111,7 @@ export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | n
             {compareA?.id === s.id ? 'Selected' : 'Compare…'}
           </button>
         )}
-        <button className="btn btn-ghost btn-sm" onClick={() => run(async () => setDialog({ mode: 'compare', a: await fetchDetail(s.id), b: 'current' }))} title="Compare with the script as it is now">
+        <button className="btn btn-ghost btn-sm" disabled={!loaded} onClick={() => run(async () => setDialog({ mode: 'compare', a: await fetchDetail(s.id), b: 'current' }))} title="Compare with the script as it is now">
           vs now
         </button>
         <div className="grow" />
@@ -141,7 +154,11 @@ export function HistoryPanel(props: { project: ProjectDetail; editor: Editor | n
         {error && <p className="error">{error}</p>}
       </div>
       <div className="comments-list">
-        {snapshots === null ? (
+        {snapshots === null && error ? (
+          <button className="btn btn-sm" onClick={load}>
+            Try again
+          </button>
+        ) : snapshots === null ? (
           <div className="spinner" role="status" aria-label="Loading history" />
         ) : snapshots.length === 0 ? (
           <p className="hint">No versions yet. Writers Room saves a copy automatically every 10 minutes of editing and whenever the last person leaves. Name a version to keep a draft.</p>

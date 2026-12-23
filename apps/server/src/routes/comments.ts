@@ -73,12 +73,14 @@ async function validMentions(db: Queryable, projectId: string, authorId: string,
   return rows.map((r) => r.user_id);
 }
 
+/** An invitation is for somebody who is not in the project yet. Everything else is only for those who are, right now. */
 export async function notify(db: Queryable, userIds: string[], type: NotificationType, payload: NotificationPayload): Promise<void> {
-  const unique = [...new Set(userIds)];
-  if (!unique.length) return;
+  if (!userIds.length) return;
   await db.query(
-    `insert into notifications (user_id, type, payload) select unnest($1::uuid[]), $2, $3::jsonb`,
-    [unique, type, JSON.stringify(payload)],
+    `insert into notifications (user_id, type, payload)
+     select distinct person, $2::notification_type, $3::jsonb from unnest($1::uuid[]) as person
+      where $2 = 'invite' or exists (select 1 from project_members where project_id = $4 and user_id = person)`,
+    [userIds, type, JSON.stringify(payload), payload.projectId],
   );
 }
 
@@ -116,6 +118,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
       excerpt: body.body.slice(0, 140),
     });
     broadcast(ctx, request.params.id);
+    ctx.live.commented(request.params.id, threadId);
     reply.code(201);
     return { thread: (await loadThreads(ctx.db, request.params.id, threadId))[0] };
   });
@@ -168,6 +171,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
           ]);
     if (!rowCount) throw notFound('Comment thread not found.');
     broadcast(ctx, request.params.id);
+    if (!('status' in body)) ctx.live.commented(request.params.id, request.params.threadId);
     return { thread: (await loadThreads(ctx.db, request.params.id, request.params.threadId))[0] };
   });
 

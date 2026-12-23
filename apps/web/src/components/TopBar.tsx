@@ -39,8 +39,7 @@ export function TopBar({ search, onSearch }: { search?: string; onSearch?: (v: s
                   role="menuitem"
                   onClick={async () => {
                     close();
-                    await signOut();
-                    navigate('/sign-in');
+                    if (await signOut()) navigate('/sign-in');
                   }}
                 >
                   Sign out

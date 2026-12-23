@@ -5,10 +5,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import type { CommentThread, ProjectDetail, SnapshotDetail } from '@writers-room/shared';
 import { findStretch, idFromText, runsText, ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
-import { convertScripts, linesOfOldScript } from '../src/convert';
+import { convertScripts, linesOfOldScript, prepareDatabase } from '../src/convert';
 import { createDb, migrate, MIGRATIONS_DIR, type Db } from '../src/db';
 import { loadScript } from '../src/docs';
-import { addMember, createTestApp, makeUser, signIn, TEST_DATABASE_URL, until, type TestContext, type TestUser } from './helpers';
+import { addMember, createProject, createTestApp, makeUser, signIn, TEST_DATABASE_URL, until, type TestContext, type TestUser } from './helpers';
 import { openPage, storedText } from './page';
 import sample from './samples/format1.json' with { type: 'json' };
 
@@ -130,11 +130,14 @@ beforeAll(async () => {
   const content = { type: 'doc', content: [{ type: 'sceneHeading', content: [{ type: 'text', text: 'INT. ROOM - DAY' }] }, { type: 'action' }, { type: 'haiku', content: [{ type: 'text', text: 'Old', marks: [{ type: 'underline' }, { type: 'link' }] }] }] };
   ids.made = await insertProject(db, userId, { title: 'Made', state: made.state, comments, versions: [{ content, name: 'First draft' }, { content }] });
   ids.empty = await insertProject(db, userId, { title: 'Empty' });
-  ids.broken = await insertProject(db, userId, { title: 'Broken', state: new Uint8Array([1, 2, 3, 4]) });
+  const before = { type: 'doc', content: [{ type: 'action', content: [{ type: 'text', text: 'Before it broke.' }] }] };
+  ids.broken = await insertProject(db, userId, { title: 'Broken', state: new Uint8Array([1, 2, 3, 4]), versions: [{ content: before }] });
 
-  await migrate(db);
-  await convertScripts(db, (line) => logged.push(line));
-  await db.end();
+  // Two servers start at the same time, and one of the version before is still running.
+  const [first, second] = [createDb(TEST_DATABASE_URL), createDb(TEST_DATABASE_URL)];
+  await Promise.all([first, second].map((server) => prepareDatabase(server, (line) => logged.push(line))));
+  await expect(db.query('update project_docs set crdt_state = $1', [Buffer.from([0, 0])])).rejects.toThrow('crdt_state');
+  for (const server of [db, first, second]) await server.end();
   ctx = await createTestApp({ keepData: true });
   await ctx.db.query(`update users set password_hash = (select $1::text)`, ['x']);
   const helper = await makeUser(ctx, 'helper@example.com');
@@ -144,6 +147,11 @@ beforeAll(async () => {
 afterAll(() => ctx.close());
 
 describe('scripts of the version before', () => {
+  it('are converted once, also when two servers start at the same time', () => {
+    expect(logged.filter((line) => line.startsWith('Applied migrations'))).toHaveLength(1);
+    expect(logged.filter((line) => line.endsWith('is stored in the new way.'))).toHaveLength(2);
+  });
+
   it('read the same afterwards, with their page count', async () => {
     const old = new Y.Doc();
     Y.applyUpdate(old, base64(sample.state));
@@ -191,7 +199,7 @@ describe('comments of the version before', () => {
     expect(wordsOf(await scriptOf(ids.real), thread!)).toBe('other half');
   });
 
-  it('wait for their words when those are gone, and find them when they are there', async () => {
+  it('wait for their words when those are gone, and are not put on others that only read the same', async () => {
     const threads = (await get(`${ids.made}/comments`)).threads as CommentThread[];
     const script = await scriptOf(ids.made);
     const found = Object.fromEntries(threads.map((thread) => [thread.quotedText, [wordsOf(script, thread), thread.status]]));
@@ -199,8 +207,7 @@ describe('comments of the version before', () => {
       two: ['two', 'open'],
       'DAY One': ['DAY / One', 'open'],
       gone: [null, 'open'],
-      'Four five six': ['Four five six', 'open'],
-      // A short word could stand anywhere.
+      'Four five six': [null, 'open'],
       five: [null, 'open'],
       nonsense: [null, 'open'],
       resolved: ['One', 'resolved'],
@@ -232,16 +239,17 @@ describe('the history of the version before', () => {
     expect(list.map(({ kind, name }) => [kind, name]).toSorted()).toEqual([['auto', null], ['named', 'First draft']]);
     const { snapshot } = await get(`${ids.made}/snapshots/${list[0]!.id}`);
     expect(snapshot.blocks).toEqual([{ type: 'sceneHeading', text: 'INT. ROOM - DAY' }, { type: 'action', text: '' }, { type: 'action', text: 'Old' }]);
-    const { rows } = await ctx.db.query('select count(*)::int as n from snapshots where lines is null or content is not null or crdt_snapshot is not null');
+    const { rows } = await ctx.db.query('select count(*)::int as n from snapshots where project_id <> $1 and (lines is null or content is not null or crdt_snapshot is not null)', [ids.broken]);
     expect(rows[0].n).toBe(0);
   });
 });
 
 describe('a script that cannot be converted', () => {
   it('stays as it is and does not hold up the others', async () => {
-    expect(logged.filter((line) => line.includes('could not be converted'))).toEqual([expect.stringContaining(ids.broken)]);
-    const { rows } = await ctx.db.query('select format, crdt_state from project_docs where project_id = $1', [ids.broken]);
-    expect(rows[0]).toEqual({ format: 1, crdt_state: Buffer.from([1, 2, 3, 4]) });
+    // Each of the two servers has tried.
+    expect(logged.filter((line) => line.includes('could not be converted'))).toEqual([expect.stringContaining(ids.broken), expect.stringContaining(ids.broken)]);
+    const { rows } = await ctx.db.query('select format, state from project_docs where project_id = $1', [ids.broken]);
+    expect(rows[0]).toEqual({ format: 1, state: Buffer.from([1, 2, 3, 4]) });
     expect((await project(ids.broken)).title).toBe('Broken');
   });
 
@@ -249,10 +257,24 @@ describe('a script that cannot be converted', () => {
     const health = await ctx.app.inject('/api/health');
     expect(health.statusCode).toBe(503);
     expect(health.json().problems).toEqual(['One script could not be converted by the last update and cannot be opened. Nothing in it is lost.']);
+    const status = async (cookie: string) => (await ctx.app.inject({ url: '/api/status', headers: { cookie } })).json().status;
+    expect((await status(owner.cookie)).problems).toEqual(['“Broken” could not be converted by the last update and cannot be opened. Nothing in it is lost.']);
+    // Somebody who is not in that project does not hear what it is called.
+    const other = await makeUser(ctx, 'other@example.com');
+    await createProject(ctx, other.cookie, 'Theirs');
+    expect((await status(other.cookie)).problems).toEqual(['One script could not be converted by the last update and cannot be opened. Nothing in it is lost.']);
+  });
+
+  it('says so to whoever opens it, and its versions can still be read', async () => {
     const page = await openPage(ctx, owner.cookie, await project(ids.broken));
-    expect(page.refused).toBe('permission-denied');
+    expect(page.refused).toBe('not-converted');
     page.close();
-    expect((await post(`${ids.broken}/duplicate`)).statusCode).toBe(500);
+    const [version] = (await get(`${ids.broken}/snapshots`)).snapshots as SnapshotDetail[];
+    expect((await get(`${ids.broken}/snapshots/${version!.id}`)).snapshot.blocks).toEqual([{ type: 'action', text: 'Before it broke.' }]);
+    for (const path of ['duplicate', 'snapshots', `snapshots/${version!.id}/restore`]) {
+      const res = await post(`${ids.broken}/${path}`, path === 'snapshots' ? { name: 'Draft' } : undefined);
+      expect([path, res.statusCode, res.json().error.message]).toEqual([path, 409, 'The last update could not convert this script, so it cannot be opened right now. Nothing in it is lost.']);
+    }
   });
 
   it('is tried again at the next start, and the others are left alone', async () => {
@@ -261,11 +283,29 @@ describe('a script that cannot be converted', () => {
     await convertScripts(ctx.db, (line) => again.push(line));
     expect(again).toEqual([expect.stringContaining(`${ids.broken} could not be converted`)]);
     expect((await project(ids.made)).edition).toBe(before.edition);
-    await ctx.db.query('update project_docs set crdt_state = $2 where project_id = $1', [ids.broken, Buffer.from(new OldScript().add('action', 'Repaired.').state)]);
+    await ctx.db.query('update project_docs set state = $2 where project_id = $1', [ids.broken, Buffer.from(new OldScript().add('action', 'Repaired.').state)]);
     await convertScripts(ctx.db, () => undefined);
     expect(await storedText(ctx, ids.broken)).toBe('Repaired.');
     expect((await ctx.app.inject('/api/health')).statusCode).toBe(200);
   });
+
+  it('is not one from a later version of Writers Room, which is left alone', async () => {
+    const { state } = await loadScript(ctx.db, ids.real);
+    await ctx.db.query('update project_docs set format = format + 1 where project_id = $1', [ids.real]);
+    await convertScripts(ctx.db, (line) => expect.fail(line));
+    expect((await ctx.app.inject('/api/health')).statusCode).toBe(503);
+    await ctx.db.query('update project_docs set format = format - 1 where project_id = $1', [ids.real]);
+    expect((await loadScript(ctx.db, ids.real)).state).toEqual(state);
+  });
+});
+
+it('a project that the version before made while the new one was already starting gets its script at the next start', async () => {
+  const { rows } = await ctx.db.query<{ id: string }>(`insert into projects (title, format_profile, created_by) values ('In between', 'feature', $1) returning id`, [owner.id]);
+  const { id } = rows[0]!;
+  await addMember(ctx, id, owner.id, 'owner');
+  expect((await get(id)).error.code).toBe('not_found');
+  await convertScripts(ctx.db, () => undefined);
+  expect(await project(id)).toMatchObject({ title: 'In between', pageCount: 0 });
 });
 
 describe('a browser that still has a copy from before the update', () => {
@@ -283,7 +323,9 @@ describe('a browser that still has a copy from before the update', () => {
     const [own] = (await get(`${ids.made}/snapshots`)).snapshots as SnapshotDetail[];
     expect(own).toMatchObject({ kind: 'offline', createdBy: { name: 'Olive' } });
     expect((await get(`${ids.made}/snapshots/${own!.id}`)).snapshot.blocks[0]).toEqual({ type: 'sceneHeading', text: 'INT. TRAIN ROOM - DAY' });
-    expect((await send(ids.made, copy)).json()).toEqual({ kept: false });
+    const { length } = (await get(`${ids.made}/snapshots`)).snapshots as SnapshotDetail[];
+    expect((await send(ids.made, copy)).json()).toEqual({ kept: true });
+    expect((await get(`${ids.made}/snapshots`)).snapshots).toHaveLength(length);
   });
 
   it('is not believed when it sends something else', async () => {

@@ -5,18 +5,10 @@ import { Plugin, TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { ElementType } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
 
-export const SCENE_START = /^(?:INT\.\/EXT\.|EXT\.\/INT\.|INT\.|EXT\.|I\/E\.?|EST\.)\s$/i;
-export const TRANSITION_LINE = /^[A-Z][A-Z0-9 .,'-]*TO:$/;
+const SCENE_START = /^(?:INT\.\/EXT\.|EXT\.\/INT\.|INT\.|EXT\.|I\/E\.?|EST\.)\s$/i;
+const TRANSITION_LINE = /^[A-Z][A-Z0-9 .,'-]*TO:$/;
 
-/** Given the text of a line, which element should it become? (null = leave it) */
-export function smartTypeTarget(type: ElementType, text: string): ElementType | null {
-  if (type === 'action' && SCENE_START.test(text)) return 'sceneHeading';
-  if (type === 'action' && TRANSITION_LINE.test(text)) return 'transition';
-  if (type === 'dialogue' && text === '(') return 'parenthetical';
-  return null;
-}
-
-export function smartTypeRules(): InputRule[] {
+function smartTypeRules(): InputRule[] {
   const rule = (find: RegExp, from: ElementType, to: ElementType, more?: (state: EditorState, end: number) => void) =>
     new InputRule({
       find,

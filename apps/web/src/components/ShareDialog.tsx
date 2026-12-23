@@ -45,7 +45,12 @@ export function ShareDialog({ project, onClose, onChange }: { project: ProjectDe
   }
 
   const applyInvites = (invites: InviteSummary[]) => onChange({ ...project, invites });
-  const applyProject = (p: Omit<ProjectDetail, 'invites'>) => onChange({ ...p, invites: project.invites });
+  /** An Owner who goes takes the invitations along that nobody has accepted yet. */
+  const andInvites = (id: string) => {
+    const emails = project.invites.filter((invite) => invite.invitedBy.id === id).map((invite) => invite.email);
+    if (!emails.length) return '';
+    return emails.length === 1 ? ` Their open invitation to ${emails[0]} will be cancelled too.` : ` Their open invitations to ${emails.slice(0, -1).join(', ')} and ${emails.at(-1)} will be cancelled too.`;
+  };
 
   function invite(e: FormEvent) {
     e.preventDefault();
@@ -139,11 +144,8 @@ export function ShareDialog({ project, onClose, onChange }: { project: ProjectDe
                         disabled={busy === `role-${m.id}`}
                         onChange={(e) =>
                           run(`role-${m.id}`, async () => {
-                            const r = await api<{ project: Omit<ProjectDetail, 'invites'> }>(`/projects/${project.id}/members/${m.id}`, {
-                              method: 'PATCH',
-                              body: { role: e.target.value },
-                            });
-                            applyProject(r.project);
+                            const r = await api<{ project: ProjectDetail }>(`/projects/${project.id}/members/${m.id}`, { method: 'PATCH', body: { role: e.target.value } });
+                            onChange(r.project);
                           })
                         }
                       >
@@ -157,10 +159,10 @@ export function ShareDialog({ project, onClose, onChange }: { project: ProjectDe
                         className="btn btn-ghost btn-sm btn-danger"
                         disabled={busy === `remove-${m.id}`}
                         onClick={() => {
-                          if (!confirm(`Remove ${m.name} from this project?`)) return;
+                          if (!confirm(`Remove ${m.name} from this project?${andInvites(m.id)}`)) return;
                           run(`remove-${m.id}`, async () => {
-                            const r = await api<{ project: Omit<ProjectDetail, 'invites'> }>(`/projects/${project.id}/members/${m.id}`, { method: 'DELETE' });
-                            applyProject(r.project);
+                            const r = await api<{ project: ProjectDetail }>(`/projects/${project.id}/members/${m.id}`, { method: 'DELETE' });
+                            onChange(r.project);
                           });
                         }}
                       >

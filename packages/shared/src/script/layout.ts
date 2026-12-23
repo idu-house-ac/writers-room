@@ -5,7 +5,7 @@
 import * as Y from 'yjs';
 import type { ElementType } from '../format/elements';
 import { indexOfId, isRuns, joinIds, notIn, partition, pushIds, sameIds } from './ids';
-import { MARKS, isElement, pushRun, sameMarks, sameRuns, sliceRuns, type CharId, type IdRun, type MarkName, type Move, type Off, type ScriptDoc, type TextRun } from './model';
+import { MARKS, isElement, joinRuns, pushRun, sameMarks, sameRuns, sliceRuns, type CharId, type IdRun, type MarkName, type Move, type Off, type ScriptDoc, type TextRun } from './model';
 
 /** A line start with the text behind it, up to the next line start. */
 export interface Segment {
@@ -30,7 +30,7 @@ export interface Segment {
   group: Group | null;
   /** Its line has to be made again: something in it, or in what belongs to that line, is different. */
   changed: boolean;
-  /** It was switched off, but counts as a line all the same because of what somebody else did. */
+  /** It was switched off, or its text was, but it can be seen all the same because of what somebody else did. */
   anyway: boolean;
   /** Where its text begins in that line. */
   offset: number;
@@ -99,7 +99,10 @@ export function readOff(value: unknown): Off | null {
 }
 
 /** Whether a segment was part of the line when that was taken out. */
-const tookOut = (head: Segment, { item: { id } }: Segment): boolean => indexOfId(goneIn(head) ?? [], [id.client, id.clock]) >= 0;
+export const tookOut = (head: Segment, { item: { id } }: Segment): boolean => indexOfId(goneIn(head) ?? [], [id.client, id.clock]) >= 0;
+
+/** Whether a segment was taken out together with the line that it had been joined to. */
+export const goneTogether = ({ head, shown }: Group, segment: Segment): boolean => !shown && tookOut(head.goneWith ?? head, segment);
 
 export const goneIn = ({ off }: Segment): readonly IdRun[] | null => (off && 'gone' in off ? off.gone : null);
 export const joinsTo = ({ off }: Pick<Segment, 'off'>): CharId | null => (off && 'to' in off ? off.to : null);
@@ -122,12 +125,14 @@ export class LayoutKeeper {
   private order: readonly Segment[] = [];
   private lines: Line[] = [];
   private readonly byId = new Map<string, Line>();
-  private taken = new TakenOut([]);
+  private taken: TakenOut;
   private on: ReadonlySet<Segment> = new Set();
   /** How often the segments had to be put together the last time, until nothing changed any more. */
   private rounds = 1;
   /** The lines that the moves speak of. */
   private named: ReadonlySet<string> = new Set();
+  /** There are moves that make no sense with the lines that have arrived so far. */
+  private early = false;
   private known: Layout | null = null;
 
   // What has to be looked at again.
@@ -142,17 +147,21 @@ export class LayoutKeeper {
   private switched = true;
   /** Two lines have the same id. That should never happen; if it does, always read everything. */
   private doubled = false;
+  /** A line is joined to a character that has not arrived yet. */
+  private waiting = false;
   /** The line starts with text behind them that was put back twice. */
   private extras = new Set<Y.Item>();
   /** What has been looked at of the transaction that is going on. */
   private seen: Seen | null = null;
 
-  constructor(private readonly script: ScriptDoc) {}
+  constructor(private readonly script: ScriptDoc) {
+    this.taken = new TakenOut([], script);
+  }
 
   layout(): Layout {
     if (this.known && !this.everything && !this.structure && !this.touched.size) return this.known;
-    // A new line start can have such text behind it from now on.
-    if (this.structure && !this.everything && this.script.copies().extra.length) this.extras = this.findExtras();
+    // Such text can have arrived only now, or have a new line start in front of it.
+    if (!this.everything && this.script.copies().extra.length) this.extras = this.findExtras();
     const read = this.everything || this.doubled ? null : this.readTouched();
     if (!read) this.readAll();
     if (!read || this.structure || !this.patch(read)) this.build();
@@ -170,6 +179,12 @@ export class LayoutKeeper {
     return start ? (this.layout(), this.byItem.get(start)) : undefined;
   }
 
+  /** Whether the first of these characters was in a line that somebody took out. */
+  holds(ids: readonly IdRun[]): boolean {
+    this.layout();
+    return this.taken.holds(ids);
+  }
+
   /** Take note of everything that a transaction has changed since the last look. `done`: nothing more is coming. */
   touch(tx: Y.Transaction | null, done = false): void {
     if (this.everything) return;
@@ -180,6 +195,7 @@ export class LayoutKeeper {
     const { script } = this;
     if (this.seen?.tx !== tx) this.seen = newSeen(tx);
     const { seen } = this;
+    if (this.waiting) this.structure = true;
     if (tx.changed.has(script.moves as never)) {
       if (done || seen.moves !== script.moves.length) this.structure = this.moved = true;
       seen.moves = script.moves.length;
@@ -188,6 +204,7 @@ export class LayoutKeeper {
       for (const start of this.extras) this.touchFrom(start);
       this.extras = this.findExtras();
       for (const start of this.extras) this.touchFrom(start);
+      if (!this.taken.isEmpty) this.structure = this.switched = true;
     }
     // `tx.changed` leaves out line starts that were made in the same transaction, so look at the pieces themselves.
     const { store } = script.doc;
@@ -333,7 +350,7 @@ export class LayoutKeeper {
     }
     if (added.length) {
       this.structure = true;
-      if (added.some(({ segments }) => segments.some(({ id }) => this.named.has(id)))) this.moved = true;
+      if (this.early || added.some(({ segments }) => segments.some(({ id }) => this.named.has(id)))) this.moved = true;
       // A new line start always follows the one in front of it in the text, wherever the moves so far have put that.
       const news = new Map(added.map(({ behind, segments }) => [this.segments[behind] ?? null, segments]));
       const putIn = (list: readonly Segment[]): Segment[] => {
@@ -397,13 +414,14 @@ export class LayoutKeeper {
   private build(): void {
     const { segments, script } = this;
     if (this.moved) {
-      const moves = script.moves.toArray().filter(isMove);
+      const moves = script.moves.toArray().filter((move) => isMove(move, segments.length));
       this.named = new Set(moves.flatMap(({ lines, after }) => [after, ...lines.flat()]));
+      this.early = moves.length < script.moves.length;
       this.order = replay(segments, moves, this.starts);
     }
     this.order.forEach((segment, place) => (segment.place = place));
     segments.forEach((segment, i) => (segment.twin = isTwin(segment, segments[i + 1], script.doc)));
-    if (this.switched) this.taken = new TakenOut(segments);
+    if (this.switched) this.taken = new TakenOut(segments, script);
 
     // A line that was taken out can turn out to be shown, because of what others did in it. Then it
     // counts as a line from the beginning, so look again with that known.
@@ -429,7 +447,6 @@ export class LayoutKeeper {
       group.row = this.lines.length;
       if (plain && !head.changed) this.lines.push(head.line!);
       else {
-        head.anyway = on.has(head) && !isOn(head);
         this.finish(group);
       }
     }
@@ -439,17 +456,20 @@ export class LayoutKeeper {
   private group(): Group[] {
     const { script, taken, on } = this;
     const groups: Group[] = [];
+    this.waiting = false;
     for (const segment of this.order) {
       const { group: was, ids, off } = segment;
       // Nearly all lines are one segment that nobody has taken out, and stay that way.
-      if (was?.plain && !segment.changed && (!this.switched || !taken.holds(ids))) {
+      if (was?.plain && !segment.changed && (!this.switched || !taken.touches(ids))) {
         groups.push(was);
         continue;
       }
       segment.goneWith = null;
+      let held = isHeld(segment);
       const to = on.has(segment) ? null : joinsTo(segment);
       if (to) {
         const start = script.startOf(to);
+        if (!start) this.waiting = true;
         const above = start && this.byItem.get(start);
         const group = above && above.place < segment.place ? above.group : null;
         // Lines in between that are not shown do not matter.
@@ -459,19 +479,19 @@ export class LayoutKeeper {
         if (group && groups[last] === group && (group.shown || tookOut(group.head, segment)) && !this.isAlong(segment, group)) {
           group.parts = [...group.parts, segment];
           group.ids = joinIds(group.ids, ids);
-          group.held ||= isHeld(segment);
+          group.held ||= held;
           group.shown = taken.isShown(group.head, group.ids, on, group.held);
           group.plain = false;
           group.head.changed = true;
           segment.changed = true;
           segment.group = group;
-          segment.anyway = false;
           continue;
         }
+        // Then what was before that does not matter any more.
+        if (group && goneTogether(group, segment)) held = false;
       }
-      const held = isHeld(segment);
       const shown = taken.isShown(segment, ids, on, held);
-      const plain = !off && ids.length > 0 && !taken.holds(ids);
+      const plain = !off && ids.length > 0 && !taken.touches(ids);
       segment.changed = true;
       groups.push((segment.group = { head: segment, parts: [segment], ids, shown, held, alone: shown, plain, row: 0 }));
     }
@@ -487,7 +507,7 @@ export class LayoutKeeper {
     if (!segment.ids.length || isHeld(segment)) return false;
     for (let i = segment.place - 1; i > group.head.place; i--) {
       const between = this.order[i]!;
-      if (between.group !== group && tookOut(between, segment) && !notIn(segment.ids, goneIn(between)!).length) return true;
+      if (between.group !== group && tookOut(between, segment) && this.taken.with(between, segment.ids)) return true;
     }
     return false;
   }
@@ -499,12 +519,7 @@ export class LayoutKeeper {
     const was = isHead(head) ? head.line : null;
     let line: Line | null = null;
     if (shown) {
-      let { runs } = head;
-      if (parts.length > 1) {
-        const all: TextRun[] = [];
-        for (const part of parts) for (const run of part.runs) pushRun(all, run.text, run.marks);
-        runs = all;
-      }
+      const runs = parts.length > 1 ? joinRuns(parts) : head.runs;
       const same = was && was.element === head.element && sameIds(was.ids, ids) && sameRuns(was.runs, runs) && was.parts.length === parts.length && was.parts.every((p, i) => p === parts[i]);
       line = same ? was : { id: head.id, start: [head.item.id.client, head.item.id.clock], element: head.element, runs, ids, parts };
       this.lines[group.row] = line;
@@ -512,6 +527,8 @@ export class LayoutKeeper {
     let offset = 0;
     for (const part of parts) {
       part.changed = false;
+      // Such a line could go again, for what else there is in it or around it.
+      part.anyway = shown && (part === head ? !isOn(head) && (this.on.has(head) || this.taken.touches(ids, this.on)) : !isHeld(part) && this.taken.touches(part.ids, this.on));
       if (part.line !== line) {
         if (isHead(part)) byId.delete(part.id);
         part.line = line;
@@ -539,7 +556,7 @@ export class LayoutKeeper {
       const ids = parts.length > 1 ? joinIds(...parts.map((part) => part.ids)) : head.ids;
       if (this.taken.isShown(head, head.ids, this.on) !== alone || !this.taken.isShown(head, ids, this.on, held)) return false;
       group.ids = ids;
-      group.plain = parts.length === 1 && !head.off && ids.length > 0 && !this.taken.holds(ids);
+      group.plain = parts.length === 1 && !head.off && ids.length > 0 && !this.taken.touches(ids);
       this.finish(group);
     }
     return true;
@@ -595,14 +612,25 @@ function behindLast(list: readonly { from: number }[], clock: number): number {
   return low;
 }
 
-/** Looks up with which line a character was taken out. */
+/**
+ * Looks up with which line a character was taken out. Characters go by the number they had at first:
+ * text that was erased and put back is still the same text.
+ */
 class TakenOut {
   /** For every client the runs by their beginning; `reach` is the furthest end so far. */
   private readonly byClient = new Map<number, { from: number; to: number; reach: number; by: Segment }[]>();
+  private readonly texts = new Map<Segment, readonly IdRun[]>();
 
-  constructor(segments: readonly Segment[]) {
+  constructor(
+    segments: readonly Segment[],
+    private readonly script: ScriptDoc,
+  ) {
     for (const by of segments) {
-      for (const [client, from, length] of goneIn(by) ?? []) {
+      const gone = goneIn(by);
+      if (!gone) continue;
+      const text = script.copies().first(gone);
+      this.texts.set(by, text);
+      for (const [client, from, length] of text) {
         const list = this.byClient.get(client);
         const run = { from, to: from + length, reach: 0, by };
         if (list) list.push(run);
@@ -616,22 +644,40 @@ class TakenOut {
     }
   }
 
+  get isEmpty(): boolean {
+    return !this.byClient.size;
+  }
+
+  /** Whether all of these characters were in the line that was taken out there. */
+  with(head: Segment, ids: readonly IdRun[]): boolean {
+    return !notIn(this.script.copies().first(ids), this.texts.get(head)!).length;
+  }
+
   /** Whether the first of these characters was in a line that somebody took out. */
-  holds(ids: readonly IdRun[]): boolean {
-    const [client, clock] = ids[0]!;
-    const list = this.byClient.get(client);
-    if (!list) return false;
-    for (let i = behindLast(list, clock) - 1; i >= 0 && list[i]!.reach > clock; i--) if (list[i]!.to > clock) return true;
-    return false;
+  holds([first]: readonly IdRun[]): boolean {
+    return this.touches([[first![0], first![1], 1]]);
+  }
+
+  /** Whether any of these characters was in a line that somebody took out. `on`: lines that do not count. */
+  touches(ids: readonly IdRun[], on?: ReadonlySet<Segment>): boolean {
+    if (this.isEmpty) return false;
+    return this.script.copies().first(ids).some(([client, clock, length]) => {
+      const list = this.byClient.get(client);
+      if (!list) return false;
+      for (let i = behindLast(list, clock + length - 1) - 1; i >= 0 && list[i]!.reach > clock; i--) if (list[i]!.to > clock && !on?.has(list[i]!.by)) return true;
+      return false;
+    });
   }
 
   /** Whether a line that begins with this segment and holds these characters is in the script. */
   isShown(head: Segment, ids: readonly IdRun[], on: ReadonlySet<Segment>, held = false): boolean {
     head.goneWith = null;
     if (on.has(head)) return true;
-    if (!ids.length) return !head.off && !head.twin && !head.extra;
-    const own = goneIn(head);
-    const rest = !own ? ids : sameIds(ids, own) ? [] : notIn(ids, own);
+    if (!ids.length) return !head.off && !head.twin;
+    if (this.isEmpty) return true;
+    const own = this.texts.get(head);
+    const text = this.script.copies().first(ids);
+    const rest = !own ? text : sameIds(text, own) ? [] : notIn(text, own);
     if (!rest.length) return false;
     if (held) return true;
     // All of it can also have been taken out with the line that this one was split off from.
@@ -640,7 +686,7 @@ class TakenOut {
     if (!list) return true;
     for (let i = behindLast(list, clock) - 1; i >= 0 && list[i]!.reach > clock; i--) {
       const { to, by } = list[i]!;
-      if (to <= clock || by === head || on.has(by) || notIn(rest, goneIn(by)!).length) continue;
+      if (to <= clock || by === head || on.has(by) || notIn(rest, this.texts.get(by)!).length) continue;
       head.goneWith = by;
       return false;
     }
@@ -653,7 +699,7 @@ class TakenOut {
  * counts as one new line, as long as nothing has been written in the first of the two.
  */
 function isTwin(segment: Segment, next: Segment | undefined, doc: Y.Doc): boolean {
-  if (!next || segment.ids.length || segment.off || segment.extra) return false;
+  if (!next || segment.ids.length || segment.off) return false;
   const { origin, rightOrigin } = segment.item;
   if (!rightOrigin || !Y.compareIDs(origin, next.item.origin) || !Y.compareIDs(rightOrigin, next.item.rightOrigin)) return false;
   return !isStart(Y.getItem(doc.store, rightOrigin));
@@ -670,7 +716,8 @@ function pick(runs: readonly TextRun[], ids: readonly IdRun[], without: readonly
   return out;
 }
 
-function isMove(value: unknown): value is Move {
+/** `count`: how many line starts there are. No move can speak of more stretches than that. */
+function isMove(value: unknown, count: number): value is Move {
   const move = value as Partial<Move> | null;
   return Boolean(
     move &&
@@ -678,6 +725,7 @@ function isMove(value: unknown): value is Move {
       Number.isFinite(move.at) &&
       typeof move.after === 'string' &&
       Array.isArray(move.lines) &&
+      move.lines.length <= count &&
       move.lines.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === 'string')),
   );
 }
@@ -696,10 +744,14 @@ function replay(segments: readonly Segment[], moves: readonly Move[], starts: Re
     const target = place(move.after);
     if (!target) return;
     const lines: number[] = [];
+    // The stretches of a move never overlap. Broken data that says so must not keep everybody waiting.
+    let room = count;
     for (const [from, until] of move.lines) {
       const first = place(from);
       const end = place(until);
       if (!first || !end) continue;
+      room -= Math.max(0, end - first);
+      if (room < 0) break;
       for (let i = first; i < end; i++) {
         if (taken[i] === turn) continue;
         taken[i] = turn;

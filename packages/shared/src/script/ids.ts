@@ -86,6 +86,13 @@ export class IdSet {
     }
   }
 
+  /** How many characters are in it. */
+  get size(): number {
+    let n = 0;
+    for (const list of this.byClient.values()) for (const [from, to] of list) n += to - from;
+    return n;
+  }
+
   has([client, clock]: CharId): boolean {
     for (const [from, to] of this.behind(client, clock)) return from <= clock && clock < to;
     return false;

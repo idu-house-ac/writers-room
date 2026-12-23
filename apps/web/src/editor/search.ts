@@ -11,13 +11,16 @@ export interface SearchState {
 
 export const searchKey = new PluginKey<SearchState>('search');
 
+/** Small letters, each in its old place. The Turkish capital I with a dot is the only letter that would become longer. */
+const small = (text: string) => text.replaceAll('İ', 'i').toLowerCase();
+
 function findMatches(state: EditorState, query: string): { from: number; to: number }[] {
   if (!query) return [];
-  const needle = query.toLowerCase();
+  const needle = small(query);
   const out: { from: number; to: number }[] = [];
   state.doc.descendants((node, pos) => {
     if (!node.isTextblock) return true;
-    const text = node.textContent.toLowerCase();
+    const text = small(node.textContent);
     let i = text.indexOf(needle);
     while (i >= 0) {
       out.push({ from: pos + 1 + i, to: pos + 1 + i + needle.length });

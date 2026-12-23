@@ -9,17 +9,22 @@ export class ApiError extends Error {
   }
 }
 
+/** Said when there is no answer from the app itself: it is away, or this computer is offline. */
+const AWAY = 'Writers Room cannot be reached right now.';
+
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method: init.method ?? 'GET',
     headers: init.body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     credentials: 'same-origin',
+  }).catch(() => {
+    throw new ApiError(0, 'away', AWAY);
   });
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => null)) as { error?: { code: string; message: string; details?: unknown } } | null;
   if (!res.ok) {
-    throw new ApiError(res.status, data?.error?.code ?? 'error', data?.error?.message ?? res.statusText, data?.error?.details);
+    throw new ApiError(res.status, data?.error?.code ?? 'error', data?.error?.message ?? AWAY, data?.error?.details);
   }
   return data as T;
 }

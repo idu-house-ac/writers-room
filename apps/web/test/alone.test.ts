@@ -1,0 +1,54 @@
+// Plays random sessions of one person alone and compares every step with a plain text and a perfect Undo.
+// The same sessions every time. To look for rare faults, let it run longer with others:
+//   ALONE_MINUTES=10 ALONE_FROM=5000 pnpm --filter @writers-room/web test alone
+import { describe, expect, it } from 'vitest';
+import { KINDS, plan, play, shrink, type Step } from './alone';
+
+const minutes = Number(process.env.ALONE_MINUTES ?? 0);
+const from = Number(process.env.ALONE_FROM ?? 1);
+const SESSIONS = 60;
+
+describe('one person alone', () => {
+  it.each(Object.entries(KINDS))(
+    '%s',
+    (_name, kinds) => {
+      const until = Date.now() + (minutes * 60_000) / Object.keys(KINDS).length;
+      for (let seed = from; seed < from + SESSIONS || Date.now() < until; seed++) {
+        const acts = plan(seed, kinds);
+        if (!play(acts)) continue;
+        const log: string[] = [];
+        const found = play(shrink(acts), log);
+        expect.fail(`seed ${seed}\n${log.join('\n')}\n=> ${found?.fault}`);
+      }
+      expect(true).toBe(true);
+    },
+    minutes * 60_000 + 60_000,
+  );
+});
+
+/** What such sessions once found, as short as it gets. All of it is taken back at the end and done again. */
+const FOUND: [what: string, ...steps: Step[]][] = [
+  ['lines cut and put back: two of each', ['cut', 1, 1, 3, 0], ['paste', 1, 1], ['undo'], ['undo'], ['redo'], ['redo']],
+  ['the end of a line and a heading, cut and put back', ['cut', 4, 5, 6, 2], ['+paste', 4, 5], ['undo'], ['redo']],
+  ['dropped in front of what was cut, and that pasted', ['cut', 4, 5, 6, 0], ['+drop', 3, 0, 4, 8, 0, 0], ['paste', 4, 0], ['undo'], ['undo'], ['redo']],
+  ['a line joined, and pasted in front of itself', ['cut', 5, 0, 6, 0], ['join', 4], ['paste', 3, 6], ['+cut', 2, 0, 5, 3], ['undo'], ['undo']],
+  ['typed in after it was copied, and replaced', ['copy', 2, 3, 3, 6], ['paste', 3, 6], ['pasteOver', 7, 1, 7, 3], ['copy', 7, 0, 7, 1], ['type', 7, 1, '<1>'], ['+pasteOver', 7, 0, 8, 0], ['undo'], ['redo'], ['enter', 7, 7], ['+paste', 8, 0]],
+  ['cut twice at once, and pasted higher up', ['cut', 3, 0, 5, 3], ['+cut', 1, 11, 4, 0], ['paste', 1, 3], ['undo'], ['redo']],
+  ['pasted over what stood in front of it', ['cut', 4, 3, 6, 0], ['pasteOver', 3, 0, 4, 0], ['+cut', 3, 0, 5, 6], ['undo'], ['pasteOver', 3, 0, 4, 6]],
+  ['pasted, cut with more, and pasted over that', ['cut', 4, 3, 6, 0], ['pasteOver', 3, 0, 4, 0], ['paste', 3, 0], ['+cut', 4, 0, 6, 3], ['undo'], ['pasteOver', 4, 0, 5, 6]],
+  ['cut, joined and pasted in one go', ['cut', 2, 2, 5, 0], ['+join', 3], ['+pasteOver', 1, 6, 2, 8], ['undo'], ['redo'], ['undo']],
+  ['a copy cut together with the lines below it', ['copy', 3, 0, 4, 0], ['paste', 5, 3], ['+cut', 5, 9, 7, 0], ['undo'], ['redo'], ['pasteOver', 4, 5, 5, 12], ['undo'], ['undo']],
+  ['three steps there and back, and then something new', ['join', 6], ['cut', 1, 11, 3, 2], ['undo'], ['pasteOver', 3, 0, 3, 6], ['paste', 5, 0], ['+join', 4], ['cut', 3, 3, 5, 0], ['undo'], ['undo'], ['undo'], ['redo'], ['redo'], ['redo'], ['pasteOver', 2, 3, 4, 1], ['undo'], ['undo']],
+  ['pasted over itself: Redo leaves the caret behind it', ['cut', 0, 4, 2, 0], ['cut', 3, 3, 4, 0], ['drop', 1, 0, 3, 6, 0, 7], ['pasteOver', 2, 6, 3, 0], ['undo'], ['redo']],
+  ['pasted into the words that were pasted instead of others', ['copy', 1, 0, 3, 6], ['type', 3, 0, '<1>'], ['pasteOver', 1, 7, 3, 0], ['+paste', 1, 12], ['undo']],
+  ['the same, and those words had been written into before', ['type', 1, 9, 'x'], ['undo'], ['copy', 1, 0, 3, 6], ['type', 3, 0, '<1>'], ['pasteOver', 1, 7, 3, 0], ['+paste', 1, 12], ['undo']],
+  ['the same, and a letter in them had been erased', ['type', 1, 9, 'x'], ['erase', 1, 9, 1, 10], ['copy', 1, 0, 3, 6], ['type', 3, 0, '<1>'], ['pasteOver', 1, 7, 3, 0], ['+paste', 1, 12], ['undo']],
+  ['every space replaced in what was pasted instead of something', ['copy', 2, 0, 3, 6], ['pasteOver', 0, 4, 2, 2], ['replace', ' ', '']],
+  ['pasted twice into lines that were pasted themselves', ['element', 3, 'dialogue'], ['cut', 2, 0, 5, 3], ['paste', 0, 4], ['paste', 3, 1], ['paste', 1, 0]],
+];
+
+it.each(FOUND)('%s', (_what, ...steps) => {
+  const log: string[] = [];
+  const found = play([...steps, ...steps.map((): Step => ['undo']), ...steps.map((): Step => ['redo'])], log);
+  expect(found && `${log.join('\n')}\n=> ${found.fault}`).toBe(null);
+});

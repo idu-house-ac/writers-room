@@ -42,7 +42,7 @@ export function findPlace(script: ScriptDoc, id: CharId, side: 'before' | 'after
   if (!line) return above(script, segment);
   const item = script.item(at)!;
   if (isStart(item)) return { line: line.id, offset: segment.offset, state: 'here' };
-  if (script.isAlive(at)) return { line: line.id, offset: segment.offset + indexOfId(segment.ids, at) + (side === 'after' ? 1 : 0), state: 'here' };
+  if (!item.deleted) return { line: line.id, offset: segment.offset + indexOfId(segment.ids, at) + (side === 'after' ? 1 : 0), state: 'here' };
   let left: CharId | null = at;
   while ((left = livingBefore(script, left)) && !isStart(script.item(left)!)) {
     const i = indexOfId(segment.ids, left);

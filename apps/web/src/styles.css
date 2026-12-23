@@ -113,6 +113,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 .topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 16px; padding: 10px 24px; background: rgba(18, 17, 16, 0.92); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); }
 .topbar .search { max-width: 360px; flex: 1; }
+.waiting { max-width: 380px; margin: 0 auto; padding: 0 24px; text-align: center; }
 .page { max-width: 1200px; margin: 0 auto; padding: 28px 24px 60px; }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }

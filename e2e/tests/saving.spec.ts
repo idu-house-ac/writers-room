@@ -16,6 +16,34 @@ test('"Saved" means that the words can be read from the server', async ({ room, 
   await olive.reads(expected);
 });
 
+test('leaving a script changes nothing in it', async ({ room, newcomer }) => {
+  const { project, olive } = await room();
+  const cat = await newcomer('Cat', project);
+  const { page } = cat;
+  const ways: [words: string, leave: () => Promise<unknown>][] = [
+    ['for the list of projects', () => page.getByRole('link', { name: 'Writers Room home' }).click()],
+    ['with the back button', () => page.goBack()],
+    ['by signing out', async () => {
+      await page.getByRole('button', { name: 'Account menu' }).click();
+      await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    }],
+  ];
+  let expected = SCRIPT;
+  for (const [words, leave] of ways) {
+    await page.goto('/');
+    await page.getByRole('link', { name: `Open ${project.title}` }).click();
+    await cat.reads(expected);
+    await cat.click('Rain. Tomas drags');
+    await cat.type(` She leaves ${words}.`);
+    expected = expected.map((line) => (line.startsWith('action: Rain.') ? `${line} She leaves ${words}.` : line));
+    await expect(cat.status).toHaveText('Saved');
+    await leave();
+    await expect(cat.paper).toHaveCount(0);
+    await page.waitForTimeout(500);
+    await olive.reads(expected);
+  }
+});
+
 test('"Saved" is not shown while the server has not answered', async ({ room }) => {
   let hold = false;
   const waiting: (() => void)[] = [];

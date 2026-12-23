@@ -20,7 +20,7 @@ import { badRequest, conflict, notFound, parseBody } from '../errors';
 import { inviteEmail } from '../mail';
 import { newScript, pageCountOf, stateOf } from '../docs';
 import { requireUser } from '../plugins/auth';
-import { requireAction } from '../permissions';
+import { getRole, requireAction } from '../permissions';
 import { findUserByEmail, normaliseEmail } from '../users';
 import { notify } from './comments';
 
@@ -94,7 +94,7 @@ function createProject(ctx: AppContext, userId: string, project: { title: string
     ]);
     const { id } = rows[0]!;
     await tx.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, userId]);
-    await tx.query('insert into project_docs (project_id, crdt_state, page_count) values ($1, $2, $3)', [id, Buffer.from(stateOf(newScript(lines))), pageCountOf(lines, project.formatProfile)]);
+    await tx.query('insert into project_docs (project_id, state, page_count) values ($1, $2, $3)', [id, Buffer.from(stateOf(newScript(lines))), pageCountOf(lines, project.formatProfile)]);
     return loadProject(tx, id, userId);
   });
 }
@@ -127,32 +127,35 @@ async function loadPendingInvites(db: Queryable, projectId: string): Promise<Inv
   }));
 }
 
-/** Emails the invitation and returns the link, so an Owner can also copy it by hand (no email set up, or a stuck inbox). */
-async function sendInvite(ctx: AppContext, invite: { id: string; email: string; role: Role }, projectTitle: string, inviterName: string): Promise<string> {
+/** Until the transaction is over nobody has to leave the project or gets another role. */
+const holdMembers = (tx: Queryable, projectId: string) => tx.query('select 1 from projects where id = $1 for update', [projectId]);
+
+/**
+ * Emails an invitation and returns the link, so an Owner can also copy it by hand (no email set up, or a
+ * stuck inbox). It is a new link every time, and the invitation belongs to whoever has it: it is
+ * withdrawn when they have to go. `find` says which invitation it is.
+ */
+async function sendInvite(ctx: AppContext, project: ProjectDetail, sender: { id: string; name: string }, find: (tx: Queryable) => Promise<{ id: string; email: string; role: Role }>): Promise<string> {
   const token = randomToken();
-  await ctx.db.query(
-    `update invites set token_hash = $2, expires_at = now() + ($3 || ' days')::interval where id = $1`,
-    [invite.id, hashToken(token), String(INVITE_DAYS)],
-  );
-  await ctx.mailer.send(
-    inviteEmail({
-      to: invite.email,
-      inviterName,
-      projectTitle,
-      roleLabel: ROLE_LABELS[invite.role],
-      link: `${ctx.config.APP_ORIGIN}/invite/${token}`,
-      expiresInDays: INVITE_DAYS,
-    }),
-  );
-  return `${ctx.config.APP_ORIGIN}/invite/${token}`;
+  const { email, role } = await withTransaction(ctx.db, async (tx) => {
+    // Somebody who is being removed at this very moment must not leave one behind.
+    await holdMembers(tx, project.id);
+    await requireAction(tx, project.id, sender.id, 'manage_members');
+    const invite = await find(tx);
+    await tx.query(`update invites set token_hash = $2, invited_by = $3, expires_at = now() + ($4 || ' days')::interval where id = $1`, [invite.id, hashToken(token), sender.id, String(INVITE_DAYS)]);
+    return invite;
+  });
+  const link = `${ctx.config.APP_ORIGIN}/invite/${token}`;
+  await ctx.mailer.send(inviteEmail({ to: email, inviterName: sender.name, projectTitle: project.title, roleLabel: ROLE_LABELS[role], link, expiresInDays: INVITE_DAYS }));
+  return link;
 }
 
-/** The role somebody has now, with the members of the project held as they are until the transaction is over. */
+/** The role somebody has now, and until the transaction is over. */
 async function memberRole(tx: Queryable, projectId: string, userId: string): Promise<Role> {
-  await tx.query('select 1 from projects where id = $1 for update', [projectId]);
-  const { rows } = await tx.query<{ role: Role }>('select role from project_members where project_id = $1 and user_id = $2', [projectId, userId]);
-  if (!rows[0]) throw notFound('That person is not a member of this project.');
-  return rows[0].role;
+  await holdMembers(tx, projectId);
+  const role = await getRole(tx, projectId, userId);
+  if (!role) throw notFound('That person is not a member of this project.');
+  return role;
 }
 
 /** Whoever has to go, or is no longer an Owner, must not come back in through an invitation that is still open. */
@@ -288,25 +291,20 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
       throw conflict('That person is already a member of this project.', 'already_member');
     }
 
-    // One pending invite per email per project: re-inviting refreshes the link and resends the email.
-    const { rows: pending } = await ctx.db.query<{ id: string }>(
-      `select id from invites where project_id = $1 and email = $2 and accepted_at is null and revoked_at is null`,
-      [project.id, body.email],
-    );
-    let inviteId: string;
-    if (pending[0]) {
-      inviteId = pending[0].id;
-      await ctx.db.query('update invites set role = $2, invited_by = $3 where id = $1', [inviteId, body.role, user.id]);
-    } else {
-      const { rows } = await ctx.db.query<{ id: string }>(
-        `insert into invites (email, project_id, role, token_hash, invited_by, expires_at)
-         values ($1, $2, $3, $4, $5, now()) returning id`,
-        [body.email, project.id, body.role, hashToken(randomToken()), user.id],
-      );
-      inviteId = rows[0]!.id;
+    const link = await sendInvite(ctx, project, user, async (tx) => {
+      // One pending invite per email per project: re-inviting refreshes the link and resends the email.
+      const pending = await tx.query<{ id: string }>(`update invites set role = $3 where project_id = $1 and email = $2 and accepted_at is null and revoked_at is null returning id`, [project.id, body.email, body.role]);
+      if (pending.rows[0]) return { ...body, id: pending.rows[0].id };
+      const { rows } = await tx.query<{ id: string }>(`insert into invites (project_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, $3, $4, $5, now()) returning id`, [
+        project.id,
+        body.email,
+        body.role,
+        hashToken(randomToken()),
+        user.id,
+      ]);
       reply.code(201);
-    }
-    const link = await sendInvite(ctx, { id: inviteId, email: body.email, role: body.role }, project.title, user.name);
+      return { ...body, id: rows[0]!.id };
+    });
     if (existingUser) {
       await notify(ctx.db, [existingUser.id], 'invite', { projectId: project.id, projectTitle: project.title, actor: { id: user.id, name: user.name } });
     }
@@ -317,12 +315,14 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'manage_members');
     const project = await loadProject(ctx.db, request.params.id, user.id);
-    const { rows } = await ctx.db.query<{ id: string; email: string; role: Role }>(
-      `select id, email, role from invites where id = $1 and project_id = $2 and accepted_at is null and revoked_at is null`,
-      [request.params.inviteId, project.id],
-    );
-    if (!rows[0]) throw notFound('That invitation is no longer pending.');
-    const link = await sendInvite(ctx, rows[0], project.title, user.name);
+    const link = await sendInvite(ctx, project, user, async (tx) => {
+      const { rows } = await tx.query<{ id: string; email: string; role: Role }>(
+        `select id, email, role from invites where id = $1 and project_id = $2 and accepted_at is null and revoked_at is null for update`,
+        [request.params.inviteId, project.id],
+      );
+      if (!rows[0]) throw notFound('That invitation is no longer pending.');
+      return rows[0];
+    });
     return { invites: await loadPendingInvites(ctx.db, project.id), link };
   });
 
@@ -336,5 +336,3 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     return { invites: await loadPendingInvites(ctx.db, request.params.id) };
   });
 }
-
-export { normaliseEmail };

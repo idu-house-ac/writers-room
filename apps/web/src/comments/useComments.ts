@@ -54,5 +54,5 @@ export function useComments(projectId: string, editor: Editor | null, script: Op
     });
   }, []);
 
-  return { threads, failed, activeId, setActiveId, reload, apply };
+  return { threads, failed, activeId, setActiveId, apply };
 }

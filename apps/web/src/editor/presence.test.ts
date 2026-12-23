@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Plugin, PluginView } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { L, Room, type Person } from '../../test/room';
-import { collaborators, readPerson, remoteCaretsPlugin, type Presence } from './presence';
+import { collaborators, presenceKey, readPerson, remoteCaretsPlugin, type Presence } from './presence';
 
 /** A shared list of who is here, as the server keeps it. */
 class Lobby {
@@ -96,9 +96,32 @@ describe("a colleague's caret", () => {
     room.settle();
     expect(sees(ann)).toBe('two words|');
   });
+  it('is drawn in front of the spaces at the end of a line, so that it does not begin a new row there', () => {
+    const { room, ann, ben } = pair();
+    /** Where the caret stands in the page, and by how many characters it is moved from there. */
+    const drawn = () => presenceKey.getState(ann.state)!.decorations.find().map((d) => [ann.state.doc.resolve(d.from).parentOffset, collaborators(ann.state)[0]!.behind]);
+    ben.goTo(1, 9);
+    room.settle();
+    expect(drawn()).toEqual([[9, 0]]);
+    ben.type('  ');
+    room.settle();
+    expect(drawn()).toEqual([[9, 2]]);
+    expect(collaborators(ann.state)[0]!.pos).toBe(ben.state.selection.head);
+    ben.goTo(1, 4);
+    room.settle();
+    expect(drawn()).toEqual([[4, 0]]);
+    // As soon as they are at the end of the line, also when it is somebody else who takes away what was behind them.
+    ann.goTo(1, 4, 1, 11);
+    ann.backspace();
+    room.settle();
+    expect(drawn()).toEqual([[3, 1]]);
+  });
   it('is not told before somebody has been in the text, and disappears with that person', () => {
     const { room, ann, ben, lobby, sees } = pair();
+    ann.goTo(2, 5);
+    ann.type('!');
     room.settle();
+    // Ben's page has changed because of that, but he has not clicked anywhere yet.
     expect(sees(ann)).toBeNull();
     expect(collaborators(ann.state).map((p) => p.name)).toEqual(['Ben']);
     // Ann was there already when Ben opened the script.

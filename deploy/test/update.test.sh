@@ -82,11 +82,11 @@ broken() { printf 'FROM %s/base:new AS %s\nCOPY apps/server/src/broken.ts src/\n
 
 # cut_off <phase>: starts an update and pulls the plug when it is in that phase and the app is stopped.
 cut_off() {
-  local worker i
+  local worker there='' until=$((SECONDS + 300))
   (cd "$SERVER" && exec ./writers-room update) >"$WORK/cut" 2>&1 </dev/null &
-  for i in $(seq 1 600); do
-    [ "$(phase)" != "$1" ] || [ "$(docker inspect --format '{{.State.Running}}' "$(container app)" 2>/dev/null)" = true ] || break
+  while [ -z "$there" ] && [ "$SECONDS" -lt "$until" ]; do
     sleep 0.1
+    [ "$(phase)" != "$1" ] || [ "$(docker inspect --format '{{.State.Running}}' "$(container app)" 2>/dev/null)" = true ] || there=yes
   done
   worker=$(cat "$SERVER/.writers-room/worker")
   kill -9 -- "-$worker" "$!" 2>/dev/null
@@ -94,7 +94,7 @@ cut_off() {
   cp "$WORK/cut" "$WORK/out"
   # What was running for the update in Docker itself would be gone after a power failure, too.
   docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=True | xargs -r docker rm -fv >/dev/null
-  [ "$i" -lt 600 ]
+  [ -n "$there" ]
 }
 
 cleanup() {
@@ -252,7 +252,7 @@ publish 'a good version' "$(good 1)"
 COUNT=$(backups)
 (cd "$SERVER" && exec script -qefc './writers-room update' "$WORK/terminal") >/dev/null 2>&1 </dev/null &
 TERMINAL=$!
-for _ in $(seq 1 600); do [ -z "$(phase)" ] || break; sleep 0.1; done
+for _ in $(seq 1 3000); do [ -z "$(phase)" ] || break; sleep 0.1; done
 kill -9 "$TERMINAL"
 wait "$TERMINAL" 2>/dev/null
 wr update

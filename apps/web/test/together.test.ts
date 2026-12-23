@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AllSelection } from '@tiptap/pm/state';
 import * as Y from 'yjs';
 import { ScriptDoc } from '@writers-room/shared/script';
-import { L, Room, type Person } from './room';
+import { L, Room, schema, type Person } from './room';
 
 /** When both change the same thing at the same moment, Ben's change is the one that counts. */
 const two = (...lines: Parameters<typeof L>[]) => {
@@ -30,6 +30,21 @@ describe('two people in one script', () => {
     ben.type('!');
     room.settle();
     expect(ann.picture).toBe(' / YES! / YES / Y|ES');
+  });
+
+  it('bold that somebody has chosen for the next words stays chosen while a colleague writes', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two']);
+    const bold = schema.marks.bold!.create();
+    ann.goTo(0, 3);
+    ann.view.dispatch(ann.state.tr.addStoredMark(bold));
+    ben.goTo(1, 3);
+    ben.type('!');
+    ben.goTo(0, 0);
+    ben.type('>');
+    room.settle();
+    ann.type(' x');
+    room.settle();
+    expect(ben.script.lines[0]!.runs).toEqual([{ text: '>one' }, { text: ' x', marks: ['bold'] }]);
   });
 
   it('Enter at the end, in the middle and at the start', () => {
@@ -710,6 +725,97 @@ describe('undo', () => {
     expect(ben.lines).toEqual(pasted);
     room.settle();
     expect(ann.lines).toEqual(ben.lines);
+  });
+
+  describe('takes a line along that is there only because it had been cut with another one', () => {
+    it('when that was pasted', () => {
+      const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);
+      ben.goTo(2, 0);
+      ben.backspace();
+      const nodes = ben.cut(1);
+      // At the same moment Ann puts the first half below the other one.
+      ann.paste(2, ann.cut(1));
+      room.settle();
+      expect(room.text).toBe('one / four');
+      ben.undo.pause();
+      ben.paste(1, nodes);
+      const pasted = ben.lines;
+      expect(pasted.map((l) => l.text)).toEqual(['one', 'three', 'two', 'four']);
+      ben.undo.undo(ben.state);
+      expect(ben.lines.map((l) => l.text)).toEqual(['one', 'four']);
+      ben.undo.redo(ben.state);
+      expect(ben.lines).toEqual(pasted);
+      room.settle();
+      expect(ann.lines).toEqual(ben.lines);
+    });
+
+    it('when Undo had brought that back', () => {
+      const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);
+      ben.goTo(2, 0);
+      ben.backspace();
+      ben.undo.pause();
+      ben.cut(1);
+      ann.paste(2, ann.cut(1));
+      room.settle();
+      ben.undo.undo(ben.state);
+      const back = ben.lines;
+      expect(back.map((l) => l.text)).toEqual(['one', 'three', 'two', 'four']);
+      ben.undo.redo(ben.state);
+      expect(ben.lines.map((l) => l.text)).toEqual(['one', 'four']);
+      ben.undo.undo(ben.state);
+      expect(ben.lines).toEqual(back);
+      room.settle();
+      expect(ann.lines).toEqual(ben.lines);
+    });
+
+    it('when it is what is left of a line break that somebody has taken back', () => {
+      // Whose letters come first when two people write in the same place is up to chance, and something is only left in one of both cases.
+      for (let i = 0; i < 12; i++) {
+        const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
+        const cat = room.join('Cat', 1);
+        ben.goTo(1, 3);
+        ben.type('!');
+        ben.send();
+        ann.receive();
+        cat.goTo(1, 3);
+        cat.type('?');
+        cat.enter();
+        while (cat.undo.undo(cat.state));
+        const nodes = ann.cut(1);
+        ben.clock = cat.clock = 10_000;
+        room.settle();
+        expect(room.text).toBe('one / three');
+        ann.undo.pause();
+        ann.paste(1, nodes);
+        const pasted = ann.lines;
+        expect(['one / two! / three', 'one / two / ! / three']).toContain(pasted.map((l) => l.text).join(' / '));
+        ann.undo.undo(ann.state);
+        expect(ann.lines.map((l) => l.text)).toEqual(['one', 'three']);
+        ann.undo.redo(ann.state);
+        expect(ann.lines).toEqual(pasted);
+        room.settle();
+        expect(ben.lines).toEqual(ann.lines);
+      }
+    });
+
+    it('but not with a word that a colleague has written in it since', () => {
+      const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);
+      ben.goTo(2, 0);
+      ben.backspace();
+      const nodes = ben.cut(1);
+      ann.paste(2, ann.cut(1));
+      room.settle();
+      ben.undo.pause();
+      ben.paste(1, nodes);
+      room.settle();
+      ann.goTo(1, 5);
+      ann.type(' hundred');
+      ann.clock += 10_000;
+      room.settle();
+      ben.undo.undo(ben.state);
+      room.settle();
+      expect(room.text).toBe('one / three hundred / four');
+    });
   });
 
   it('hides a pasted line again that a colleague had cut together with another one', () => {
@@ -1920,6 +2026,79 @@ describe('what is selected', () => {
     expect(text()).toBe('ne/three/fo');
     ben.paste(1, cut);
     expect(text()).toBe('ne/two more/new/three/fo');
+  });
+});
+
+describe('a scene that somebody has cut, and then the script goes back to a version', () => {
+  const kitchen = 'INT. KITCHEN / Rain.';
+  const street = 'EXT. STREET / A car.';
+  const bar = 'INT. BAR / Music.';
+  /** Ann has cut the scene in the street. The version is from before she wrote something in it. */
+  const cut = (words = ' It stops.') => {
+    const room = new Room([L('1', 'INT. KITCHEN', 'sceneHeading'), L('2', 'Rain.'), L('3', 'EXT. STREET', 'sceneHeading'), L('4', 'A car.'), L('5', 'INT. BAR', 'sceneHeading'), L('6', 'Music.')]);
+    const [ann, ben] = [room.join('Ann', 5), room.join('Ben', 9)];
+    const version = structuredClone(room.script.version());
+    ann.goTo(3, 6);
+    ann.type(words);
+    ann.undo.pause();
+    const scene = ann.cut(2, 2);
+    room.settle();
+    expect(ben.lines.map((l) => l.text).join(' / ')).toBe(`${kitchen} / ${bar}`);
+    return { room, ann, scene, goBack: () => room.goBack(version) };
+  };
+
+  it('is there with its new words when it is pasted, and the one of the version stays where it is', () => {
+    const { room, ann, scene, goBack } = cut();
+    goBack();
+    room.settle();
+    expect(room.text).toBe(`${kitchen} / ${street} / ${bar}`);
+    for (const times of [1, 2]) {
+      ann.paste(ann.lines.length, scene);
+      room.settle();
+      expect(room.text).toBe(`${kitchen} / ${street} / ${bar}${` / ${street} It stops.`.repeat(times)}`);
+    }
+    room.check();
+  });
+
+  it('also when nothing had been written in it since', () => {
+    const { room, ann, scene, goBack } = cut('');
+    goBack();
+    room.settle();
+    ann.paste(0, scene);
+    room.settle();
+    expect(room.text).toBe(`${street} / ${kitchen} / ${street} / ${bar}`);
+  });
+
+  it('keeps its new words when it is pasted before the page has heard of the version', () => {
+    const { room, ann, scene, goBack } = cut();
+    ann.paste(0, scene);
+    goBack();
+    expect(room.text).toBe(`${kitchen} / ${street} / ${bar}`);
+    room.settle();
+    expect(room.text).toContain('A car. It stops.');
+    // The scene of the version is the same one, so it goes along. Nothing of it stays behind without its heading.
+    expect(room.text).toBe(`${street} / A car. It stops. / ${kitchen} / ${bar}`);
+  });
+
+  it('comes back with its new words when Ann takes back the cut', () => {
+    const { room, ann, goBack } = cut();
+    goBack();
+    room.settle();
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe(`${kitchen} / ${street} / A car. It stops. / ${bar}`);
+  });
+
+  it('is left alone however often somebody goes back, and nothing is put in anew for that', () => {
+    const { room, ann, scene, goBack } = cut();
+    goBack();
+    const letters = structuredClone(room.script.version());
+    goBack();
+    expect(room.script.version()).toEqual(letters);
+    room.settle();
+    ann.paste(ann.lines.length, scene);
+    room.settle();
+    expect(room.text).toBe(`${kitchen} / ${street} / ${bar} / ${street} It stops.`);
   });
 });
 

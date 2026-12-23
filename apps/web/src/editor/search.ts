@@ -51,9 +51,9 @@ export function searchPlugin(): Plugin<SearchState> {
         if (meta?.query !== undefined) return build(state, meta.query, 0);
         if (meta?.step !== undefined) return build(state, prev.query, prev.current + meta.step);
         if (!tr.docChanged || !prev.query) return prev;
-        // Stay with the match, also when a colleague's words bring in or take out others above it.
-        const was = prev.matches[prev.current];
-        const at = meta?.next ?? (was ? tr.mapping.map(was.from) : 0);
+        // Stay with the match, also when a colleague's words bring in or take out others above it, or change its first letter.
+        const from = prev.matches[prev.current]?.from ?? 0;
+        const at = meta?.next ?? tr.mapping.map(from, tr.mapping.mapResult(from).deletedAfter ? -1 : 1);
         const next = findMatches(state, prev.query).findIndex((m) => m.from >= at);
         return build(state, prev.query, Math.max(next, 0));
       },

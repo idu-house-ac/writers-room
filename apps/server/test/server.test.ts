@@ -100,6 +100,25 @@ describe('the server as it runs on the internet', () => {
     expect(await guess('198.51.100.99')).toBe(429);
   });
 
+  it('counts the same thing asked for in another spelling', async () => {
+    const guess = async (url: string, remoteAddress: string) => (await ctx.app.inject({ method: 'POST', url, payload: { email: ann.email, password: 'wrong' }, remoteAddress })).statusCode;
+    for (let i = 1; i <= 10; i++) expect(await guess('/%61pi/auth/sign-in', '203.0.113.11')).toBe(401);
+    expect(await guess('/%61pi/auth/sign-in', '203.0.113.11')).toBe(429);
+    expect(await guess('/api/%61uth/sign-in', '203.0.113.11')).toBe(429);
+    expect(await guess('/api/auth/sign-in', '203.0.113.11')).toBe(429);
+    const ask = async (url: string) => (await ctx.app.inject({ url, headers: { cookie: ann.cookie }, remoteAddress: '203.0.113.12' })).statusCode;
+    for (let i = 0; i < 600; i++) if ((await ask('/%61pi/auth/me')) !== 200) throw new Error(`refused after ${i}`);
+    expect(await ask('/%61pi/auth/me')).toBe(429);
+    expect(await ask('/api/auth/me')).toBe(429);
+    expect(await ask('/assets/%61pp-123.js')).toBe(200);
+  });
+
+  it('says so when a text has a character that the database does not take', async () => {
+    const res = await ctx.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie: ann.cookie }, payload: { title: 'Zero\u0000', formatProfile: 'feature' } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).toBe('This text has a character in it that cannot be stored.');
+  });
+
   describe('the session cookie', () => {
     const signIn = () => ctx.app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { email: ann.email, password: PASSWORD } });
     const me = (cookie: string) => ctx.app.inject({ url: '/api/auth/me', headers: { cookie } });

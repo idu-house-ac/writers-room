@@ -1,6 +1,7 @@
+import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { CommentThread, ProjectDetail, SnapshotDetail, SnapshotSummary } from '@writers-room/shared';
-import { type ScriptLine } from '@writers-room/shared/script';
+import { runsText, type ScriptLine } from '@writers-room/shared/script';
 import { hashOf, withIds, type VersionLine } from '../src/snapshots';
 import { addMember, afterQuery, createProject, createTestApp, makeUser, refuseQueries, until, wait, type TestContext, type TestUser } from './helpers';
 import { openPage, storedText, type Page } from './page';
@@ -210,13 +211,17 @@ describe('a version has no words that are not in the stored script yet', () => {
     await slow.close();
   });
 
-  const taken = async (text: string, path: string, payload?: object) => {
+  const send = (path: string, payload?: object) => slow.app.inject({ method: 'POST', url: url(path), headers: { cookie: owner.cookie }, ...(payload && { payload }) });
+  const add = async (text: string) => {
     page.add(text);
     await until('the server has it', async () => (await slow.live.read(project.id)).lines.some(({ runs }) => runs[0]?.text === text));
+  };
+  const taken = async (text: string, path: string, payload?: object) => {
+    await add(text);
     expect(await storedText(slow, project.id)).not.toContain(text);
     let stored = '';
     afterQuery(slow, /insert into snapshots/, async () => void (stored = await storedText(slow, project.id)));
-    await slow.app.inject({ method: 'POST', url: url(path), headers: { cookie: owner.cookie }, ...(payload && { payload }) });
+    await send(path, payload);
     expect(stored).toContain(text);
   };
 
@@ -236,6 +241,51 @@ describe('a version has no words that are not in the stored script yet', () => {
     } finally {
       await own.close();
     }
+  });
+  it('nor any that come in while the script is being stored', async () => {
+    let late = 0;
+    const ahead: string[] = [];
+    const { query } = slow.db;
+    const asked = async (...args: Parameters<typeof query>) => {
+      const answer = (await query.apply(slow.db, args)) as unknown;
+      if (/update project_docs/.test(String(args[0])) && late < 6) await add(`Late ${++late}.`);
+      if (/(insert into|update) snapshots/.test(String(args[0]))) {
+        const { rows } = await ctx.db.query<{ lines: Buffer }>('select lines from snapshots where project_id = $1 order by created_at desc limit 1', [project.id]);
+        const lines = JSON.parse(gunzipSync(rows[0]!.lines).toString()) as ScriptLine[];
+        const stored = await storedText(slow, project.id);
+        ahead.push(...lines.map(({ runs }) => runsText(runs)).filter((text) => !stored.includes(text)));
+      }
+      return answer;
+    };
+    slow.db.query = asked as unknown as typeof query;
+    try {
+      await add('Something new.');
+      expect((await send('', { name: 'In the middle of it' })).statusCode).toBe(201);
+      const res = await send(`/${(await versions()).at(-1)!.id}/restore`);
+      expect(res.statusCode).toBe(200);
+      expect(late).toBeGreaterThan(2);
+      expect(ahead).toEqual([]);
+      // All of them are in the history before anything goes, or still in the script.
+      const before = await reading((res.json().snapshots as SnapshotSummary[])[0]!.id);
+      for (let n = 1; n <= late; n++) expect(before + page.reads).toContain(`Late ${n}.`);
+    } finally {
+      slow.db.query = query;
+    }
+  });
+  it('and there is none as long as the script itself cannot be stored', async () => {
+    const before = await versions();
+    const repair = refuseQueries(slow, /update project_docs/);
+    await add('The disk is full.');
+    for (const res of [await send('', { name: 'Not now' }), await send(`/${before.at(-1)!.id}/restore`)]) {
+      expect(res.statusCode).toBe(503);
+      expect(res.json().error.message).toBe('The script cannot be stored right now. Try again in a moment.');
+    }
+    expect(await versions()).toEqual(before);
+    expect(page.reads).toContain('The disk is full.');
+    repair();
+    expect((await send('', { name: 'Now' })).statusCode).toBe(201);
+    expect(await reading((await versions())[0]!.id)).toContain('The disk is full.');
+    expect(slow.complaints.splice(0).every((line) => /could not be stored.*no space left on device$/.test(line))).toBe(true);
   });
 });
 

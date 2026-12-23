@@ -23,6 +23,37 @@ test('an earlier version can be brought back, and what was there before it as we
   await Promise.all([olive.reads(changed), ben.reads(changed)]);
 });
 
+test('a scene that was cut before somebody goes back to a draft can still be pasted, with everything that was in it', async ({ room }) => {
+  const { olive, ben } = await room();
+  const history = ben.page.getByLabel('Version history');
+  ben.page.on('dialog', (dialog) => dialog.accept());
+  await ben.page.getByRole('button', { name: 'History' }).click();
+  await history.getByRole('button', { name: 'Name the current version' }).click();
+  await history.getByLabel('Draft name').fill('First draft');
+  await history.getByRole('button', { name: 'Save' }).click();
+  await expect(history.locator('.version', { hasText: 'First draft' })).toBeVisible();
+
+  await olive.click('Rain. Tomas drags');
+  await olive.type(' And another chair.');
+  const scene = SCRIPT.slice(6, 10).map((line) => (line.startsWith('action: Rain.') ? `${line} And another chair.` : line));
+  await ben.reads([...SCRIPT.slice(0, 6), ...scene, ...SCRIPT.slice(10)]);
+  await olive.click('EXT. LAUNDROMAT', 'start');
+  await (await olive.line("INT. NADIA'S")).click({ position: { x: 1, y: 4 }, modifiers: ['Shift'] });
+  await olive.page.waitForTimeout(100);
+  await olive.page.keyboard.press('ControlOrMeta+x');
+  await ben.reads([...SCRIPT.slice(0, 6), ...SCRIPT.slice(10)]);
+
+  await history.locator('.version', { hasText: 'First draft' }).getByRole('button', { name: 'Restore' }).click();
+  await Promise.all([olive.reads(SCRIPT), ben.reads(SCRIPT)]);
+  await olive.click('You will have to read it');
+  await olive.page.keyboard.press('Enter');
+  await olive.page.keyboard.press('ControlOrMeta+v');
+  // The draft keeps its scene, and what was cut is there as it was when it was cut.
+  const both = [...SCRIPT, ...scene, 'action: '];
+  await Promise.all([olive.reads(both), ben.reads(both)]);
+  await expect(olive.status).toHaveText('Saved');
+});
+
 test('a script that an update could not convert says so, and its history can be read', async ({ room, arrive }) => {
   const { project, olive } = await room();
   await olive.page.getByRole('button', { name: 'History' }).click();

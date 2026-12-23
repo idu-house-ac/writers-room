@@ -15,8 +15,11 @@ declare module 'fastify' {
   }
 }
 
-/** Everything else is a file of the app itself, which everybody may have. */
-export const isService = (url: string): boolean => /^\/(api|collab)\b/.test(url);
+/**
+ * Everything else is a file of the app itself, which everybody may have. What counts is where a request
+ * leads to, not how its address is written: `/%61pi/...` is the same as `/api/...`.
+ */
+export const isService = ({ routeOptions, url }: FastifyRequest): boolean => /^\/(api|collab)\b/.test(routeOptions.url ?? url);
 
 /**
  * Browsers say which site a page is from that writes something or opens a WebSocket. They send the
@@ -39,7 +42,7 @@ export function setupAuth(app: FastifyInstance, opts: { config: Config; db: Db }
 
   app.addHook('onRequest', async (request, reply) => {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) refuseOtherSites(request, config);
-    if (!isService(request.url) || request.routeOptions.config.open) return;
+    if (!isService(request) || request.routeOptions.config.open) return;
     let sessionId = readSessionId(request, config);
     const earlier = sessionId ? null : await readEarlierSessionId(db, request, config);
     sessionId ??= earlier;

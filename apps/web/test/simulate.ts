@@ -28,6 +28,9 @@ export interface Weights {
   copy: number;
   /** The server goes back to how the script was earlier. */
   restore: number;
+  /** The server dies and starts again with what it had stored. */
+  crash: number;
+  store: number;
 }
 
 export interface SimulationOptions {
@@ -70,7 +73,7 @@ export const MIXES: Record<string, Omit<SimulationOptions, 'seed'>> = {
   goingBack: { weights: { restore: 2, undo: 3, cut: 3, join: 4, enter: 6, erase: 3, offline: 1.5 } },
 };
 
-const DEFAULTS: Weights = { type: 30, caret: 8, enter: 5, join: 3, erase: 2, element: 2, drag: 1.5, cut: 1, undo: 1, offline: 0.6, network: 45, select: 1.5, press: 1.5, bold: 0.7, copy: 0.5, restore: 0.1 };
+const DEFAULTS: Weights = { type: 30, caret: 8, enter: 5, join: 3, erase: 2, element: 2, drag: 1.5, cut: 1, undo: 1, offline: 0.6, network: 45, select: 1.5, press: 1.5, bold: 0.7, copy: 0.5, restore: 0.1, crash: 0.3, store: 4 };
 const NAMES = ['Ann', 'Ben', 'Cat', 'Dan'];
 const WORD = /<[A-Za-z]+\d+>/g;
 /** Text copied from a heading arrives in capitals in an action line, and is still the same word. */
@@ -400,28 +403,44 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
     },
     restore: () => {
       const { script } = room;
-      if (next() < 0.5 || !versions.length) return void versions.push(JSON.parse(JSON.stringify(script.version())));
+      if (next() < 0.5 || !versions.length) {
+        // A version only has what is stored in the script itself.
+        room.store();
+        return void versions.push(JSON.parse(JSON.stringify(script.version())));
+      }
       // Versions from before the way of storing changed have no numbers.
       const numbered = next() < 0.7;
       const chosen = pick(versions);
       const old: ScriptLine[] = numbered ? chosen : chosen.map(({ id, element, runs }) => ({ id, element, runs }));
-      const plain = (list: readonly ScriptLine[]) => JSON.stringify(list.map(({ id, element, runs }) => ({ id, element, runs })));
+      const plain = (list: readonly ScriptLine[]) => JSON.stringify(list.map(({ element, runs }) => ({ element, runs })));
       // Words that are whole in that version. What is left of two others can look like one by accident.
       const kept = new Set([...lettersIn(script, chosen.map(({ ids = [] }) => ({ ids })))].flatMap(([w, n]) => (n >= w.text.length ? [w.text] : [])));
-      for (const [w] of lettersIn(script, script.layout().segments)) if (!kept.has(w.text)) w.erased = true;
+      // Only what can be seen now goes. Nobody would miss what somebody has cut and is about to paste.
+      for (const [w] of lettersIn(script, script.lines)) if (!kept.has(w.text)) w.erased = true;
       // Some have come back before, as other letters.
       for (const { runs } of script.lines) for (const w of wordsIn(runsText(runs))) if (!kept.has(w) && words.has(w)) words.get(w)!.erased = true;
       for (const w of kept) if (words.has(w)) words.get(w)!.copied = true;
       // Without numbers it is a guess which of two equal letters is the old one, and somebody can be writing there.
       if (!numbered) {
         const guessed = script.lines.filter((line) => runsText(line.runs) !== runsText(old.find((l) => l.id === line.id)?.runs ?? []));
-        // A line that was taken out comes back with what is stored of it, and is then made to read like the old one.
-        const hidden = script.layout().segments.filter((segment) => !segment.line);
-        for (const [w] of lettersIn(script, [...guessed, ...hidden])) w.erased = true;
+        for (const [w] of lettersIn(script, guessed)) w.erased = true;
       }
-      room.doc.transact(() => new Pen(script, null, 'placed').rewrite(old));
+      room.goBack(old);
+      // The words of that version can consist of other letters from now on.
+      for (const line of script.lines) {
+        for (const m of runsText(line.runs).matchAll(WORD)) {
+          const w = words.get(asWritten(m[0]));
+          if (w && kept.has(w.text)) claim(line, m.index, m.index + m[0].length, w);
+        }
+      }
       say(`the server goes back${numbered ? '' : ' by the text'}: ${shared()}`);
       if (plain(script.read()) !== plain(old)) problems.push(`the server went back to ${show(old.map((l) => ({ id: l.id, text: runsText(l.runs) })))} and got ${shared()}`);
+    },
+    store: () => room.store(),
+    crash: () => {
+      room.restart();
+      for (const p of people) if (next() < 0.6) p.connect();
+      say(`the server dies and starts again: ${shared()}`);
     },
     network: (p) => {
       if (next() < 0.5) {

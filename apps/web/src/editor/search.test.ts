@@ -62,6 +62,16 @@ describe('find', () => {
     state = does(state, state.tr.delete(1, 9));
     expect([found(state).matches.length, current(state)]).toEqual([2, 'lue [door]']);
   });
+
+  it('stays with its match when a colleague gives it a capital', () => {
+    for (const change of [(tr: Transaction) => tr.insertText('D', 5).delete(6, 7), (tr: Transaction) => tr.delete(5, 6).insertText('D', 5)]) {
+      let state = start('red door', 'blue door');
+      state = does(state, setSearch(state.tr, 'door'));
+      expect(current(state)).toBe('red [door]');
+      state = does(state, change(state.tr));
+      expect(current(state)).toBe('red [Door]');
+    }
+  });
 });
 
 describe('replace', () => {

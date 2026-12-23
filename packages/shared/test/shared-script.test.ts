@@ -455,7 +455,33 @@ describe('going back to a version', () => {
         ben.takeOut('b');
         sync(ann, ben);
         ann.do((pen) => pen.rewrite(version));
-        expect(ann.script.read()).toEqual(start);
+        const reads = (lines: readonly ScriptLine[]) => lines.map(({ element, runs }) => ({ element, runs }));
+        expect(reads(ann.script.read())).toEqual(reads(start));
+      }
+    }
+  });
+
+  it('leaves a line as it is that was taken out with words that the version does not have', () => {
+    const texts = 'INT. HOUSE / Hello there / You / Yes 😀 no';
+    const cases: [string, (ann: Writer) => void, string][] = [
+      ['with words of its own', (ann) => ann.write('b', 'Hello there, all'), 'Hello there, all'],
+      ['in which nothing is left of what the version has', (ann) => ann.write('b', 'Good day'), 'Good day'],
+      ['that another one with new words was joined to', (ann) => (ann.write('c', 'You two'), ann.join('b', 'c')), 'Hello thereYou two'],
+    ];
+    for (const [what, change, words] of cases) {
+      for (const numbered of [true, false]) {
+        const ann = write(...start);
+        const version = numbered ? ann.script.version() : ann.script.read();
+        change(ann);
+        ann.takeOut('b');
+        ann.do((pen) => pen.rewrite(version));
+        expect(ann.text, what).toBe(texts);
+        // Going back once more has nothing to do any more.
+        const before = Y.encodeStateAsUpdate(ann.doc);
+        ann.do((pen) => pen.rewrite(version));
+        expect(Y.encodeStateAsUpdate(ann.doc), what).toEqual(before);
+        ann.do((pen) => pen.bringBack('b'));
+        expect(ann.script.lines.map((l) => runsText(l.runs)), what).toContain(words);
       }
     }
   });

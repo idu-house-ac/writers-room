@@ -89,9 +89,9 @@ const newSegment = (item: Y.Item, map: Y.Map<unknown>): Segment => ({
 });
 
 export function readOff(value: unknown): Off | null {
-  const off = value as { to?: unknown; held?: unknown; gone?: unknown; on?: unknown } | null | undefined;
+  const off = value as { to?: unknown; held?: unknown; gone?: unknown; on?: unknown; version?: unknown } | null | undefined;
   if (!off || typeof off !== 'object') return null;
-  if (off.on === true) return { on: true };
+  if (off.on === true) return off.version === true ? { on: true, version: true } : { on: true };
   if (isRuns(off.gone)) return { gone: off.gone };
   if (!Array.isArray(off.to) || off.to.length !== 2 || !off.to.every((n) => Number.isSafeInteger(n) && n >= 0)) return null;
   const to = off.to as unknown as CharId;
@@ -108,6 +108,8 @@ export const goneIn = ({ off }: Segment): readonly IdRun[] | null => (off && 'go
 export const joinsTo = ({ off }: Pick<Segment, 'off'>): CharId | null => (off && 'to' in off ? off.to : null);
 export const isHeld = ({ off }: Pick<Segment, 'off'>): boolean => Boolean(off && 'held' in off);
 export const isOn = ({ off }: Pick<Segment, 'off'>): boolean => Boolean(off && 'on' in off);
+/** Whether it came back because somebody went back to a version. */
+export const isOfVersion = ({ off }: Pick<Segment, 'off'>): boolean => Boolean(off && 'on' in off && off.version);
 /** Whether the line that a segment is part of begins with it. */
 export const isHead = (segment: Segment): boolean => segment.line?.parts[0] === segment;
 

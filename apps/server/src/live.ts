@@ -11,6 +11,7 @@ import { isUntidy, Pen, SCRIPT_FORMAT, ScriptDoc, tidy, type ScriptLine } from '
 import { CommentKeeper } from './anchors';
 import type { Db } from './db';
 import { loadScript, pageCountOf, stateOf, storeScript } from './docs';
+import { HttpError } from './errors';
 import { replaceLines, takeSnapshot, withIds, type Version } from './snapshots';
 
 export interface LiveOptions {
@@ -470,23 +471,33 @@ export class LiveScripts {
   }
 
   /**
-   * An automatic version. Like every other one it is taken after the script itself was stored: words that
-   * only the version has would be there twice when somebody goes back to it before the page comes back
+   * What a version can be made of: the script as it reads now, as soon as it is stored like that. Words
+   * that only a version has would be there twice when somebody goes back to it before the page comes back
    * that they were written in.
    */
+  private async storedLines(room: Room): Promise<{ lines: ScriptLine[]; changes: number }> {
+    const { script, changes } = room;
+    const lines = script.version();
+    await this.write(room);
+    if (room.stored < changes) throw new HttpError(503, 'not_stored', 'The script cannot be stored right now. Try again in a moment.');
+    return { lines, changes };
+  }
+
+  /** An automatic version. */
   private takeVersion(room: Room): Promise<void> {
     return this.alone(room, async () => {
-      await this.write(room);
-      const { document, script, profile, changes, authors } = room;
-      if (room.versioned === changes) return;
+      const { document, profile, changes, authors } = room;
+      if (room.versioned === changes) return this.write(room);
       room.authors = new Set();
       try {
-        await takeSnapshot(this.db, document.name, script.version(), { kind: 'auto', authors: [...authors], profile, unlessSameAs: 'latest' });
+        const { lines } = await this.storedLines(room);
+        await takeSnapshot(this.db, document.name, lines, { kind: 'auto', authors: [...authors], profile, unlessSameAs: 'latest' });
         room.versioned = changes;
         room.versionAt = Date.now();
       } catch (error) {
         for (const author of authors) room.authors.add(author);
-        this.opts.log(`There is no automatic version of project ${document.name} yet`, error);
+        // That the script itself cannot be stored has been said already.
+        if (!room.failures) this.opts.log(`There is no automatic version of project ${document.name} yet`, error);
       }
     });
   }
@@ -529,8 +540,9 @@ export class LiveScripts {
   /** The same as `read`, to make a version of it. */
   async readStored(projectId: string): ReturnType<LiveScripts['read']> {
     const room = this.room(projectId);
-    if (room) await this.alone(room, () => this.write(room));
-    return this.read(projectId);
+    if (!room) return this.read(projectId);
+    const { lines } = await this.alone(room, () => this.storedLines(room));
+    return { lines, profile: room.profile };
   }
 
   /** A script as it reads now, whether it is open or not. */
@@ -552,15 +564,15 @@ export class LiveScripts {
     try {
       const room = this.rooms.get(direct.document!)!;
       const { script, document, profile } = room;
-      await this.alone(room, () => this.write(room));
-      let kept = room.changes;
-      const before = await takeSnapshot(this.db, projectId, script.version(), { kind: 'pre_restore', createdBy: by.id, authors: [...room.authors], profile });
+      const stored = () => this.alone(room, () => this.storedLines(room));
+      let kept = await stored();
+      const before = await takeSnapshot(this.db, projectId, kept.lines, { kind: 'pre_restore', createdBy: by.id, authors: [...room.authors], profile });
       // Somebody may have written on while that was being stored. Nothing is taken out before it is in the history.
-      for (let i = 0; i < 10 && kept !== room.changes; i++) {
-        kept = room.changes;
-        await replaceLines(this.db, before!, script.version(), profile);
+      for (let i = 0; i < 10 && kept.changes !== room.changes; i++) {
+        kept = await stored();
+        await replaceLines(this.db, before!, kept.lines, profile);
       }
-      const late = kept === room.changes ? null : script.version();
+      const late = kept.changes === room.changes ? null : script.version();
       await direct.transact(() => new Pen(script, null, 'placed').rewrite(withIds(lines, script.lines)));
       Object.assign(room, { versioned: room.changes, versionAt: Date.now(), authors: new Set() } satisfies Partial<Room>);
       if (late) await replaceLines(this.db, before!, late, profile).catch((error: unknown) => this.opts.log(`The last words before going back in project ${projectId} are not in the history`, error));

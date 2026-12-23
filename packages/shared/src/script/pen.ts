@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import type { ElementType } from '../format/elements';
 import { IdSet, countIds, inBoth, indexOfId, joinIds, lastId, notIn, pushIds, sameIds, sliceIds } from './ids';
 import { goneIn, goneTogether, isHead, isHeld, isOn, isStart, joinsTo, mapOf, readOff, tookOut, type Line, type Segment } from './layout';
-import { MARKS, isKind, pushRun, runsText, sameRuns, sliceRuns, type CharId, type Copy, type IdRun, type MarkName, type Move, type Off, type ScriptDoc, type ScriptLine, type TextRun, type Writing } from './model';
+import { MARKS, isKind, joinRuns, newLineId, pushRun, runsText, sameRuns, sliceRuns, type CharId, type Copy, type IdRun, type MarkName, type Move, type Off, type ScriptDoc, type ScriptLine, type TextRun, type Writing } from './model';
 import { idOf, leftOf, livingBefore } from './place';
 import { cutOut, eachPiece, endingAt, eraseText, insertBehind, isNext, marksBehind, pastHidden, setMark } from './raw';
 import { diffText, differingMarks } from './text';
@@ -411,6 +411,23 @@ export class Pen {
     if (!sameLines || back.length) this.arrange(last, all, shown);
     for (const line of after) if (layout.starts.has(line.id)) this.setElement(line.id, line.element);
     if (rejoin || back.length || erased.length) this.keepShown(new Map([...parts].map(([head, list]) => [head, list.keys()])), first);
+    if (back.length) this.countAlong(shown);
+  }
+
+  /**
+   * A line can be there again only because one came back that it had been taken out with. From now on it
+   * counts by itself. `settleLines` would do that before the next edit anyway, but this way it belongs to
+   * what has been done, so that Undo takes both out again. `shown`: what was in the script before.
+   */
+  private countAlong(shown: ReadonlySet<Segment>): void {
+    const { script } = this;
+    script.forget();
+    const along = script.layout().segments.filter((segment) => segment.anyway && !shown.has(segment));
+    for (const segment of along) {
+      this.absent.add(segment.item);
+      this.switchOff(segment.item, isHead(segment) ? { on: true } : { to: joinsTo(segment)!, held: true });
+    }
+    if (along.length) script.forget();
   }
 
   /**
@@ -652,6 +669,7 @@ export class Pen {
   takeBack(deeds: readonly Deed[]): void {
     const { script } = this;
     this.looseLines();
+    const shown = new Set(script.layout().segments.filter((segment) => segment.line));
     /** Erased text whose line is not in the script. It can be there again after one of the next deeds. */
     let waiting: Extract<Deed, { did: 'erase' }>[] = [];
     for (let i = deeds.length - 1; i >= 0; ) {
@@ -678,6 +696,7 @@ export class Pen {
       script.forget();
       this.putBack(ids, runs, true);
     }
+    this.countAlong(shown);
   }
 
   /** Bring back the lines that this erased text was in, where nothing was in them any more when somebody took them out. */
@@ -937,13 +956,54 @@ export class Pen {
   rewrite(lines: readonly ScriptLine[]): void {
     const { script } = this;
     const used = new Set<string>();
-    const mine = lines.filter((l) => l.id && !used.has(l.id) && used.add(l.id));
+    this.looseLines();
+    const mine = this.besideHidden(lines.filter((l) => l.id && !used.has(l.id) && used.add(l.id)));
     this.rewriteLines(mine);
     script.forget();
     // What people did at the same moment can make a difference that only shows afterwards.
     const now = script.lines;
     const same = now.length === mine.length && now.every(({ id, element, runs }, i) => id === mine[i]!.id && element === mine[i]!.element && sameRuns(runs, mine[i]!.runs));
     if (!same) this.rewriteLines(mine.map(({ id, element, runs }) => ({ id, element, runs })));
+  }
+
+  /**
+   * A line that was taken out can have words that none of these lines have. Nobody sees them now, so nobody
+   * would know that they went, and whoever took the line out can be about to paste it. So it stays as it
+   * is, and what is wanted in its place becomes another line: one that reads like that and would have to
+   * go, or a new one.
+   */
+  private besideHidden(wanted: readonly ScriptLine[]): readonly ScriptLine[] {
+    const { script } = this;
+    const { segments, starts, lines } = script.layout();
+    const copies = script.copies();
+    const isNumbered = ({ runs, ids }: ScriptLine) => Boolean(ids && countIds(ids) === runsText(runs).length);
+    // Of a line without numbers, all that can be told is whether it reads the same.
+    const same = ({ id, runs }: ScriptLine) => [starts.get(id)?.group, starts.get(id)].find((there) => there && runsText('parts' in there ? joinRuns(there.parts) : there.runs) === runsText(runs));
+    const kept = new IdSet(copies.first(joinIds(...wanted.map((line) => (isNumbered(line) ? line.ids! : (same(line)?.ids ?? []))))));
+    const leave = new Set<Segment>();
+    for (const segment of segments) {
+      const { group } = segment;
+      if (group?.head !== segment || group.shown || !notIn(copies.first(group.ids), kept).length) continue;
+      // The line that it went with would bring it back.
+      for (let head: Segment | undefined = segment; head && !leave.has(head); head = head.goneWith?.group?.head) leave.add(head);
+    }
+    if (!leave.size) return wanted;
+    const reads = ({ element, runs }: Pick<ScriptLine, 'element' | 'runs'>) => JSON.stringify([element, runs]);
+    const stays = new Set(wanted.map(({ id }) => id));
+    const free = new Map<string, string[]>();
+    for (const line of lines) {
+      if (stays.has(line.id)) continue;
+      const like = free.get(reads(line));
+      if (like) like.push(line.id);
+      else free.set(reads(line), [line.id]);
+    }
+    return wanted.map((line) => {
+      const head = starts.get(line.id)?.group?.head;
+      if (!head || !leave.has(head)) return line;
+      const { element, runs } = line;
+      const id = free.get(reads(line))?.shift();
+      return id ? { id, element, runs } : { ...line, id: newLineId() };
+    });
   }
 
   private rewriteLines(mine: readonly ScriptLine[]): void {
@@ -953,7 +1013,7 @@ export class Pen {
     // Lines that were taken out come back with what is stored of them, and joined lines come apart again.
     const back = mine.flatMap(({ id }) => layout.starts.get(id) ?? []).filter((segment) => !isHead(segment));
     if (back.length) {
-      this.show(back.map((segment) => [segment, { on: true }]));
+      this.show(back.map((segment) => [segment, { on: true, version: true }]));
       script.forget();
       layout = script.layout();
     }

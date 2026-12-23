@@ -52,9 +52,10 @@ export type IdRun = [client: number, clock: number, length: number];
  * `gone`: the line was taken out while it held these characters, and the starts of the lines that had
  * been joined to it. The text stays stored, so the line can come back; it does so by itself when there
  * is text in it that whoever took it out had not seen.
- * `on`: it is not switched off, whatever happened around it.
+ * `on`: it is not switched off, whatever happened around it. `version` says that it came back because
+ * somebody went back to a version that has it.
  */
-export type Off = { to: CharId; held?: true } | { gone: IdRun[] } | { on: true };
+export type Off = { to: CharId; held?: true } | { gone: IdRun[] } | { on: true; version?: true };
 
 /**
  * Lines that were moved together. Places are given by line starts, in the order of the text:

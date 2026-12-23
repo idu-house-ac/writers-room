@@ -7,7 +7,7 @@ import websocket from '@fastify/websocket';
 import path from 'node:path';
 import type { Config } from './config';
 import type { Db } from './db';
-import { HttpError, notFound, sendError } from './errors';
+import { badRequest, HttpError, notFound, sendError } from './errors';
 import { protectiveHeaders } from './headers';
 import type { LiveScripts } from './live';
 import type { Mailer } from './mail';
@@ -62,7 +62,7 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
       max: 600,
       timeWindow: '1 minute',
       // A whole office can have one address. The files of the app are more than half of what it asks for, and cost nothing.
-      allowList: ({ url }) => !isService(url),
+      allowList: (request) => !isService(request),
     });
   }
   setupAuth(app, { config: ctx.config, db: ctx.db });
@@ -73,6 +73,8 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
     if (e.statusCode && e.statusCode < 500) {
       return reply.code(e.statusCode).send({ error: { code: e.code ?? 'error', message: e.message ?? 'Request failed.' } });
     }
+    // A zero byte, which Postgres has no room for in a text.
+    if (e.code === '22021' || e.code === '22P05') return sendError(reply, badRequest('This text has a character in it that cannot be stored.'));
     app.log.error(err);
     return reply.code(500).send({ error: { code: 'internal', message: 'Something went wrong on the server.' } });
   });

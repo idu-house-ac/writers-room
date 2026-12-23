@@ -17,6 +17,7 @@ import {
   eachPiece,
   findPlace,
   idAt,
+  isOfVersion,
   joinIds,
   joinRuns,
   notIn,
@@ -195,6 +196,8 @@ export class ScriptBinding {
     this.shownLayout = script.layout();
     this.filled = true;
     if (!tr || !(tr.steps.length || tr.selectionSet || !this.synced)) return;
+    // Bold that was chosen for the next words stays chosen while a colleague writes.
+    if (!this.byUndo && host.state.storedMarks) tr.setStoredMarks(host.state.storedMarks);
     const bring = () => host.dispatch(tr.setMeta(FROM_SCRIPT, true).setMeta('preventClearDocument', true));
     if (this.options.steady && !tr.scrolledIntoView) this.options.steady(host, bring);
     else bring();
@@ -442,7 +445,8 @@ export class ScriptBinding {
     const id = node.attrs.id as string | null;
     if (!id || !this.takenOut.has(id) || !this.clipboard.get(id)!.node.content.eq(node.content)) return null;
     const segment = this.script.layout().starts.get(id);
-    if (segment?.line) return segment.line.id === id ? 'returned' : null;
+    // A version that has this line has it where it is. Pasting must not take it away from there.
+    if (segment?.line) return segment.line.id === id && !isOfVersion(segment) ? 'returned' : null;
     // A colleague whose words these were can have taken them back since.
     const empty = node.content.size > 0 && !segment?.group?.ids.length;
     return segment && !empty ? 'gone' : null;

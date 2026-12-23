@@ -267,19 +267,39 @@ export class Person {
 }
 
 export class Room {
-  readonly doc = new Y.Doc();
-  readonly script = new ScriptDoc(this.doc);
+  doc = new Y.Doc();
+  script = new ScriptDoc(this.doc);
   readonly people: Person[] = [];
+  /** What the server would still have if it died now. */
+  private stored: Uint8Array;
 
   /** `tidies`: whether the server tidies up right after a change. It always does when everything has arrived. */
-  constructor(lines: readonly ScriptLine[] = [], tidies = () => false) {
-    if (lines.length) this.doc.transact(() => new Pen(this.script, null, 'placed').rewrite(lines));
+  constructor(lines: readonly ScriptLine[] = [], private readonly tidies = () => false) {
+    if (lines.length) this.goBack(lines);
+    this.stored = Y.encodeStateAsUpdate(this.doc);
+    this.serve();
+  }
+
+  private serve(): void {
     this.doc.on('afterAllTransactions', () => {
-      if (isUntidy(this.script) && tidies()) this.tidy();
+      if (isUntidy(this.script) && this.tidies()) this.tidy();
     });
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
       for (const person of this.people) if (person.online && person !== origin) person.fromServer.push(update);
     });
+  }
+
+  store(): void {
+    this.stored = Y.encodeStateAsUpdate(this.doc);
+  }
+
+  /** The server dies and starts again. It has only what it had stored, and nobody is connected. */
+  restart(): void {
+    this.doc = new Y.Doc();
+    this.script = new ScriptDoc(this.doc);
+    Y.applyUpdate(this.doc, this.stored);
+    this.serve();
+    for (const person of this.people) person.disconnect();
   }
 
   /** `client` is the person's Yjs id; it decides the order of things written at the same moment. */
@@ -289,6 +309,11 @@ export class Room {
     person.connect();
     this.settle();
     return person;
+  }
+
+  /** Make the script read like one of its versions, as the server does it. */
+  goBack(version: readonly ScriptLine[]): void {
+    this.doc.transact(() => new Pen(this.script, null, 'placed').rewrite(version));
   }
 
   /** How often the server had something to tidy up. */

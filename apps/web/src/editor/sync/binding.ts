@@ -13,6 +13,7 @@ import {
   IdSet,
   MARKS,
   Pen,
+  countIds,
   differingMarks,
   eachPiece,
   findPlace,
@@ -22,6 +23,7 @@ import {
   joinRuns,
   notIn,
   leftOf,
+  linesOf,
   longestRising,
   partition,
   pushIds,
@@ -92,8 +94,11 @@ export interface BindingOptions {
   now?: () => number;
   /** Lets the editor know where the caret is by now, before somebody else's changes go in. */
   hear?: (host: Host) => void;
-  /** Runs a change of the page and keeps what somebody is looking at where it is. With `next`, it may let go of the caret. */
-  steady?: (host: Host, work: () => void, next?: Transaction) => void;
+  /**
+   * Runs a change of the page and keeps what somebody is looking at where it is, above all the line they are typing in.
+   * `moved` are the lines that have been moved to another place in the script.
+   */
+  steady?: (host: Host, work: () => void, next: Transaction, isTyping: boolean, moved: ReadonlySet<string>) => void;
 }
 
 export class ScriptBinding {
@@ -112,11 +117,15 @@ export class ScriptBinding {
   private drawn: ReadonlyMap<number, number> | null = null;
   /** Everything that changed since the last look was done here, by something other than typing. */
   private byUndo = false;
+  /** All moves of lines until then. */
+  private moves: ReadonlySet<unknown> = new Set();
   private lastTyped = -Infinity;
   /** The character behind which this person has put the caret, once somebody has taken it out. The caret goes back when it returns. */
   private home: CharId | null = null;
   /** Where the caret was when its line was taken out, in case only the line returns. */
   private lost: Point | null = null;
+  /** The caret was at the end of its line, and since then only colleagues have written behind it. */
+  private atEnd = false;
   /** The whole lines this person cut or copied last, as they were then. */
   private clipboard: ReadonlyMap<string, { node: PmNode; ids: readonly IdRun[] }> = new Map();
   /** How far everybody had written then. */
@@ -201,15 +210,24 @@ export class ScriptBinding {
     }
     if (script.layout() === this.shownLayout && !this.wanted) return;
     const tr = this.incoming(host.state, script.layout());
+    const moved = this.movedSince();
     this.shownLayout = script.layout();
     this.filled = true;
     if (!tr || !(tr.steps.length || tr.selectionSet || !this.synced)) return;
     // Bold that was chosen for the next words stays chosen while a colleague writes.
     if (!this.byUndo && host.state.storedMarks) tr.setStoredMarks(host.state.storedMarks);
     const bring = () => host.dispatch(tr.setMeta(FROM_SCRIPT, true).setMeta('preventClearDocument', true));
-    if (this.options.steady && !tr.scrolledIntoView) this.options.steady(host, bring, this.isTyping() ? undefined : tr);
+    if (this.options.steady && !tr.scrolledIntoView) this.options.steady(host, bring, tr, this.isTyping(), moved);
     else bring();
   };
+
+  /** The lines that somebody has moved since the last look, for example by dragging a scene in the list. */
+  private movedSince(): ReadonlySet<string> {
+    const { moves } = this;
+    if (moves.size === this.script.moves.length) return new Set();
+    this.moves = new Set(this.script.moves);
+    return linesOf([...this.moves].filter((move) => !moves.has(move)), this.script.layout());
+  }
 
   private isTyping(): boolean {
     return this.now() - this.lastTyped <= TYPING_MS;
@@ -391,7 +409,12 @@ export class ScriptBinding {
     const own = !incoming && (state.doc !== previous.doc || !state.selection.eq(previous.selection));
     const edited = state.doc !== this.synced && state.doc !== sync.from;
     this.synced = state.doc;
-    if (own) this.stay();
+    if (own) {
+      // Typing goes on in front of what a colleague has added there.
+      const goesOn = this.atEnd && edited && restOf(state) === restOf(previous);
+      this.stay(state);
+      this.atEnd ||= goesOn;
+    }
     if (edited) {
       this.lastTyped = this.now();
       this.outgoing(sync, state, previous);
@@ -539,8 +562,21 @@ export class ScriptBinding {
   }
 
   /** This person has put the caret where it is now, perhaps where it was waiting already. So it does not go back any more. */
-  stay(): void {
+  stay({ selection: { $head, empty } }: Pick<EditorState, 'selection'>): void {
     this.home = this.lost = null;
+    this.atEnd = empty && $head.parentOffset === $head.parent.content.size;
+  }
+
+  /**
+   * Whether the caret is only in the middle of its line because a colleague has written on behind it. Enter does the
+   * same then as at the end. It must not tear apart the sentence that the colleague may still be writing.
+   */
+  wasAtEnd({ selection: { $head } }: EditorState): boolean {
+    const line = this.atEnd && this.shown.get($head.parent.attrs.id as string);
+    const segment = line && this.script.segmentOf(leftOf(line, $head.parentOffset));
+    if (!segment) return false;
+    // What stands there because the next line has been joined to this one can be split off again.
+    return segment.offset + countIds(segment.ids) === $head.parent.content.size;
   }
 
   /** Where the caret goes back to, because the character on its left is there again, or at least the line that it was in. */
@@ -613,9 +649,9 @@ export class ScriptBinding {
     const chosen = wanted?.chosen ? { ...wanted.chosen, at: this.written() } : null;
     const again = wanted && this.placeOf(tr.doc, wanted, chosen);
     if (again) {
-      this.stay();
       this.chosen = again.anchor === again.head ? null : chosen;
       set(again);
+      this.stay(tr);
       // What Undo has changed can be far away.
       tr.scrollIntoView();
       return;
@@ -739,10 +775,17 @@ export interface Chosen {
   backward: boolean;
 }
 
+/** Which line the caret is in, and how much of it is behind the caret. */
+const restOf = ({ selection: { $head } }: EditorState) => `${$head.parent.attrs.id} ${$head.parent.content.size - $head.parentOffset}`;
+
+/** Whether only colleagues have written behind the caret since it was at the end of its line. */
+export const wasAtEnd = (state: EditorState): boolean => Boolean((syncKey.get(state)?.spec.binding as ScriptBinding | undefined)?.wasAtEnd(state));
+
 /** Ties a binding to an editor. */
 export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
   return new Plugin<SyncState>({
     key: syncKey,
+    binding,
     state: {
       init: (_config, state) => ({ from: state.doc, maps: [], pasted: [] }),
       apply(tr, value) {
@@ -761,8 +804,8 @@ export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
         // What is dragged from one place to another is cut and pasted right now (see clipboard.ts).
         drop: (view) => (view.dragging && binding.clip(view.state), false),
         // The editor says nothing about a click, or a key, that leaves the caret where it is.
-        mousedown: () => (binding.stay(), false),
-        keydown: (_view, { key }) => (/^(Arrow|Home$|End$|Page)/.test(key) && binding.stay(), false),
+        mousedown: ({ state }) => (binding.stay(state), false),
+        keydown: ({ state }, { key }) => (/^(Arrow|Home$|End$|Page)/.test(key) && binding.stay(state), false),
       },
     },
     view(view) {

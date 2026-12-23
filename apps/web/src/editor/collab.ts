@@ -172,7 +172,7 @@ export class OpenScript {
     private readonly held: { copy: BrowserCopy; doc: Y.Doc; looked?: boolean } | null,
   ) {
     this.script = new ScriptDoc(doc);
-    this.binding = new ScriptBinding(this.script, { hear: (host) => hearCaret(host as EditorView), steady: (host, work, next) => keepSteady(host as EditorView, work, next) });
+    this.binding = new ScriptBinding(this.script, { hear: (host) => hearCaret(host as EditorView), steady: (host, ...rest) => keepSteady(host as EditorView, ...rest) });
     this.undo = new ScriptUndo(this.binding);
     this.inCopy = this.script.lines.length > 0;
     this.inherited = Boolean(copy?.hadPending);

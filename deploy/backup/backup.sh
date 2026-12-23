@@ -13,6 +13,7 @@
 #
 # A file gets its name writers-room-<date>-<time>.dump only after it has been proven: it is loaded into a
 # database of its own, and every table must have exactly the rows it had at the moment of the backup.
+# The only exception is UNTRIED_TOO=yes: just before a damaged database is given up, there is nowhere to load it.
 # Restoring is the job of restore.sh. On a server, use ./writers-room backup | practice | restore | status.
 
 # shellcheck source=deploy/backup/lib.sh
@@ -25,7 +26,7 @@ LIMIT=7200 # seconds one step may take before it counts as stuck
 # make_backup <kind>: 0 = made and proven (NAME is the file), 1 = failed (REASON says why), 3 = there is
 # nothing to back up yet. Adds one row to backup_runs unless there was nothing to do.
 make_backup() {
-  KIND=$1 NAME='' REASON='' PART='' SCRATCH=''
+  KIND=$1 NAME='' REASON='' PART='' SCRATCH='' UNTRIED='' UNCOUNTED=''
   trap _tidy EXIT
   trap _stop TERM INT HUP
   if ! { first_look && take_lock 1800 && wait_for_db "${WAIT:-60}" && write_questions; }; then
@@ -51,11 +52,21 @@ make_backup() {
     return 1
   fi
   trap - EXIT TERM INT HUP
+  if [ -n "$UNTRIED" ]; then
+    say "Backup done: $NAME. It could not be tried out. $UNTRIED"
+    return 0
+  fi
   _bytes=$(note "$NAME" bytes)
-  say "Backup done: $NAME, $(size "$_bytes"). It was loaded into a test database and compared: nothing is missing."
+  _tried='It was loaded into a test database and compared: nothing is missing.'
+  if [ -n "$UNCOUNTED" ]; then
+    _tried="It was loaded into a test database, but it could not be compared with the one of the site. $UNCOUNTED"
+    { now; echo "The last backup is complete, but something is wrong. $UNCOUNTED"; } >"$NOTES/last-failure"
+  else
+    rm -f "${NOTES:?}/last-failure"
+  fi
+  say "Backup done: $NAME, $(size "$_bytes"). $_tried"
   is_good "$NAME" || say "$UNUSABLE"
-  record true "$KIND" "$NAME" "$_bytes" 'Loaded into a test database and compared: nothing is missing.'
-  rm -f "${NOTES:?}/last-failure"
+  record true "$KIND" "$NAME" "$_bytes" "$_tried"
   flush_outbox
   # Not in the middle of an update or a restore: nobody would see which files have gone, and that is a moment at which
   # an old one may be needed.
@@ -132,11 +143,17 @@ SQL
     ! grep -qx 'pg_dump=0' "$WORK/said"; then
     REASON='The database could not be read completely.'
     explain "$WORK/errors"
-    return 1
+    # With a damaged index the rows of a table cannot be counted. The file has them all the same, and loading it makes a new
+    # index, so it is just what is needed now.
+    if [ "$REASON" = "$DAMAGED" ] && grep -qx 'pg_dump=0' "$WORK/said"; then UNCOUNTED=$REASON; else return 1; fi
   fi
 
   SCRATCH=$(own_name check)
   if ! load "$PART" "$SCRATCH"; then
+    if [ "${UNTRIED_TOO:-}$FAULT" = yesserver ]; then
+      printf '%s\n' made=here "kind=$KIND" "bytes=$(bytes_of "$PART")" | save_note "$NAME"
+      mv "$PART" "$BACKUP_DIR/$NAME" && PART='' UNTRIED=$REASON && return 0
+    fi
     REASON="The new backup was thrown away, because loading it again failed. $REASON"
     return 1
   fi
@@ -145,7 +162,10 @@ SQL
     explain "$WORK/errors"
     return 1
   fi
-  if ! cmp -s "$WORK/counts" "$WORK/loaded"; then
+  if [ -n "$UNCOUNTED" ]; then
+    mv "$WORK/loaded" "$WORK/counts"
+    sql -d "$SCRATCH" -f "$WORK/facts.sql" >"$WORK/facts" 2>/dev/null
+  elif ! cmp -s "$WORK/counts" "$WORK/loaded"; then
     REASON='The new backup was thrown away, because it does not contain everything that is in the database.'
     detail "$(diff "$WORK/counts" "$WORK/loaded")"
     return 1
@@ -231,7 +251,7 @@ drop_old_databases() {
   [ -n "$_limit" ] || return 0
   kept_ones | while read -r _db; do
     [ "$(printf '%s' "${_db#"$LIVE"_before_}" | cut -c1-8)" -lt "$_limit" ] || continue
-    sql -d postgres -c "drop database if exists \"$_db\"" && say "Removed the database $_db, kept since an earlier restore."
+    sql -d "$ADMIN" -c "drop database if exists \"$_db\"" && say "Removed the database $_db, kept since an earlier restore."
   done
 }
 
@@ -415,7 +435,10 @@ main() {
       make_backup "${2:-manual}"
       _result=$?
       case $_result in
-        0) tell file "$NAME" ;;
+        0)
+          tell file "$NAME"
+          [ -z "$UNCOUNTED" ] || tell problem "$UNCOUNTED"
+          ;;
         3) tell problem 'There is nothing to back up yet: the app has not set up its database.' ;;
         *) tell problem "$REASON" ;;
       esac

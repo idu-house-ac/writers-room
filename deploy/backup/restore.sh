@@ -194,7 +194,7 @@ _stop() {
 load_next_to_live() {
   trap _tidy EXIT
   trap _stop TERM INT HUP
-  first_look && take_lock 1800 && wait_for_db 60 postgres && write_questions || give_up "$REASON"
+  first_look && take_lock 1800 && wait_for_db 60 any && write_questions || give_up "$REASON"
   drop_leftovers
   measure || give_up "$REASON"
   enough_room 0 "$TEXT_BYTES" || give_up "$REASON"
@@ -243,7 +243,7 @@ _make_ready() {
 _is_ready() {
   compare
   tell database "$LOADED"
-  tell number "$(sql -d postgres -c "select oid from pg_database where datname = '$LOADED'")" # a name can change, this cannot
+  tell number "$(sql -d "$ADMIN" -c "select oid from pg_database where datname = '$LOADED'")" # a name can change, this cannot
   tell made "$(when "$MADE")"
   LOADED='' # it stays until go-live or drop
 }
@@ -254,12 +254,12 @@ prepare_kept() {
   case ${1:-} in "$LIVE"_before_[0-9]*) ;; *) give_up "There is no kept database ${1:-}." ;; esac
   trap _tidy EXIT
   trap _stop TERM INT HUP
-  first_look && take_lock 1800 && wait_for_db 60 postgres && write_questions || give_up "$REASON"
+  first_look && take_lock 1800 && wait_for_db 60 any && write_questions || give_up "$REASON"
   exists "$1" || give_up "The database $1 is not on this server any more. Kept ones: $(databases before | tr '\n' ' ')"
   drop_leftovers
-  enough_room 0 "$(sql -d postgres -c "select pg_database_size('$1')")" || give_up "$REASON"
+  enough_room 0 "$(sql -d "$ADMIN" -c "select pg_database_size('$1')")" || give_up "$REASON"
   LOADED=$(own_name restore)
-  sql -d postgres -c "create database \"$LOADED\" template \"$1\" strategy file_copy" 2>"$WORK/errors" ||
+  sql -d "$ADMIN" -c "create database \"$LOADED\" template \"$1\" strategy file_copy" 2>"$WORK/errors" ||
     { REASON='The kept database could not be copied.'; explain "$WORK/errors"; give_up "$REASON"; }
   is_usable "$LOADED" || give_up "$REASON"
   facts_of "$LOADED" "$WORK/loaded" || detail 'not everything in it can be counted'
@@ -287,8 +287,8 @@ swap() {
   if [ "${3:-}" = only-copy ]; then _mark="'$ONLY_COPY'"; else _mark=null; fi
   _try=0
   while :; do
-    sql -d postgres -c "select count(pg_terminate_backend(pid)) from pg_stat_activity where datname in ('$LIVE', '$2') and pid <> pg_backend_pid()" >/dev/null 2>&1
-    if sql -d postgres >"$WORK/said" 2>&1 <<SQL; then return 0; fi
+    sql -d "$ADMIN" -c "select count(pg_terminate_backend(pid)) from pg_stat_activity where datname in ('$LIVE', '$2') and pid <> pg_backend_pid()" >/dev/null 2>&1
+    if sql -d "$ADMIN" >"$WORK/said" 2>&1 <<SQL; then return 0; fi
 begin;
 alter database "$LIVE" rename to "$1";
 alter database "$2" rename to "$LIVE";
@@ -303,11 +303,11 @@ SQL
   done
 }
 ONLY_COPY='There is no backup file of this one.'
-exists() { [ "$(sql -d postgres -c "select 1 from pg_database where datname = '$1'")" = 1 ]; }
+exists() { [ "$(sql -d "$ADMIN" -c "select 1 from pg_database where datname = '$1'")" = 1 ]; }
 
 go_live() {
   case ${1:-} in "$LIVE"_restore_[0-9]*) ;; *) give_up 'go-live needs the name of a prepared database.' ;; esac
-  wait_for_db 60 postgres && write_questions || give_up "$REASON"
+  wait_for_db 60 any && write_questions || give_up "$REASON"
   trap _tidy EXIT
   exists "$1" || give_up 'The prepared database is not there any more. Please start the restore again.'
   # A nightly backup that has just begun may finish first; one that begins now waits for the new database.
@@ -322,11 +322,13 @@ go_live() {
   _kept=${LIVE}_before_$(date -u +%Y%m%d_%H%M%S)
   swap "$_kept" "$1" "${2:-}" || give_up 'The databases could not be exchanged. Everything is as it was before.'
   tell kept "$_kept"
+  # What the last backups have said about damage was about that one.
+  ! grep -qF "$DAMAGED" "$NOTES/last-failure" 2>/dev/null || rm -f "${NOTES:?}/last-failure"
 }
 
 go_back() {
   case ${1:-} in "$LIVE"_before_[0-9]*) ;; *) give_up 'go-back needs the name of a kept database.' ;; esac
-  wait_for_db 60 postgres && write_questions || give_up "$REASON"
+  wait_for_db 60 any && write_questions || give_up "$REASON"
   trap _tidy EXIT
   exists "$1" || give_up 'The kept database is not there.'
   _failed=$(own_name restore)
@@ -371,12 +373,12 @@ kept() {
   for _db in $(removable); do
     _day=$(printf '%s' "${_db#"$LIVE"_before_}" | cut -c1-15 | tr _ -)
     _text="$_text${_text:+; }$(when "$(epoch_of "$_day")")"
-    _sum=$((_sum + $(sql -d postgres -c "select pg_database_size('$_db')")))
+    _sum=$((_sum + $(sql -d "$ADMIN" -c "select pg_database_size('$_db')")))
   done
   [ -z "$_text" ] || tell removable "$_text (together $(size "$_sum"))"
 }
 drop_kept() {
-  for _db in $(removable); do sql -d postgres -c "drop database \"$_db\"" && say "Removed: $_db"; done
+  for _db in $(removable); do sql -d "$ADMIN" -c "drop database \"$_db\"" && say "Removed: $_db"; done
 }
 
 case ${1:-} in
@@ -389,7 +391,7 @@ case ${1:-} in
   check) check "${2:-}" ;;
   go-live) go_live "${2:-}" "${3:-}" ;;
   go-back) go_back "${2:-}" ;;
-  drop) drop_own "${2:-}" ;;
+  drop) find_admin || find_admin; drop_own "${2:-}" ;;
   carry-over) carry_over "${2:-}" ;;
   kept) kept ;;
   drop-kept) drop_kept ;;

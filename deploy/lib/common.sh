@@ -279,31 +279,46 @@ db_wait() {
   return 1
 }
 
+# docker_exec <seconds> <arguments of docker exec>...: never without a limit. If the container stops or starts at that very
+# moment, there may be no answer at all, ever (seen with Docker 25.0.5).
+docker_exec() { timeout --foreground -k 5 "$1" docker exec "${@:2}"; }
+
 # inside <container> <command>...: what the command prints in there, if it ends well. Docker writes complaints of its own,
 # such as "cannot exec in a stopped container", to the same place.
 inside() {
   local out
-  out=$(docker exec "$@" 2>/dev/null) && printf '%s\n' "$out"
+  out=$(docker_exec 60 "$@" 2>/dev/null) && printf '%s\n' "$out"
 }
 
 # ask_database <database> <question>: the answer, or nothing if it cannot be asked.
 ask_database() { inside "$(container_of db)" psql -U writers_room -d "$1" -XtAc "$2"; }
+# ask_server <question>: the same if it is not about the data of the site. See find_admin in deploy/backup/lib.sh.
+ask_server() { ask_database postgres "$1" || ask_database template1 "$1"; }
 
 # data_state: Docker calls the database healthy as soon as it listens. With damage in the lists that it needs first, nobody
 # gets to the data of the site all the same. Prints
 #   open     they can be reached
 #   shut     they cannot, but the database can still take in a backup next to them
 #   broken   nobody gets in, or the whole database stops for a moment whenever somebody asks for them
-# or nothing, if the database is not running.
+# or nothing, if the database is not running or does not say anything.
 data_state() {
-  local out
+  local out code silent=0
   for _ in 1 2 3 4 5 6; do
     [ "$(state_of db)" = healthy ] || return
-    out=$(docker exec "$(container_of db)" psql -U writers_room -d writers_room -XtAc 'select 1' 2>&1) && { printf open; return; }
-    case "$out" in
+    out=$(docker_exec 30 "$(container_of db)" psql -U writers_room -d writers_room -XtAc 'select 1' 2>&1)
+    code=$?
+    case "$code $out" in
+      '0 '*) printf open; return ;;
+      124* | 137*) [ $((silent += 1)) -lt 2 ] || return ;; # nothing in time
       *PANIC:*'critical system index'*) break ;;
-      *'closed the connection'* | *'terminating connection'* | *'in recovery mode'* | *'starting up'* | *'shutting down'*) ;; # the same again?
-      *) [ "$(ask_database postgres 'select 1')" != 1 ] || { printf shut; return; } ;;
+      *'closed the connection'* | *'terminating connection'* | *'in recovery mode'* | *'starting up'* | *'shutting down'* | \
+        *'not yet accepting connections'*) ;; # the same again?
+      *)
+        if [ "$(ask_server 'select 1')" = 1 ]; then
+          # Asked once more: the first answer may have come from a moment that is over.
+          if [ "$(ask_database writers_room 'select 1')" = 1 ]; then printf open; else printf shut; fi
+          return
+        fi ;;
     esac
     sleep 5
   done
@@ -613,7 +628,7 @@ web_load() {
   for _ in 1 2 3 4 5; do
     id=$(container_of caddy)
     [ -n "$id" ] && is_running "$id" || return 1
-    quiet docker exec ${1:+-e "APP_ADDRESS=$1"} "$id" sh -c "$WEB_RELOAD" && return 0
+    quiet docker_exec 60 ${1:+-e "APP_ADDRESS=$1"} "$id" sh -c "$WEB_RELOAD" && return 0
     sleep 1 # it may have been started just now
   done
   return 1
@@ -742,7 +757,7 @@ _app_wait() {
     read -r status running restarts health <<<"$(inspect "$id" \
       '{{.State.Status}} {{.State.Running}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}')"
     # A container of an older version has no health check of its own.
-    if [ "$health" = none ] && [ "$running" = true ] && docker exec "$id" wget -q -O /dev/null http://127.0.0.1:3000/api/health 2>/dev/null; then
+    if [ "$health" = none ] && [ "$running" = true ] && docker_exec 30 "$id" wget -q -O /dev/null http://127.0.0.1:3000/api/health 2>/dev/null; then
       health=healthy
     fi
     answer=''
@@ -800,7 +815,7 @@ app_answers() {
   local path=$1 header headers=() out
   shift
   for header in "$@"; do headers+=(--header "$header"); done
-  out=$(timeout 30 docker exec "$(container_of app)" wget -S -O /dev/null -T 15 "${headers[@]}" "http://127.0.0.1:3000$path" 2>&1)
+  out=$(docker_exec 30 "$(container_of app)" wget -S -O /dev/null -T 15 "${headers[@]}" "http://127.0.0.1:3000$path" 2>&1)
   case "$out" in *HTTP/1.[01]' '*) out=${out#*HTTP/1.[01] } && printf '%s' "${out:0:3}" ;; *) printf 000 ;; esac
 }
 

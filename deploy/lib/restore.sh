@@ -28,7 +28,7 @@ last_restore() { sed -n "s/^$1=//p" "$LAST_RESTORE" 2>/dev/null; }
 restore_is_live() {
   docker_is_back
   db_wait 120
-  [ -n "$1" ] && [ "$(ask_database postgres "select oid from pg_database where datname = 'writers_room'")" = "$1" ]
+  [ -n "$1" ] && [ "$(ask_server "select oid from pg_database where datname = 'writers_room'")" = "$1" ]
 }
 
 # restore_go_live <database> <its number> [unless-written | only-copy]: exchanges the databases. 0 = it is live, and
@@ -44,7 +44,7 @@ restore_go_live() {
   else
     RESTORE_PROBLEM=${TOLD[problem]} RESTORE_REFUSED=${TOLD[refused]:-}
     restore_is_live "$2" || return 1
-    RESTORE_KEPT=$(ask_database postgres "select max(datname) from pg_database where datname like 'writers\\_room\\_before\\_%'")
+    RESTORE_KEPT=$(ask_server "select max(datname) from pg_database where datname like 'writers\\_room\\_before\\_%'")
   fi
 }
 # restore_carry_over: what does not go back in time goes along: the list of backups that the app shows, and versions that
@@ -135,7 +135,7 @@ restore_ends_update() {
 RESTORE_SKIPPED=() # their titles
 restore_skip() {
   local titles
-  titles=$(docker exec "$(container_of app)" node --import tsx src/cli.ts skip-unconverted 2> >(keep_lines)) && [ -n "$titles" ] || return 0
+  titles=$(docker_exec 300 "$(container_of app)" node --import tsx src/cli.ts skip-unconverted 2> >(keep_lines)) && [ -n "$titles" ] || return 0
   mapfile -t -O ${#RESTORE_SKIPPED[@]} RESTORE_SKIPPED <<<"$titles"
 }
 
@@ -167,6 +167,8 @@ restore_unchanged() {
   fi
   if [ "$problem" = "$HALF_WAY" ]; then
     say "The site is not running, as before. $problem" 'Go on with: ./writers-room update'
+    [ "${JOURNAL[result]:-}" != went-back ] ||
+      say 'If that does not help, do the same restore once more: it uses the version from before the update.'
   elif site_comes_up 20; then
     say 'The site is running.'
   else
@@ -237,6 +239,8 @@ restore_now() {
   problem=$APP_PROBLEM
   note '---- the app says:'
   docker logs --tail 200 "$(container_of app)" 2>&1 | keep_lines
+  # The next restore takes the version from before that update, see restore_after_update.
+  case "${JOURNAL[phase]:-}" in switched | going-back) journal result went-back ;; esac
   say "The app does not work with this backup. $problem" 'Going back to the data from before.'
   app_stop
   if ! backup_tool note restore.sh go-back "$RESTORE_KEPT" && restore_is_live "$RESTORE_NUMBER"; then
@@ -273,11 +277,18 @@ _database_usable() {
 
 # restore_into_new <file as typed>: sets the damaged files aside and puts the backup into a new, empty database.
 restore_into_new() {
-  local size volume="${PROJECT}_db-data"
+  local size volume="${PROJECT}_db-data" open=''
   case "$DB_PROBLEM" in *disk*full*) fail "The database does not start. $DB_PROBLEM Nothing was changed." "${ROOM_ADVICE[@]}" \
     'Then restart the server (reboot). Everything starts by itself.' ;; esac
-  say 'The database of this site cannot be used any more; its files seem to be damaged.' \
-    'The backup can be put into a new database. First a look at the backup.'
+  # Without a setting that it needs, a database does not start either.
+  check_settings existing quick || { REMARKS=() && show_settings; fail 'Nothing was changed. Correct the lines above, then do the restore again.'; }
+  if [ "$(data_state)" = open ]; then
+    open=1
+    say 'The site can still get to its data, but a part of this database is damaged, so no backup can be put in next to them.'
+  else
+    say 'The database of this site cannot be used any more; its files seem to be damaged.'
+  fi
+  say 'The backup can be put into a new database. First a look at the backup.'
   case "$1" in writers_room_before_*) fail 'The database with that name is in the same damaged files.' 'Nothing was changed. Name a file: ./writers-room backup list shows them.' ;; esac
   backup_locate "$1"
   TOOL_OPTIONS=("${FILE_OPTIONS[@]}")
@@ -290,7 +301,9 @@ restore_into_new() {
   fi
   RESTORE_ASIDE="$volume-damaged-$(date '+%Y%m%d-%H%M%S')"
   say '' 'If you go on, the site gets a new database with the contents of the backup. What was written after the backup was' \
-    "made is not in it. The damaged files stay on this server, in the Docker volume $RESTORE_ASIDE," \
+    'made is not in it.'
+  [ -z "$open" ] || say 'What is there now is saved in a file first, as far as it can still be read.'
+  say "The damaged files stay on this server, in the Docker volume $RESTORE_ASIDE," \
     'for somebody who knows Postgres and wants to try to read more out of them.' ''
   restore_ask
   restore_note when "$(date '+%F %T %z')" file "$1" made "$RESTORE_MADE" log "$LOG" result cut-off back ''
@@ -298,8 +311,15 @@ restore_into_new() {
 }
 
 restore_new_now() {
-  local further=() volume="${PROJECT}_db-data" helper=(docker run --rm --network none --user root --entrypoint sh)
+  local further=() way_back='' volume="${PROJECT}_db-data" helper=(docker run --rm --network none --user root --entrypoint sh)
   app_stop
+  if [ "$(data_state)" = open ]; then
+    say '' 'Making a backup of everything that can still be read.'
+    TOOL_OPTIONS=(-e UNTRIED_TOO=yes)
+    if backup_of_stopped_app before-restore; then way_back="./writers-room restore backups/${BACKUP_FILE##*/}"; else say "That did not work. $BACKUP_PROBLEM"; fi
+    TOOL_OPTIONS=()
+    restore_note back "$way_back"
+  fi
   steady compose stop db
   say '' 'Keeping the damaged files...'
   if ! { quiet docker volume create "$RESTORE_ASIDE" &&
@@ -318,9 +338,11 @@ restore_new_now() {
   fi
   TOOL_OPTIONS=()
   RESTORE_DATABASE=${TOLD[database]} RESTORE_NUMBER=${TOLD[number]}
+  restore_note number "$RESTORE_NUMBER" # by this, status sees whether the data are in the site
   restore_go_live "$RESTORE_DATABASE" "$RESTORE_NUMBER" || fail "$RESTORE_PROBLEM" 'Try the same command once more.' "$SEND_LOG"
+  restore_note result done # the data are in the site, whatever comes after this
   WHEN_ILL=restore_skip
-  quiet docker exec "$(container_of db)" psql -U writers_room -d postgres -c "drop database \"$RESTORE_KEPT\"" # the empty one
+  quiet docker_exec 300 "$(container_of db)" psql -U writers_room -d postgres -c "drop database \"$RESTORE_KEPT\"" # the empty one
   say 'Starting the site. If the backup comes from an older version, the app now brings it up to date.'
   if ! { bring_up && app_wait 1800 && web_back; }; then
     web_back
@@ -329,9 +351,9 @@ restore_new_now() {
   fi
   backup_no_copies
   restore_ends_update
-  restore_note result done
   say '' "Done. The site is running with the backup from $RESTORE_MADE, in a new database."
   restore_words
+  [ -z "$way_back" ] || say '' 'If this was a mistake, this puts back what could still be read before:' '' "  $way_back"
   address_remark
 }
 

@@ -424,12 +424,27 @@ SQL
 # sql <psql options>: plain output, stops at the first error.
 sql() { PGCONNECT_TIMEOUT=10 psql -qXAt -v ON_ERROR_STOP=1 "$@"; }
 
-# wait_for_db <seconds> [postgres]: after a restart of the server the database needs a moment. With "postgres" it does not
+# ADMIN: the database from which others are looked for, made, renamed and dropped. "postgres" is there for that. If just that
+# one is damaged, "template1" does as well; the site needs neither of them.
+ADMIN=postgres
+# find_admin: does it answer? If not, the next question goes to the other one. (Not at once: a damaged one can stop the whole
+# database for a moment.)
+find_admin() {
+  _answer=$(sql -d "$ADMIN" -c 'select 1' 2>&1) && return 0
+  if [ "$ADMIN" = postgres ]; then ADMIN=template1; else ADMIN=postgres; fi
+  return 1
+}
+
+# wait_for_db <seconds> [any]: after a restart of the server the database needs a moment. With "any" it does not
 # matter whether the data of the site can be opened: a backup can be loaded next to them if they are damaged.
 wait_for_db() {
   _until=$(($(ticks) + $1)) _said=''
   while :; do
-    _answer=$(sql -d "${2:-$LIVE}" -c 'select 1' 2>&1) && return 0
+    if [ -n "${2:-}" ]; then find_admin && return 0
+    elif _answer=$(sql -c 'select 1' 2>&1); then
+      find_admin || { sleep 3 && find_admin; } || : # if neither does, that comes out when a database is made
+      return 0
+    fi
     case $_answer in
       *'password authentication failed'*)
         REASON='The database does not accept the password POSTGRES_PASSWORD from the file .env. It must be the one that was there when the database was first started.'
@@ -441,7 +456,9 @@ wait_for_db() {
       REASON='The database does not answer.' _shut=''
       case $_answer in
         *'closed the connection'* | *'in recovery mode'* | *'critical system index'*) _shut=1 ;; # it stops as soon as somebody comes
-        *) sql -d postgres -c 'select 1' >/dev/null 2>&1 && _shut=1 ;; # it lets people in, but not to these data
+        *)
+          if sql -c 'select 1' >/dev/null 2>&1; then REASON=$DAMAGED # only to these data does it let people in
+          elif find_admin || find_admin; then _shut=1; fi ;; # it does let people in, but not to these data
       esac
       [ -z "$_shut" ] || REASON='The data of the site cannot be opened. Most likely a part of the database is damaged on the disk.'
       detail "$_answer"
@@ -509,13 +526,13 @@ drop_own() {
     "$LIVE"_check_[0-9]* | "$LIVE"_practice_[0-9]* | "$LIVE"_restore_[0-9]*) ;;
     *) detail "drop_own: $1 is not one of ours"; return 1 ;;
   esac
-  sql -d postgres -c "drop database if exists \"$1\" with (force)" 2>/dev/null
+  sql -d "$ADMIN" -c "drop database if exists \"$1\" with (force)" 2>/dev/null
 }
-databases() { sql -d postgres -c "select datname from pg_database where datname ~ '^${LIVE}_($1)_[0-9]{8}_[0-9]{6}' order by 1"; }
+databases() { sql -d "$ADMIN" -c "select datname from pg_database where datname ~ '^${LIVE}_($1)_[0-9]{8}_[0-9]{6}' order by 1"; }
 # kept_ones: the databases that were live before a restore and are not needed for ever, newest first. The newest of all always
 # stays, and so does one of which there is no backup file: it has a remark that says so, see swap in restore.sh.
 kept_ones() {
-  sql -d postgres -c "select datname from (select datname, shobj_description(oid, 'pg_database') as remark from pg_database
+  sql -d "$ADMIN" -c "select datname from (select datname, shobj_description(oid, 'pg_database') as remark from pg_database
     where datname ~ '^${LIVE}_before_[0-9]{8}_[0-9]{6}' order by 1 desc offset 1) as older where remark is null"
 }
 
@@ -533,7 +550,9 @@ drop_leftovers() {
 # proves a file: a listing of its contents does not notice that the end is missing.
 load() {
   _errors=$WORK/load.errors
-  if ! sql -d postgres -c "create database \"$2\" template template0" 2>"$_errors"; then
+  # The empty one that Postgres keeps for this may be damaged. Nobody would notice, and there is a second one.
+  if ! sql -d "$ADMIN" -c "create database \"$2\" template template0" 2>"$_errors" &&
+    ! sql -d "$ADMIN" -c "create database \"$2\" template template1" 2>>"$_errors"; then
     REASON='No test database could be created.'
   elif PGOPTIONS='-c synchronous_commit=off' step timeout -k 60 "${LIMIT:-7200}" \
     pg_restore --single-transaction --no-owner --no-privileges -d "$2" "$1" 2>"$_errors"; then
@@ -565,13 +584,16 @@ explain() {
     *'No space left on device'*) REASON='The disk of the server is full.' FAULT=server ;;
     *'I/O error'* | *'Input/output error'* | *'Read-only file system'*)
       REASON='The server cannot use its disk properly any more. The disk may be failing.' FAULT=server ;;
+    *'oo many open files'* | *'out of '*memory* | *'annot allocate memory'*)
+      REASON='The database could not do it at the moment.' FAULT=server ;;
     *'invalid page'* | *'could not read block'* | *'missing chunk number'* | *'invalid memory alloc request'* | *'data is corrupt'* | \
       *'corrupted page'* | *'unexpected zero page'* | *'could not access status of transaction'* | *'could not open file "base/'* | \
       *'could not open critical system index'*) REASON=$DAMAGED FAULT=server ;;
-    *'server closed the connection'* | *'could not connect'* | *'onnection refused'* | *'terminating connection'* | *'shutting down'* | *'starting up'* | *'in recovery mode'* | \
+    *'server closed the connection'* | *'could not connect'* | *'onnection refused'* | *'terminating connection'* | \
+      *'shutting down'* | *'starting up'* | *'in recovery mode'* | *'not yet accepting connections'* | \
       *'could not receive data from server'* | *'could not send data to server'*)
       REASON='The database was stopped or restarted in the middle of it.' FAULT=server ;;
-    *'connection to server'*' failed'* | *'could not translate host name'* | *'out of '*memory* | *'annot allocate memory'* | *'timed out'* | \
+    *'connection to server'*' failed'* | *'could not translate host name'* | *'timed out'* | \
       *'cache lookup failed'* | *'schema "pg_catalog" does not exist'*)
       REASON='The database could not do it at the moment.' FAULT=server ;;
     *'lock timeout'*) REASON='The database was busy with something else for too long.' FAULT=server ;;

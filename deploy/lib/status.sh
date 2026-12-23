@@ -25,6 +25,7 @@ cmd_status() {
     # The app knows before Docker does, which after a start gives it half an hour, and it can say what is wrong.
     [ "$service" != app ] || says=$(app_says)
     [ -z "$says" ] || state=unhealthy
+    if [ "$service $state$says" = 'app unhealthy' ] && [ "$(app_answers /api/health)" = 200 ]; then state=healthy; fi
     # And Docker calls the database healthy even if nobody gets to the data.
     if [ "$service $state" = 'db healthy' ]; then
       case "$(data_state)" in shut | broken) state=shut damaged=1 ;; esac

@@ -461,7 +461,11 @@ look_at_parts() {
     if [ -z "$id" ] || [ "$(inspect "$id" '{{index .Config.Labels "com.docker.compose.config-hash"}} {{.Image}}')" != "$hash $(image_id "$image")" ]; then
       CHANGED+=" $service"
     else
-      case "$(state_of "$service")" in healthy | running) ! lost_network "$id" || UNWELL+=" $service" ;; *) UNWELL+=" $service" ;; esac
+      # What Docker says about the app can be a minute old. UP is what the app itself has just said.
+      case "$service $(state_of "$service") $UP" in
+        *' healthy '* | *' running '* | 'app unhealthy works') ! lost_network "$id" || UNWELL+=" $service" ;;
+        *) UNWELL+=" $service" ;;
+      esac
     fi
   done <<<"$hashes"
   # It takes Docker a while to notice that the app complains, and it never notices that nobody gets a page.
@@ -645,6 +649,8 @@ update_go_back() {
   steady compose stop app
   if [ -n "${JOURNAL[old_db]}" ]; then quiet docker tag "${JOURNAL[old_db]}" "$(image_name db)"; fi
   if ! { bring_up db && db_wait 180; }; then update_stuck 'The database does not start.' "${DB_PROBLEM:-$(APP_PROBLEM='' && start_problem)}"; fi
+  # If nobody gets to the data, no version works with them, and nobody can find out what visitors may have written.
+  if [ -n "$visitors" ]; then case "$(data_state)" in shut | broken) update_stuck 'The data of the site cannot be opened.' "$DATA_ILL" ;; esac; fi
 
   if [ -n "${JOURNAL[backup]}" ] && [ "$(database_number)" != "${JOURNAL[number]}" ]; then
     say '  The new version had already changed the database, so the backup from just before is put back.'

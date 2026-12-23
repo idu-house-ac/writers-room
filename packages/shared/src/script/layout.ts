@@ -732,6 +732,21 @@ function isMove(value: unknown, count: number): value is Move {
   );
 }
 
+/** The ids of all line starts that some moves speak of. What makes no sense is left out, as in `replay`. */
+export function linesOf(moves: readonly unknown[], { segments, starts }: Layout): Set<string> {
+  const ids = new Set<string>();
+  const place = (id: string) => (id === '' ? segments.length : (starts.get(id)?.index ?? NaN));
+  for (const move of moves) {
+    if (!isMove(move, segments.length)) continue;
+    let room = segments.length;
+    for (const [from, until] of move.lines) {
+      const end = place(until);
+      for (let i = place(from); i < end && room; i++, room--) ids.add(segments[i]!.id);
+    }
+  }
+  return ids;
+}
+
 /** Put the segments in the order of the script: that of the text, changed by one move after the other. */
 function replay(segments: readonly Segment[], moves: readonly Move[], starts: ReadonlyMap<string, Segment>): readonly Segment[] {
   if (!moves.length) return segments;

@@ -202,7 +202,9 @@ backup_status() {
     remarks+=('The service that makes the nightly backups is not running. Start it with: ./writers-room settings')
   folders_in_use look ||
     remarks+=('The nightly backups go into another folder than "backups", because that one was renamed or deleted. Put this right with: ./writers-room settings')
-  for remark in "${remarks[@]}"; do warn "$remark"; done
+  for remark in "${remarks[@]}"; do
+    if data_damaged "$remark"; then warn "$remark" "$DATA_ADVICE"; else warn "$remark"; fi
+  done
 }
 
 # backup_check_settings: one line for every backup setting in .env that is wrong. The rules are in
@@ -297,6 +299,7 @@ cmd_backup() {
       esac
       say 'It is in the folder backups on this server.' ''
       backup_how_to_download "${TOLD[file]}"
+      ! data_damaged "${TOLD[problem]}" || say '' "$DATA_ADVICE"
       ;;
     list)
       say 'Backups on this server, the newest first:' ''

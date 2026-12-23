@@ -4,7 +4,7 @@
 # then updated again and again, with the accidents that happen on a real server in between. A second
 # folder plays GitHub. Nothing is fetched from the internet once the images are here.
 #
-#   deploy/test/update.test.sh             about half an hour, plus the time to build two images
+#   deploy/test/update.test.sh             about 40 minutes, plus the time to build two images
 #   KEEP=1 deploy/test/update.test.sh      leaves folder and containers behind for a look
 #
 # TEST_PROJECT, TEST_HTTP_PORT and TEST_HTTPS_PORT change names and ports, so that it can run next to
@@ -81,7 +81,8 @@ take_back() { git -C "$GITHUB" checkout -q "$HERE" -- "$@"; }
 good() { printf 'FROM %s/base:new AS %s\nLABEL test=%s' "$OFFLINE" "$PROJECT" "$1"; }
 broken() { printf 'FROM %s/base:new AS %s\nCOPY apps/server/src/broken.ts src/\nLABEL test=%s\nCMD ["node", "--import", "tsx", "src/broken.ts", "%s"]' "$OFFLINE" "$PROJECT" "$1" "$2"; }
 
-# cut_off <phase> [healthy]: starts an update and pulls the plug when it is in that phase and the app is stopped (or: works).
+# cut_off <phase> [started|healthy]: starts an update and pulls the plug when it is in that phase and the app is stopped (or:
+# has started; or: works).
 cut_off() {
   local worker there='' until=$((SECONDS + 300)) app
   (cd "$SERVER" && exec ./writers-room update) >"$WORK/cut" 2>&1 </dev/null &
@@ -89,7 +90,7 @@ cut_off() {
     sleep 0.1
     [ "$(phase)" = "$1" ] || continue
     app=$(docker inspect --format '{{.State.Running}} {{.State.Health.Status}}' "$(container app)" 2>/dev/null)
-    case "${2:-stopped} $app" in 'healthy true healthy') there=yes ;; healthy* | *' true '*) ;; *) there=yes ;; esac
+    case "${2:-stopped} $app" in 'healthy true healthy' | 'started true '*) there=yes ;; [!s]* | started* | *' true '*) ;; *) there=yes ;; esac
   done
   worker=$(cat "$SERVER/.writers-room/worker")
   kill -9 -- "-$worker" "$!" 2>/dev/null
@@ -113,6 +114,15 @@ power_is_back() {
 damage_the_database() {
   docker stop "$(container db)" >/dev/null
   docker run --rm --network none --volumes-from "$(container db)" "$OFFLINE/caddy:2" sh -c ': >/var/lib/postgresql/data/global/pg_control'
+  docker start "$(container db)" >/dev/null
+}
+# shut_the_database: it runs, but nobody gets to the data of the site, because the disk has lost what is needed first for that.
+shut_the_database() {
+  local file
+  file=$(sql "select pg_relation_filepath('pg_attribute_relid_attnum_index')")
+  docker stop "$(container db)" >/dev/null
+  docker run --rm --network none --volumes-from "$(container db)" "$OFFLINE/caddy:2" \
+    dd if=/dev/urandom of="/var/lib/postgresql/data/$file" bs=8192 seek=1 count=1 conv=notrunc 2>/dev/null
   docker start "$(container db)" >/dev/null
 }
 # restore <file>: with somebody who types the word.
@@ -521,7 +531,11 @@ spoil_a_script
 wr update
 check 'nothing goes back any more, whatever the new version reports' eval 'said "The new version is in its place." && quietly "Going back"'
 check 'and it runs' is "$(version)" 9
+# Docker takes a while to notice that the app complains, and another while to notice that this is over.
+for _ in $(seq 1 150); do [ "$(docker inspect --format '{{.State.Health.Status}}' "$(container app)")" != unhealthy ] || break; sleep 1; done
 sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
+wr status
+check 'the status says at once that all is well again' eval 'is "$STATUS" 0 && quietly "SOMETHING IS WRONG"'
 wr update
 check 'the next update finds everything in order' eval 'is "$STATUS" 0 && said "There was nothing to do." && site_works'
 
@@ -610,6 +624,20 @@ check 'then a backup may go first' eval 'is "$STATUS" 0 && said "in a new databa
 check 'the site works, with the version from before and with everything' eval 'site_works && is "$(version) $(titles)" "14 First Draft; Fourth Draft; Second Draft; Third Draft"'
 wr update
 check 'the one that did not start is not tried again without asking' eval 'is "$STATUS $(version)" "1 14" && said "nothing newer yet than the version that did not start"'
+
+part 'The power fails when a version that does not work has been started, and then nobody gets to the data'
+publish 'a broken version' "$(broken 8 stops)"
+check 'the plug was pulled' cut_off switched started
+FILE=$(sed -n 's/^backup=.*\///p' "$SERVER/.writers-room/journal")
+shut_the_database
+check 'the site is away' eval '! power_is_back 1'
+wr update
+check 'the next update does not leave it at the broken version' eval 'is "$STATUS" 1 && said "under \"The database does not start\""'
+restore "$FILE"
+check 'a restore cannot help that version either' eval 'is "$STATUS" 1 && said "do the same restore once more: it uses the version from before the update"'
+restore "$FILE"
+check 'the second one takes the version from before' eval 'is "$STATUS" 0 && site_works'
+check 'with everything' is "$(version) $(titles)" '14 First Draft; Fourth Draft; Second Draft; Third Draft'
 
 # ---- Settings ----
 

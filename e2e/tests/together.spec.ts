@@ -332,9 +332,10 @@ test('the line that somebody writes in stays where it is while a colleague adds 
   await olive.shows('Part 7 ends here. And so on.');
 });
 
-test('the window does not jump when a colleague moves the scene in it, but follows what one is writing', async ({ room }) => {
+test('the window does not jump when a colleague moves the scene in it, but follows what one is writing or selecting', async ({ room }) => {
   const names = [...'ABCDEFGHIJKLMN'];
-  const scenes = names.flatMap((name) => [`sceneHeading: INT. ROOM ${name} - DAY`, ...['One', 'Two', 'Three'].map((n) => `action: ${n} in ${name}. Somebody looks out of the window.`)]);
+  const lines = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+  const scenes = names.flatMap((name) => [`sceneHeading: INT. ROOM ${name} - DAY`, ...lines.slice(0, name === 'H' ? 10 : 3).map((n) => `action: ${n} in ${name}. Somebody looks out of the window.`)]);
   const { olive, ben } = await room({ script: scenes });
   const scroller = ben.page.locator('.paper-scroll');
   const topOf = async (line: Locator) => (await line.boundingBox())!.y - (await scroller.boundingBox())!.y;
@@ -344,13 +345,52 @@ test('the window does not jump when a colleague moves the scene in it, but follo
     await expect.poll(headings).toBe(expected);
     await ben.page.waitForTimeout(500);
   };
+  // This scene begins above the window. Once it has gone, there is a page break for a moment, but further up later.
+  await (await ben.line('INT. ROOM H')).evaluate((heading) => heading.scrollIntoView({ block: 'start' }));
+  await scroller.evaluate((area) => area.scrollBy(0, 30));
+  await ben.click('Two in H.');
+  const below = await ben.line('INT. ROOM I');
+  const was = await topOf(below);
+  await olive.moveScene('ROOM H', 'ROOM B');
+  await order('AHBCDEFGIJKLMN');
+  expect(Math.abs((await topOf(below)) - was)).toBeLessThanOrEqual(1);
+
+  // Now it goes past the scene that he is in. It is the longer one of the two, but his has not been moved.
+  await olive.moveScene('ROOM H', 'ROOM K');
+  await order('ABCDEFGIJHKLMN');
+  const his = await ben.line('Two in K.');
+  await his.evaluate((line) => line.scrollIntoView({ block: 'end' }));
+  await ben.click('Two in K.');
+  const height = await topOf(his);
+  await olive.moveScene('ROOM H', 'ROOM L');
+  await order('ABCDEFGIJKHLMN');
+  expect(Math.abs((await topOf(his)) - height)).toBeLessThanOrEqual(1);
+  await olive.moveScene('ROOM H', 'ROOM B');
+  await order('AHBCDEFGIJKLMN');
+
+  // What he is selecting with the mouse stays where the mouse is.
+  const first = await ben.line('One in F.');
+  await first.evaluate((line) => line.scrollIntoView({ block: 'center' }));
+  const { x, y } = (await first.boundingBox())!;
+  const { mouse } = ben.page;
+  await mouse.move(x + 1, y + 8);
+  await mouse.down();
+  await mouse.move(x + 80, y + 40, { steps: 5 });
+  await olive.moveScene('ROOM F', 'ROOM K');
+  await order('AHBCDEGIJFKLMN');
+  await mouse.move(x + 80, y + 72, { steps: 5 });
+  await mouse.up();
+  const selected = await ben.page.evaluate(() => getSelection()!.toString().split('\n').filter(Boolean));
+  expect(selected).toEqual(['One in F. Somebody looks out of the window.', 'Two in F. Somebody looks out of the window.', expect.stringMatching(/^Three/)]);
+
+  // This one is in it as a whole.
   const mine = await ben.line('Two in D.');
   await mine.evaluate((line) => line.scrollIntoView({ block: 'center' }));
   await ben.click('Two in D.');
   const above = await ben.line('INT. ROOM C');
   const before = await topOf(above);
   await olive.moveScene('ROOM D', 'ROOM L');
-  await order('ABCEFGHIJKDLMN');
+  await order('AHBCEGIJFKDLMN');
   expect(Math.abs((await topOf(above)) - before)).toBeLessThanOrEqual(1);
   await expect(mine).not.toBeInViewport();
   // His caret has gone along, and once he writes, he sees where.
@@ -362,9 +402,24 @@ test('the window does not jump when a colleague moves the scene in it, but follo
   const typing = ben.type(' It has been raining for days, and nobody knows when it will stop.');
   await olive.moveScene('ROOM D', 'ROOM F');
   await typing;
-  await order('ABCEDFGHIJKLMN');
+  await order('AHBCEGIJDFKLMN');
   expect(Math.abs((await topOf(mine)) - there)).toBeLessThanOrEqual(1);
   await olive.shows('Two in D. Somebody looks out of the window. It rains. It has been raining for days, and nobody knows when it will stop.');
+});
+
+test('a new line can be begun below the one that a colleague is still writing', async ({ room }) => {
+  const { olive, ben } = await room();
+  await olive.click('The door chimes');
+  const writing = olive.type(' Somebody walks to the window and looks out for him, but the street is empty.');
+  await ben.shows('Somebody walks');
+  await ben.click('The door chimes');
+  await ben.page.waitForTimeout(300);
+  await ben.page.keyboard.press('Enter');
+  await ben.type('Then the lights go out.');
+  await writing;
+  const line = SCRIPT.find((l) => l.startsWith('action: The door chimes'))!;
+  const expected = withLines(SCRIPT, line, 'action: Then the lights go out.').map((l) => (l === line ? `${l} Somebody walks to the window and looks out for him, but the street is empty.` : l));
+  for (const page of [olive, ben]) await page.reads(expected);
 });
 
 test('lines that are dragged with the mouse take along what a colleague is writing in them', async ({ room }) => {

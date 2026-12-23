@@ -175,23 +175,25 @@ If it does not work:
 
 ### The database does not start
 
-This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS AGAIN AND AGAIN`, or that it `RUNS, BUT NOBODY GETS TO THE DATA`, and neither `./writers-room settings` nor a restart of the server (`reboot`) helps. Then its files are most likely damaged, for example after a power failure.
+This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS AGAIN AND AGAIN`, or that it `RUNS, BUT NOBODY GETS TO THE DATA`, and neither `./writers-room settings` nor a restart of the server (`reboot`) helps. Then its files are most likely damaged, for example after a power failure. The same steps help if the site still runs, but a command says that `a part of the database is damaged on the disk`.
 
 1. Look at the line `Disk` in the status. If it says `FULL`, that is the reason, and nothing is damaged: [make room](deploy.md#the-disk-is-nearly-full).
 
-2. Ask the person who looks after the program first, if you can. What was written after the last backup is only in the damaged files, and somebody who knows Postgres may be able to read it.
+2. If the site still runs, ask everybody to close it, and make a backup (`./writers-room backup`). If you see `Backup done`, everything is in that file, and you can go on with step 4.
 
-3. Otherwise put the newest backup in, with the same command as always:
+3. If no backup can be made any more, ask the person who looks after the program first, if you can. What was written after the last one is only in the damaged files then, and somebody who knows Postgres may be able to read it.
+
+4. Put the newest backup in, with the same command as always:
 
    ```bash
    ./writers-room restore backups/FILE
    ```
 
-   It finds out by itself what is still possible, reads the backup completely to see whether it is good, and asks for the word `RESTORE`. If it asks whether to go on without a backup of the present state, type `yes`: there can be none.
+   It finds out by itself what is still possible, reads the backup completely to see whether it is good, and asks for the word `RESTORE`. If it asks whether to go on without a backup of the present state, type `yes`: a complete one cannot be made any more, and the damaged data stay on the server.
 
    If it says `Finish it first with: ./writers-room update`, do that. If the update cannot go on either, use the command above once more; from then on it may go first.
 
-4. You see `Done.` and the site works again, with everything up to the moment of that backup. Everybody signs in again.
+5. You see `Done.` and the site works again, with everything up to the moment of that backup. Everybody signs in again.
 
 The damaged data stay on the server. If they are still in the same database, the last lines on the screen say so, and [What a restore leaves behind](#what-a-restore-leaves-behind) tells how to remove them. If the site got a new database, the damaged files are in a Docker volume and take up as much room as the database. The screen has shown its name; it contains the word `damaged`, and `docker volume ls` shows it again. When nobody needs it any more, this removes it:
 

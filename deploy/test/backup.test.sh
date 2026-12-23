@@ -86,10 +86,11 @@ app_is_up() { [ "$(docker inspect --format '{{.State.Health.Status}}' "$(contain
 # box <arguments>...: a container that sees the backups, for files that only root may read.
 box() { docker run --rm --network none -v "$SERVER/backups:/backups" -v "$WORK:/work" "$POSTGRES" "$@"; }
 
-# spoil <zero|urandom> <table or index> <page>...: the disk has lost these pages of it while the server was off.
+# spoil <zero|urandom> <table or index> <page>...: the disk has lost these pages of it while the server was off. The table can
+# also be named by its file (base/...).
 spoil() {
-  local with=$1 file
-  file=$(sql "select pg_relation_filepath('$2')")
+  local with=$1 file=$2
+  [[ $file == base/* ]] || file=$(sql "select pg_relation_filepath('$2')")
   shift 2
   docker stop "$(container db)" >/dev/null
   # shellcheck disable=SC2016
@@ -124,7 +125,7 @@ part 'Preparing'
 remove_containers
 for name in "$POSTGRES" caddy:2-alpine restic/restic:0.20.0; do docker image inspect "$name" >/dev/null 2>&1 || docker pull -q "$name" >/dev/null || exit 1; done
 mkdir -p "$SERVER/apps/server" "$WORK/standin" "$WORK/shim" "$WORK/elsewhere"
-cp -R "$REPO/writers-room" "$REPO/deploy" "$REPO/docker-compose.prod.yml" "$SERVER/"
+cp -R "$REPO/writers-room" "$REPO/deploy" "$REPO/docker-compose.prod.yml" "$REPO/.env.example" "$SERVER/"
 cp -R "$REPO/apps/server/migrations" "$SERVER/apps/server/"
 
 # The settings have awkward characters in the password and some mistakes in the lines for the backups.
@@ -241,6 +242,19 @@ check 'the other window says that nothing was changed' grep -q 'Stopped. Nothing
 check 'which is true' is "$(titles) $(databases restore)" "$BEFORE 0"
 exec 8>&-
 
+part 'A question that Docker never answers'
+# Docker 25 does that when it is asked for a container that is just between two starts.
+mkdir "$WORK/silent"
+cat >"$WORK/silent/docker" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = exec ] && mkdir "$WORK/silent/asked" 2>/dev/null; then exec sleep 1000; fi
+exec "$(command -v docker)" "\$@"
+EOF
+chmod +x "$WORK/silent/docker"
+PATH="$WORK/silent:$PATH" wr '' status
+check 'nothing waits for it for ever' [ -d "$WORK/silent/asked" ]
+check 'and it is asked again' grep -q 'Database  *running since' "$WORK/out"
+
 part 'A mistake in .env, and a folder that was renamed'
 cp -p "$SERVER/.env" "$WORK/env"
 echo "SMTP_PASS='no quote at the end" >>"$SERVER/.env"
@@ -336,12 +350,13 @@ sql "insert into snapshots (project_id, content_hash, name, kind) select id, 'x'
 wr RESTORE restore "$KEPT"
 check 'so does the kept database, without any file' is "$STATUS $(titles)" '0 First script; typed at the last moment; Written later'
 check 'what a browser has handed in since then comes along' eval 'said "words that browsers had handed in since then (1)" && is "$(sql "select name from snapshots")" "Own copy of Person 1"'
-# The services do not wait for the app: one of them has noted something before the list of backups was taken along.
-NOTED=$(sql 'select count(*) from backup_runs')
-sql "insert into backup_runs (finished_at, ok, kind, message) values (now(), true, 'check', 'noted at that moment')"
+# The same moment once more, as if one of the services had noted something before the list of backups was taken along.
+NOTED=$(psql_in "$(kept)" -c 'select count(*) from backup_runs')
+sql "delete from backup_runs; insert into backup_runs (finished_at, ok, kind, message) values
+  ('2020-01-01', true, 'nightly', 'noted long ago'), (now(), true, 'check', 'noted at that moment')"
 with_functions "backup_tool note restore.sh carry-over $(kept)"
 check 'and what has been noted since the exchange stays in the list of backups' \
-  is "$(sql "select count(*) || ' ' || count(*) filter (where message = 'noted at that moment') from backup_runs")" "$((NOTED + 1)) 1"
+  is "$(sql "select count(*) || ' ' || string_agg(message, '; ') filter (where message like 'noted%') from backup_runs")" "$((NOTED + 1)) noted at that moment"
 
 part 'A backup with which the app does not start'
 BEFORE=$(titles)
@@ -535,6 +550,34 @@ cp -p "$WORK/env" "$SERVER/.env"
 with_functions backup_apply_settings
 check 'when it is switched off, the app does not speak of it any more' is "$(sql "select count(*) from backup_runs where kind in ('copy', 'check')")" 0
 
+part 'Damaged spots in an index, and in what only Postgres itself uses'
+write 'In the last backup'
+spoil urandom projects_pkey 0
+spoil urandom base/4/1249 10 # the pattern for new databases
+spoil urandom base/5/2659 1  # the database "postgres", from which others are made
+wr '' backup
+check 'a backup is made all the same' is "$STATUS" 0
+check 'with a word about the damage' said 'under "The database does not start"'
+GOOD=$(newest)
+wr RESTORE restore "$GOOD"
+check 'and can be put back' eval 'is "$STATUS" 0 && app_is_up'
+write 'Only on the site'
+check 'with everything, and with a new index' eval 'case "$(titles)" in *"In the last backup"*"Only on the site"*) ;; *) false ;; esac'
+
+part 'So many of them that no other database can be made'
+spoil urandom base/1/2659 1 # the second pattern, "template1"
+wr '' backup
+check 'no backup can be made, and the reason is the true one' eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
+wr RESTORE restore "$GOOD"
+check 'the backup is put into a new one' eval 'is "$STATUS" 0 && app_is_up && said "in a new database."'
+check 'without what is newer' eval 'case "$(titles)" in *"Only on the site"*) false ;; *"In the last backup"*) ;; *) false ;; esac'
+check 'what could still be read was saved first' eval 'said "this puts back what could still be read before" && said "restore backups/$(basename "$(newest)")"'
+wr '' status
+check 'the status knows that it is in the site' said 'was put into the site.'
+check 'and speaks no more of damage' eval '! said "damaged on the disk"'
+wr RESTORE restore "$(newest)"
+check 'and can be put back' eval 'is "$STATUS" 0 && case "$(titles)" in *"Only on the site"*) ;; *) false ;; esac'
+
 part 'A damaged spot that stops the whole database whenever somebody asks for the data'
 spoil zero pg_class "$(sql "select split_part(trim('()' from ctid::text), ',', 1) from pg_class where relname = 'pg_class_oid_index'")"
 wr RESTORE restore "backups/${NEWEST##*/}"
@@ -550,6 +593,11 @@ check 'the commands name the part of the runbook that helps' eval 'is "$STATUS" 
 wr '' status
 check 'status uses the words that are written there' said 'STOPS AND STARTS AGAIN AND AGAIN'
 check 'and still knows the backups' said '  Last backup     '
+cp -p "$SERVER/.env" "$WORK/env"
+sed -i '/^POSTGRES_PASSWORD=/d' "$SERVER/.env"
+wr RESTORE restore "backups/${NEWEST##*/}"
+check 'without a setting that it needs, the files are not to blame' eval 'is "$STATUS" 1 && said "POSTGRES_PASSWORD" && said "Nothing was changed." && ! said damaged'
+cp -p "$WORK/env" "$SERVER/.env"
 wr RESTORE restore "backups/${NEWEST##*/}"
 check 'the backup is put into a new one' said 'in a new database.'
 check 'and the site works' eval 'is "$STATUS" 0 && app_is_up'

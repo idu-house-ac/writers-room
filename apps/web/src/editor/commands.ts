@@ -4,6 +4,7 @@ import { Selection, TextSelection, type Command, type EditorState, type Transact
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model';
 import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
+import { wasAtEnd } from './sync/binding';
 
 export interface BlockInfo {
   type: ElementType;
@@ -83,7 +84,7 @@ export function setElement(type: ElementType): Command {
 /**
  * Enter:
  *  - empty block: convert it in place (EMPTY_ENTER_TARGET), or add a new action line after an action
- *  - cursor at the end: new block of the element's `enterTo` type
+ *  - cursor at the end, or where that was before a colleague wrote on: new block of the element's `enterTo` type
  *  - cursor inside: split; the second half keeps the element type
  * Selected text goes first, as in every other editor.
  */
@@ -98,7 +99,7 @@ export function enterCommand(profile: FormatProfile): Command {
       const target = EMPTY_ENTER_TARGET[block.type];
       if (target !== block.type) convertInPlace(tr, block, target);
       else insertBlockAfter(tr, block, target);
-    } else if (atLogicalEnd(block)) {
+    } else if (atLogicalEnd(block) || wasAtEnd(state)) {
       insertBlockAfter(tr, block, profile.elements[block.type].enterTo);
     } else {
       tr.split(tr.selection.from);

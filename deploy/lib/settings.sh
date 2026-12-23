@@ -260,7 +260,7 @@ database_accepts_password() {
   [ "$(state_of db)" = healthy ] || return 0
   id=$(container_of db)
   # Through the container's own network address: from "localhost" the database lets anybody in.
-  ! PGPASSWORD=$(setting POSTGRES_PASSWORD) docker exec -e PGPASSWORD "$id" sh -c \
+  ! PGPASSWORD=$(setting POSTGRES_PASSWORD) docker_exec 30 -e PGPASSWORD "$id" sh -c \
     'psql -h "$(hostname -i | cut -d" " -f1)" -U writers_room -d postgres -XtAc "select 1"' 2>&1 | grep -q 'password authentication failed'
 }
 
@@ -488,7 +488,7 @@ app_remarks() {
 mail_check() {
   local out
   [ -n "$(setting SMTP_HOST)" ] || return 0
-  out=$(timeout 90 docker exec "$(container_of app)" node --import tsx src/cli.ts check-mail 2>&1 </dev/null | grep '^The\(re\| mail server\) \|^No encrypted' | head -n 1)
+  out=$(docker_exec 90 "$(container_of app)" node --import tsx src/cli.ts check-mail 2>&1 </dev/null | grep '^The\(re\| mail server\) \|^No encrypted' | head -n 1)
   case "$out" in
     '') ;; # a version that cannot do this yet
     *' accepts SMTP_USER and SMTP_PASS.' | *' answers.')

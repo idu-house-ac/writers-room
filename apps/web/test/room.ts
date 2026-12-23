@@ -9,7 +9,7 @@ import { Pen, ScriptDoc, isUntidy, runsText, tidy, type MarkName, type ScriptLin
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
 import { moveSelected, pasteLines } from '../src/editor/clipboard';
 import { baseExtensions } from '../src/editor/elements';
-import { ScriptBinding, scriptSyncPlugin } from '../src/editor/sync/binding';
+import { ScriptBinding, scriptSyncPlugin, wasAtEnd } from '../src/editor/sync/binding';
 import { FROM_SCRIPT, lineIdsPlugin } from '../src/editor/sync/ids';
 import { allLines } from '../src/editor/sync/lines';
 import { ScriptUndo } from '../src/editor/sync/undo';
@@ -62,6 +62,8 @@ export class Person {
   clock = 0;
   /** A caret or a selection that the browser has not told the editor of yet. */
   selecting: (() => void) | null = null;
+  /** The lines that somebody had moved when the page changed the last time. */
+  moved: ReadonlySet<string> = new Set();
 
   constructor(
     readonly name: string,
@@ -75,7 +77,7 @@ export class Person {
       this.selecting = null;
       selecting?.();
     };
-    this.binding = new ScriptBinding(this.script, { now: () => this.clock, hear });
+    this.binding = new ScriptBinding(this.script, { now: () => this.clock, hear, steady: (_host, work, _next, _isTyping, moved) => ((this.moved = moved), work()) });
     this.undo = new ScriptUndo(this.binding);
     this.view = new TestView([lineIdsPlugin(this.binding.cutState), scriptSyncPlugin(this.binding)]);
     this.binding.flush();
@@ -134,7 +136,7 @@ export class Person {
   goTo(row: number, offset: number, toRow = row, toOffset = offset): void {
     const at = (r: number, o: number) => this.lines[r]!.pos + 1 + o;
     this.view.focused = true;
-    this.binding.stay();
+    this.binding.stay(this.state);
     this.view.dispatch(this.state.tr.setSelection(TextSelection.create(this.state.doc, at(row, offset), at(toRow, toOffset))));
   }
 
@@ -147,7 +149,7 @@ export class Person {
     const tr = this.state.tr;
     if (!tr.selection.empty) tr.deleteSelection();
     const { $from } = tr.selection;
-    if ($from.parentOffset === $from.parent.content.size) {
+    if ($from.parentOffset === $from.parent.content.size || wasAtEnd(this.state)) {
       const after = $from.after(1);
       tr.insert(after, schema.nodes.line!.create({ element: $from.parent.attrs.element === 'sceneHeading' ? 'action' : $from.parent.attrs.element }));
       tr.setSelection(TextSelection.create(tr.doc, after + 1));

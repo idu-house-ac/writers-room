@@ -218,6 +218,75 @@ describe('two people in one script', () => {
     expect(ann.lines).toEqual(ben.lines);
   });
 
+  describe('Enter at the end of a line in which a colleague is still writing', () => {
+    const start = () => {
+      const { room, ann, ben } = two(['1', 'It rains.'], ['2', 'Next.']);
+      /** What Ann adds at the end, bit by bit, with this in between. */
+      const around = (work: () => void) => {
+        ann.goTo(0, ann.lines[0]!.text.length);
+        ann.type(' She walks t');
+        room.settle();
+        work();
+        ann.type('o');
+        room.settle();
+        // This is still on its way when Ben presses Enter.
+        ann.type(' the w');
+        ben.enter();
+        room.settle();
+        ben.type('Ben is here.');
+        ann.type('indow.');
+        room.settle();
+        expect(ben.lines).toEqual(ann.lines);
+        return room.text;
+      };
+      return { room, ann, ben, around };
+    };
+
+    it('begins a new line below all of it', () => {
+      const { ben, around } = start();
+      expect(around(() => ben.goTo(0, 21))).toBe('It rains. She walks to the window. / Ben is here. / Next.');
+    });
+
+    it('also when that began while he was finishing his own words there', () => {
+      const { room, ben, around } = start();
+      ben.goTo(0, 9);
+      ben.type(' Hard');
+      room.settle();
+      expect(around(() => ben.type('.'))).toBe('It rains. Hard. She walks to the window. / Ben is here. / Next.');
+    });
+
+    it('also when the line was still empty', () => {
+      const { room, ann, ben, around } = start();
+      ann.goTo(0, 0, 0, 9);
+      ann.backspace();
+      room.settle();
+      ben.goTo(0, 0);
+      expect(around(() => expect(ben.picture).toBe('| She walks t / Next.'))).toBe(' She walks to the window. / Ben is here. / Next.');
+    });
+
+    it.each<[string, (ben: Person) => void]>([
+      ['clicked', (ben) => ben.goTo(0, 9)],
+      ['used a key that leaves the caret where it is', (ben) => ben.binding.stay(ben.state)],
+    ])('splits the line where he has %s since', (_what, choose) => {
+      const { ben, around } = start();
+      ben.goTo(0, 9);
+      expect(around(() => choose(ben))).toBe('It rains. / Ben is here. She walks to the window. / Next.');
+    });
+
+    it('splits off a line that has been joined to it since', () => {
+      const { room, ann, ben } = start();
+      ben.goTo(0, 9);
+      ann.goTo(1, 0);
+      ann.backspace();
+      room.settle();
+      expect(ben.picture).toBe('It rains.|Next.');
+      ben.enter();
+      room.settle();
+      expect(ben.picture).toBe('It rains. / |Next.');
+      expect(room.text).toBe('It rains. / Next.');
+    });
+  });
+
   it('both press Enter at the same place, or join the same line', () => {
     const { room, ann, ben } = two(['1', 'hello world'], ['2', ' again']);
     ann.goTo(0, 5);
@@ -455,6 +524,40 @@ describe('moving scenes', () => {
     expect(room.text.split(' / ').filter((t) => t === 'INT. C')).toHaveLength(1);
     expect(room.text.split(' / ')).toHaveLength(6);
     expect(ann.lines).toEqual(ben.lines);
+  });
+
+  it('a page knows which lines have been moved, and which have only made room', () => {
+    const { room, ann, ben } = scenes();
+    ann.dragScene(0, 'b1');
+    room.settle();
+    expect(room.text).toBe('INT. B / in b / INT. A / in a / INT. C / in c');
+    expect([...ben.moved]).toEqual(['a', 'a1']);
+    ben.goTo(5, 4);
+    ben.type('!');
+    room.settle();
+    expect([...ann.moved]).toEqual([]);
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('INT. A / in a / INT. B / in b / INT. C / in c!');
+    expect([...ben.moved]).toEqual(['a', 'a1']);
+    ann.paste(4, ann.cut(2, 2));
+    room.settle();
+    expect(room.text).toBe('INT. A / in a / INT. C / in c! / INT. B / in b');
+    expect([...ben.moved]).toEqual(['b', 'b1']);
+  });
+
+  it('moves that make no sense stop nobody', () => {
+    const { room, ann, ben } = scenes();
+    room.doc.getArray('moves').push([null, 7, { at: 1 }, { at: 2, lines: [['a']], after: '' }, { at: 3, lines: [['a', 'nowhere'], ['c', 'b'], ['nowhere', '']], after: 'nowhere' }]);
+    for (const p of [ann, ben]) p.connect();
+    room.settle();
+    expect([...ben.moved]).toEqual([]);
+    ann.goTo(5, 4);
+    ann.type('!');
+    ann.dragScene(2, null);
+    room.settle();
+    expect(room.text).toBe('INT. B / in b / INT. A / in a / INT. C / in c!');
+    expect([...ben.moved]).toEqual(['b', 'b1']);
   });
 
   it.each([[5, 9], [9, 5]])('a line that is cut while a colleague drags its scene is there once when it is pasted (%i, %i)', (a, b) => {

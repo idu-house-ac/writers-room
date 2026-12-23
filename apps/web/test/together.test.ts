@@ -273,6 +273,12 @@ describe('two people in one script', () => {
       expect(around(() => choose(ben))).toBe('It rains. / Ben is here. She walks to the window. / Next.');
     });
 
+    it('or where he has removed something of hers behind the caret', () => {
+      const { ben, around } = start();
+      ben.goTo(0, 9);
+      expect(around(() => ben.view.dispatch(ben.state.tr.delete(10, 11)))).toBe('It rains. / Ben is here.She walks to the window. / Next.');
+    });
+
     describe('that she goes on with while he clicks', () => {
       /** She writes on until `later` ms before he clicks behind "It rains. She". */
       const click = (later: number, choose: (ben: Person) => void = (ben) => ben.click(0, 13)) => {
@@ -352,6 +358,18 @@ describe('two people in one script', () => {
         expect(room.text).toBe('It rains.Ne / xt. / Next.');
       });
 
+      it('nor in front of what he has just written there himself, while she writes somewhere else', () => {
+        const { room, ann, ben } = start();
+        ben.goTo(0, 9);
+        ann.goTo(1, 5);
+        ann.type('!');
+        room.settle();
+        ben.type(' Hard.');
+        ben.click(0, 9);
+        ben.enter();
+        expect(ben.picture).toBe('It rains. / | Hard. / Next.!');
+      });
+
       it('nor in his own words, or in a script that has only just arrived', () => {
         const { room, ben } = start();
         ben.goTo(0, 9);
@@ -385,9 +403,12 @@ describe('two people in one script', () => {
       expect(text).toBe('It rains. She walks to the window. / Ben is here. / Next.');
     });
 
-    it('also when he had selected the last word to write another one', () => {
+    it.each([
+      ['forwards', 3, 9],
+      ['backwards', 9, 3],
+    ])('also when he had selected the last word %s to write another one', (_how, from, to) => {
       const { ben, around } = start();
-      ben.goTo(0, 3, 0, 9);
+      ben.goTo(0, from, 0, to);
       expect(around(() => ben.type('snows.'))).toBe('It snows. She walks to the window. / Ben is here. / Next.');
     });
 
@@ -400,6 +421,65 @@ describe('two people in one script', () => {
       ben.enter();
       room.settle();
       expect(room.text).toBe('It  / She walks');
+    });
+
+    it.each<[string, (room: Room, ann: Person, ben: Person) => void]>([
+      ['the line goes and returns', (room, ann, ben) => (ben.goTo(0, 9, 0, 2), ann.cut(0), room.settle(), ann.undo.undo(ann.state))],
+      ['the line goes in which he had begun', (_room, ann, ben) => (ben.goTo(1, 5, 0, 2), ann.cut(1))],
+      [
+        'that line is gone when he takes back what he has done with it',
+        (room, ann, ben) => (ben.goTo(1, 5, 0, 2), ben.mark('bold'), room.settle(), ben.undo.pause(), ann.cut(1), room.settle(), ben.undo.undo(ben.state)),
+      ],
+    ])('nor when he had selected backwards from there, and %s', (_what, act) => {
+      const { room, ann, ben } = start();
+      act(room, ann, ben);
+      room.settle();
+      expect(ben.picture).toMatch(/^It\| rains\./);
+      ben.enter();
+      expect(ben.picture).toMatch(/^It \/ \| rains\./);
+    });
+
+    it.each<[string, (ben: Person) => void]>([
+      ['written', (ben) => ben.type(' hard')],
+      ['removed all that was behind it', (ben) => ben.view.dispatch(ben.state.tr.delete(3, 10))],
+    ])('nor when Undo has put him back into the middle, where he had %s', (_what, act) => {
+      const { room, ben } = start();
+      ben.goTo(0, 2);
+      act(ben);
+      room.settle();
+      ben.undo.undo(ben.state);
+      expect(ben.picture).toBe('It| rains. / Next.');
+      ben.enter();
+      expect(ben.picture).toBe('It / | rains. / Next.');
+    });
+
+    it('nor when his selection does not go that far any more, because she has taken back what she had erased in it', () => {
+      const { room, ann, ben } = two(['1', 'It rains.'], ['2', 'Mine is here.'], ['3', 'Next.']);
+      ann.goTo(1, 5, 1, 8);
+      ann.backspace();
+      room.settle();
+      ben.goTo(0, 0, 1, 10);
+      ann.undo.undo(ann.state);
+      room.settle();
+      ben.type('New.');
+      expect(ben.picture).toBe('New.|is here. / Next.');
+      ben.enter();
+      room.settle();
+      expect(room.text).toBe('New. / is here. / Next.');
+    });
+
+    it('but it is, when the end of the line above is all that is left of his selection', () => {
+      const { room, ann, ben } = two(['1', 'It rains.'], ['2', 'Mine is here.'], ['3', 'Next.']);
+      ben.goTo(1, 13, 0, 9);
+      ann.cut(1);
+      room.settle();
+      expect(ben.picture).toBe('It rains.| / Next.');
+      ann.goTo(0, 9);
+      ann.type(' She walks');
+      room.settle();
+      ben.enter();
+      room.settle();
+      expect(room.text).toBe('It rains. She walks /  / Next.');
     });
 
     it('also when his own line has been taken out, and he waits at the end of the one above', () => {

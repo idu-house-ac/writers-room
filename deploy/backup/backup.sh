@@ -28,7 +28,7 @@ LIMIT=7200 # seconds one step may take before it counts as stuck
 # nothing to back up yet, 4 = failed as well, but there is a file with what can still be read (DOUBTFUL). Adds one row to
 # backup_runs unless there was nothing to do.
 make_backup() {
-  KIND=$1 NAME='' REASON='' PART='' SCRATCH='' DOUBTFUL=''
+  KIND=$1 NAME='' REASON='' PART='' SCRATCH='' DOUBTFUL='' MISSING=''
   trap _tidy EXIT
   trap _stop TERM INT HUP
   if ! { first_look && take_lock 1800 && wait_for_db "${WAIT:-60}" && write_questions; }; then
@@ -55,7 +55,8 @@ make_backup() {
   fi
   trap - EXIT TERM INT HUP
   if [ -n "$DOUBTFUL" ]; then
-    REASON="$DOUBTFUL What can still be read is in the file backups/$NAME, but something may be missing in it."
+    REASON="$DOUBTFUL What can still be read is in the file backups/$NAME"
+    if [ -n "$MISSING" ]; then REASON="$REASON. At least this is missing in it: $MISSING."; else REASON="$REASON, but something may be missing in it."; fi
     _failed
     [ "${UNTRIED_TOO:-}" = yes ] || return 4
     return 0
@@ -147,6 +148,8 @@ set local enable_indexscan = off;
 set local enable_indexonlyscan = off;
 \\o $WORK/counts
 \\i $WORK/counts.sql
+\\o $WORK/lists
+\\i $WORK/lists.sql
 \\o $WORK/facts
 \\i $WORK/facts.sql
 set local enable_indexscan = on;
@@ -154,6 +157,7 @@ set local enable_indexonlyscan = on;
 set local enable_seqscan = off;
 \\o $WORK/indexed
 \\i $WORK/counts.sql
+\\i $WORK/lists.sql
 \\o
 commit;
 SQL
@@ -164,9 +168,9 @@ SQL
     # pg_dump has read the tables, but they could not be counted. If only an index is damaged, the file has everything, and
     # loading it makes a new index. But it can also be that a piece of a table is gone.
     if [ "$REASON" = "$DAMAGED" ] && grep -qx 'pg_dump=0' "$WORK/said"; then DOUBTFUL=$REASON; else return 1; fi
-  elif ! cmp -s "$WORK/counts" "$WORK/indexed"; then
-    detail "in the tables (<) and by their indexes (>): $(diff "$WORK/counts" "$WORK/indexed")"
-    DOUBTFUL=$DAMAGED
+  elif cat "$WORK/counts" "$WORK/lists" >"$WORK/found"; ! cmp -s "$WORK/found" "$WORK/indexed"; then
+    detail "in the tables (<) and by their indexes (>): $(diff "$WORK/found" "$WORK/indexed")"
+    DOUBTFUL=$DAMAGED MISSING=$(missing)
   fi
 
   SCRATCH=$(own_name check)
@@ -202,7 +206,7 @@ SQL
   # The note comes first: a file without one would later look as if somebody had brought it here.
   {
     printf '%s\n' made=here "kind=$KIND" good=yes "usable=$_usable" "bytes=$(bytes_of "$PART")" "sha256=$(sha256sum "$PART" | cut -c1-64)"
-    [ -z "$DOUBTFUL" ] || echo compared=no
+    [ -z "$DOUBTFUL" ] || printf '%s\n' compared=no "missing=$MISSING"
     awk -F= '{ t++; r += $NF } END { printf "tables=%d\nrows=%.0f\n", t, r }' "$WORK/counts"
     cat "$WORK/facts"
   } | save_note "$NAME"
@@ -211,6 +215,21 @@ SQL
     return 1
   fi
   PART=''
+}
+
+# missing: what the indexes still know and the tables have lost, in words.
+missing() {
+  awk -F= '
+    BEGIN { word["users"] = "accounts"; word["project_docs"] = "scripts"; word["snapshots"] = "saved versions" }
+    NR == FNR { found[$1] = $2; next }
+    $2 <= found[$1] { next }
+    /^pg_catalog/ { notes = "notes of the database about its own tables"; next }
+    {
+      name = $1; sub(/^public\./, "", name)
+      if (name in word) name = word[name]; else gsub(/_/, " ", name)
+      printf "%s%d of %d %s", comma, $2 - found[$1], $2, name; comma = ", "
+    }
+    END { if (notes) printf "%s%s", comma, notes }' "$WORK/found" "$WORK/indexed"
 }
 
 # ---- Clearing up ----

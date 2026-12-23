@@ -232,7 +232,9 @@ practice() {
 # _doubt: is this what could still be read from a damaged database?
 _doubt() {
   in_folder && [ "$(note "${FILE##*/}" compared)" = no ] || return 1
-  say 'When it was made, a part of the database was damaged. So something may be missing in it.'
+  _gone=$(note "${FILE##*/}" missing)
+  if [ -n "$_gone" ]; then _gone="At least this is missing in it: $_gone."; else _gone='So something may be missing in it.'; fi
+  say "When it was made, a part of the database was damaged. $_gone"
 }
 
 prepare() {

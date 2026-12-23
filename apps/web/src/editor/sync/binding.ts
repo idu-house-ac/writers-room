@@ -679,7 +679,7 @@ export class ScriptBinding {
       this.chosen = again.anchor === again.head ? null : chosen;
       set(again);
       this.stay(tr);
-      this.atEnd ||= wanted!.atEnd;
+      this.atEnd ||= wanted!.atEnd && !again.endGone;
       // What Undo has changed can be far away.
       tr.scrollIntoView();
       return;
@@ -701,15 +701,17 @@ export class ScriptBinding {
       if (own) set({ anchor: own.pos + 1, head: own.pos + 1 });
       return;
     }
-    const { empty } = state.selection;
+    const { empty, anchor, head, $from } = state.selection;
     const now = this.placeOf(tr.doc, before, empty ? null : this.chosen);
     // Go back when what has been taken out returns, unless the writer has gone elsewhere by then.
     if (!now || now.anchor === now.head) {
       if (!this.isThere(before.head.left)) this.home ??= before.head.left;
-      if (!now || now.removed) this.lost ??= { ...before.head, atEnd: this.atEnd };
+      // Of what was selected from its end to its beginning, the caret at the beginning is left.
+      if (!now || now.removed) this.lost ??= { ...before.head, atEnd: head < anchor ? isAtEnd($from) : this.atEnd };
     }
     if (now) set(now);
-    if (now?.removed) this.atEnd = isAtEnd(tr.selection.$to); // It waits in another line.
+    // It waits in another line, or what was selected does not go as far as before.
+    if (now?.removed || now?.endGone) this.atEnd = isAtEnd(tr.selection.$to);
   }
 
   private isThere(id: CharId | null): boolean {
@@ -719,21 +721,24 @@ export class ScriptBinding {
   /**
    * Where a caret or a selection is by now, or null when that place is not in the script. Of a
    * selection, this is what there still is of it (see `largest`), or just the place where it ended.
+   * `endGone`: what was selected had an end that is not in it any more.
    */
-  private placeOf(doc: PmNode, { anchor, head }: SavedSelection, chosen: Chosen | null): (Ends & { removed: boolean }) | null {
+  private placeOf(doc: PmNode, { anchor, head }: SavedSelection, chosen: Chosen | null): (Ends & { removed: boolean; endGone: boolean }) | null {
     const position = (place: TextPlace | null) => place && positionOf(doc, place);
     const place = this.locate(head, !chosen ? 'caret' : chosen.backward ? 'start' : 'end');
     const to = position(place);
     if (!place || to === null) return null;
     const removed = place.state === 'removed';
-    const caret = { anchor: to, head: to, removed };
+    const caret = { anchor: to, head: to, removed, endGone: Boolean(chosen?.backward) };
     if (!chosen || removed) return caret;
     const end = this.locate(anchor, chosen.backward ? 'end' : 'start');
     const from = end?.state === 'removed' ? null : position(end);
     if (from === null || (chosen.backward ? from < to : from > to)) return caret;
-    const stays = this.largest(doc, chosen, Math.min(from, to), Math.max(from, to));
+    const until = Math.max(from, to);
+    const stays = this.largest(doc, chosen, Math.min(from, to), until);
     if (!stays) return caret;
-    return chosen.backward ? { anchor: stays.to, head: stays.from, removed } : { anchor: stays.from, head: stays.to, removed };
+    const [first, last] = chosen.backward ? [stays.to, stays.from] : [stays.from, stays.to];
+    return { anchor: first, head: last, removed, endGone: stays.to < until };
   }
 
   /**

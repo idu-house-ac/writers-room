@@ -136,7 +136,11 @@ export class Person {
   goTo(row: number, offset: number, toRow = row, toOffset = offset, click = false): void {
     const at = (r: number, o: number) => this.lines[r]!.pos + 1 + o;
     this.view.focused = true;
-    this.binding.stay(this.state, click);
+    const plugin = this.state.plugins.find(({ props }) => props.handleDOMEvents?.mousedown)!;
+    const { mousedown, keydown } = plugin.props.handleDOMEvents!;
+    const view = this.view as unknown as EditorView;
+    if (click) mousedown!.call(plugin, view, {} as MouseEvent);
+    else keydown!.call(plugin, view, { key: 'ArrowLeft' } as KeyboardEvent);
     this.view.dispatch(this.state.tr.setSelection(TextSelection.create(this.state.doc, at(row, offset), at(toRow, toOffset))));
   }
 

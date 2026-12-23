@@ -587,8 +587,13 @@ part 'A lost piece of a table, of which Postgres itself says nothing'
 wr '' backup
 GOOD=$(newest)
 spoil zero project_docs 0
+spoil zero pg_constraint "$(sql "select split_part(trim('()' from ctid::text), ',', 1) from pg_constraint where conname = 'project_docs_pkey'")"
 wr '' backup
 check 'the backup notices it' eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
+MISSING='At least this is missing in it: 1 of 1 scripts, notes of the database about its own tables.'
+check 'and says what is missing, also of what Postgres notes about the tables' said "$MISSING"
+wr '' practice "$(newest)"
+check 'a look into the file says it, too' eval 'is "$STATUS" 0 && said "$MISSING"'
 wr '' practice
 check 'next to the last good one the numbers show what is missing' grep -qE '^  Scripts +1 +0$' "$WORK/out"
 wr $'RESTORE\nyes' restore "$GOOD"

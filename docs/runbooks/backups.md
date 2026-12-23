@@ -182,7 +182,8 @@ This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS
 2. If the site still runs, ask everybody to close it, and make a backup (`./writers-room backup`). How it ends tells you what to do:
 
    - `Backup done`: everything is in that file. Go on with step 4 and take this file.
-   - `What can still be read is in the file backups/…`: perhaps everything is in it, perhaps a part is missing. Nobody can tell for sure, so it does not count as a backup. Look into it, and into the last good backup:
+   - `What can still be read is in the file backups/…`, and then `At least this is missing in it: …`: the new file has what was written since the last good backup, but not what is named there, for example `37 of 23063 comments`. If only comments or saved versions are named, the new file is usually the better one: take it in step 4. If anything else is named, go on with step 3.
+   - `What can still be read is in the file backups/…`, and then `something may be missing in it`: nobody can tell for sure, but most likely it has everything. Look into it, and into the last good backup:
 
      ```bash
      ./writers-room practice backups/THAT-FILE
@@ -192,7 +193,7 @@ This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS
      ./writers-room practice
      ```
 
-     Compare the numbers under `in this backup`. If none is smaller in the new file than in the last good backup, it most likely has everything, and also what was written since then. Then take the new file in step 4. If one is smaller, go on with step 3.
+     Compare the numbers under `in this backup`. If none is smaller in the new file than in the last good backup, take the new file in step 4. If one is smaller, go on with step 3. The members of the projects are not among these numbers: when the site works again, look whether everybody still finds their projects.
    - Anything else: go on with step 3.
 
 3. Ask the person who looks after the program first, if you can. What was written after the last good backup is only in the damaged data then, and somebody who knows Postgres may be able to read it. If you cannot ask anybody, take the last good backup in step 4. The damaged data stay on the server, so somebody can still do that later.

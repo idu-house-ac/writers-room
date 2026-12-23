@@ -194,6 +194,7 @@ not_ahead() { awk -v limit="$PREFIX-$(date -u -d "@$(($(now) + 86400))" +%Y%m%d-
 #   good      yes or no; missing until the file has been read completely once
 #   usable    no, if the database was not in a state to work with when the file was made
 #   compared  no, if a part of the database was damaged then, so that nobody knows whether everything is in the file
+#   missing   what is not in it then, as far as that is known
 #   used      when somebody last put it live with ./writers-room restore
 #   bytes sha256 tables rows accounts projects scripts versions comments newest_edit version
 note() { [ ! -f "$NOTES/files/$1" ] || sed -n "s/^$2=//p" "$NOTES/files/$1" | head -n 1; }
@@ -495,14 +496,21 @@ cannot_say() {
 # Two questions that are asked in the same way of the live database and of a loaded backup.
 # COUNTS: "table=rows" for every table.   FACTS: what a person wants to know about the contents. Tables
 # that do not exist (backups of older versions) are left out.
+# And one that is only for the live database, see _make. LISTS: the same as COUNTS, for the tables in which Postgres itself
+# notes what tables there are, with their columns, keys and so on.
 WORK=''
+_count() {
+  cat <<SQL
+select string_agg(format('select %L || count(*) from %I.%I', schemaname || '.' || tablename || '=', schemaname, tablename), ' union all ') || ' order by 1'
+  from pg_tables where $1
+\\gexec
+SQL
+}
 write_questions() {
   WORK=$(mktemp -d) || { REASON='Nothing can be written inside the backup container. Is the disk full?'; return 1; }
-  cat >"$WORK/counts.sql" <<'SQL'
-select string_agg(format('select %L || count(*) from %I.%I', schemaname || '.' || tablename || '=', schemaname, tablename), ' union all ') || ' order by 1'
-  from pg_tables where schemaname not in ('pg_catalog', 'information_schema')
-\gexec
-SQL
+  _count "schemaname not in ('pg_catalog', 'information_schema')" >"$WORK/counts.sql"
+  _count "schemaname = 'pg_catalog' and tablename in ('pg_attrdef', 'pg_attribute', 'pg_class', 'pg_constraint', 'pg_depend',
+    'pg_index', 'pg_namespace', 'pg_sequence', 'pg_trigger', 'pg_type')" >"$WORK/lists.sql"
   cat >"$WORK/facts.sql" <<'SQL'
 select format('select %L || count(*) from %s', fact || '=', tab)
   from (values ('accounts', 'public.users'), ('projects', 'public.projects'), ('scripts', 'public.project_docs'),

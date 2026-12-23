@@ -11,9 +11,10 @@
 #   sh backup.sh clear-up         remove what is no longer needed (happens after every nightly and manual backup)
 #   sh backup.sh no-copies        there is no second place (any more), so the app must not speak of one
 #
-# A file gets its name writers-room-<date>-<time>.dump only after it has been proven: it is loaded into a
-# database of its own, and every table must have exactly the rows it had at the moment of the backup.
-# The only exception is UNTRIED_TOO=yes: just before a damaged database is given up, there is nowhere to load it.
+# A file counts as a backup only after it has been proven: it is loaded into a database of its own, and every table
+# must have exactly the rows it had at the moment of the backup. If a part of the database is damaged, that cannot be
+# proven. What can still be read then is kept in a file, too, but it does not count: every command that needs a backup
+# goes on as if there were none. The only exception is UNTRIED_TOO=yes, just before a damaged database is given up.
 # Restoring is the job of restore.sh. On a server, use ./writers-room backup | practice | restore | status.
 
 # shellcheck source=deploy/backup/lib.sh
@@ -24,9 +25,10 @@ LIMIT=7200 # seconds one step may take before it counts as stuck
 # ---- One backup ----
 
 # make_backup <kind>: 0 = made and proven (NAME is the file), 1 = failed (REASON says why), 3 = there is
-# nothing to back up yet. Adds one row to backup_runs unless there was nothing to do.
+# nothing to back up yet, 4 = failed as well, but there is a file with what can still be read (DOUBTFUL). Adds one row to
+# backup_runs unless there was nothing to do.
 make_backup() {
-  KIND=$1 NAME='' REASON='' PART='' SCRATCH='' UNTRIED='' UNCOUNTED=''
+  KIND=$1 NAME='' REASON='' PART='' SCRATCH='' DOUBTFUL=''
   trap _tidy EXIT
   trap _stop TERM INT HUP
   if ! { first_look && take_lock 1800 && wait_for_db "${WAIT:-60}" && write_questions; }; then
@@ -52,25 +54,30 @@ make_backup() {
     return 1
   fi
   trap - EXIT TERM INT HUP
-  if [ -n "$UNTRIED" ]; then
-    say "Backup done: $NAME. It could not be tried out. $UNTRIED"
+  if [ -n "$DOUBTFUL" ]; then
+    REASON="$DOUBTFUL What can still be read is in the file backups/$NAME, but something may be missing in it."
+    _failed
+    [ "${UNTRIED_TOO:-}" = yes ] || return 4
     return 0
   fi
   _bytes=$(note "$NAME" bytes)
   _tried='It was loaded into a test database and compared: nothing is missing.'
-  if [ -n "$UNCOUNTED" ]; then
-    _tried="It was loaded into a test database, but it could not be compared with the one of the site. $UNCOUNTED"
-    { now; echo "The last backup is complete, but something is wrong. $UNCOUNTED"; } >"$NOTES/last-failure"
-  else
-    rm -f "${NOTES:?}/last-failure"
-  fi
+  rm -f "${NOTES:?}/last-failure"
   say "Backup done: $NAME, $(size "$_bytes"). $_tried"
   is_good "$NAME" || say "$UNUSABLE"
   record true "$KIND" "$NAME" "$_bytes" "$_tried"
   flush_outbox
   # Not in the middle of an update or a restore: nobody would see which files have gone, and that is a moment at which
   # an old one may be needed.
-  case $KIND in before-*) ;; *) clear_up ;; esac
+  case $KIND in
+    before-*) ;;
+    *)
+      clear_up
+      # For the next backup: an index knows alone only what is in pages that have been tidied up (see _make), and of small
+      # tables Postgres hardly ever does that by itself.
+      sql -c 'vacuum (skip_locked)' 2>/dev/null
+      ;;
+  esac
   return 0
 }
 UNUSABLE='But something is wrong with the database itself: tables are missing that the app cannot work without. Such a backup cannot be put live. The older ones stay.'
@@ -127,15 +134,26 @@ _make() {
 
   # Everything inside one read-only transaction: pg_dump gets the transaction's view of the database, and
   # the rows are counted in the same view. So the numbers fit the file exactly, whoever is writing.
+  # They are counted twice: first as pg_dump reads them, one page of the table after the other, and then by the indexes
+  # alone. pg_dump says nothing about a page that the disk has lost, but the index still knows what was on it. (Unless
+  # something in that page was changed after the last backup.)
   cat >"$WORK/dump.sql" <<SQL
 begin transaction isolation level repeatable read, read only;
 select pg_export_snapshot() as snapshot \\gset
 \\setenv SNAPSHOT :snapshot
 \\! timeout -k 60 $LIMIT pg_dump --format=custom --compress=6 --lock-wait-timeout=120000 --snapshot="\$SNAPSHOT" --file="\$PART"; echo "pg_dump=\$?"
+set local enable_bitmapscan = off;
+set local enable_indexscan = off;
+set local enable_indexonlyscan = off;
 \\o $WORK/counts
 \\i $WORK/counts.sql
 \\o $WORK/facts
 \\i $WORK/facts.sql
+set local enable_indexscan = on;
+set local enable_indexonlyscan = on;
+set local enable_seqscan = off;
+\\o $WORK/indexed
+\\i $WORK/counts.sql
 \\o
 commit;
 SQL
@@ -143,18 +161,21 @@ SQL
     ! grep -qx 'pg_dump=0' "$WORK/said"; then
     REASON='The database could not be read completely.'
     explain "$WORK/errors"
-    # With a damaged index the rows of a table cannot be counted. The file has them all the same, and loading it makes a new
-    # index, so it is just what is needed now.
-    if [ "$REASON" = "$DAMAGED" ] && grep -qx 'pg_dump=0' "$WORK/said"; then UNCOUNTED=$REASON; else return 1; fi
+    # pg_dump has read the tables, but they could not be counted. If only an index is damaged, the file has everything, and
+    # loading it makes a new index. But it can also be that a piece of a table is gone.
+    if [ "$REASON" = "$DAMAGED" ] && grep -qx 'pg_dump=0' "$WORK/said"; then DOUBTFUL=$REASON; else return 1; fi
+  elif ! cmp -s "$WORK/counts" "$WORK/indexed"; then
+    detail "in the tables (<) and by their indexes (>): $(diff "$WORK/counts" "$WORK/indexed")"
+    DOUBTFUL=$DAMAGED
   fi
 
   SCRATCH=$(own_name check)
   if ! load "$PART" "$SCRATCH"; then
     if [ "${UNTRIED_TOO:-}$FAULT" = yesserver ]; then
-      printf '%s\n' made=here "kind=$KIND" "bytes=$(bytes_of "$PART")" | save_note "$NAME"
-      mv "$PART" "$BACKUP_DIR/$NAME" && PART='' UNTRIED=$REASON && return 0
+      printf '%s\n' made=here "kind=$KIND" compared=no "bytes=$(bytes_of "$PART")" | save_note "$NAME"
+      mv "$PART" "$BACKUP_DIR/$NAME" && PART='' DOUBTFUL=$REASON && return 0
     fi
-    REASON="The new backup was thrown away, because loading it again failed. $REASON"
+    REASON="The new backup was thrown away, because loading it again failed. ${DOUBTFUL:-$REASON}"
     return 1
   fi
   if ! sql -d "$SCRATCH" -f "$WORK/counts.sql" >"$WORK/loaded" 2>"$WORK/errors"; then
@@ -162,8 +183,8 @@ SQL
     explain "$WORK/errors"
     return 1
   fi
-  if [ -n "$UNCOUNTED" ]; then
-    mv "$WORK/loaded" "$WORK/counts"
+  if [ ! -s "$WORK/counts" ]; then # not even the first count was possible
+    cp "$WORK/loaded" "$WORK/counts"
     sql -d "$SCRATCH" -f "$WORK/facts.sql" >"$WORK/facts" 2>/dev/null
   elif ! cmp -s "$WORK/counts" "$WORK/loaded"; then
     REASON='The new backup was thrown away, because it does not contain everything that is in the database.'
@@ -181,6 +202,7 @@ SQL
   # The note comes first: a file without one would later look as if somebody had brought it here.
   {
     printf '%s\n' made=here "kind=$KIND" good=yes "usable=$_usable" "bytes=$(bytes_of "$PART")" "sha256=$(sha256sum "$PART" | cut -c1-64)"
+    [ -z "$DOUBTFUL" ] || echo compared=no
     awk -F= '{ t++; r += $NF } END { printf "tables=%d\nrows=%.0f\n", t, r }' "$WORK/counts"
     cat "$WORK/facts"
   } | save_note "$NAME"
@@ -323,7 +345,7 @@ serve() {
     elif [ "$(ticks)" -ge "$NOT_BEFORE" ]; then
       job make_backup nightly
       case $? in
-        0) ;;
+        0 | 4) ;; # once a night, also if the database is damaged, see due
         3)
           [ "$_told" = empty ] || say 'The app has not set up its database yet. The first backup follows as soon as it has.'
           _told=empty
@@ -354,6 +376,7 @@ list() {
     if is_good "$_l"; then
       _in=''
       [ -z "$(note "$_l" accounts)" ] || _in="$(many "$(note "$_l" accounts)" account), $(many "$(note "$_l" projects)" project)"
+    elif [ "$(note "$_l" compared)" = no ]; then _in='something may be missing: made from a damaged database'
     elif is_whole "$_l"; then _in='cannot be put live: tables are missing in it'
     elif [ "$(note "$_l" good)" = no ]; then _in='cannot be read completely'
     else _in='not checked yet'; fi
@@ -367,6 +390,7 @@ status() {
   _count=0 _bytes=0 _unread=0 _bad='' _any='' _useless=''
   for _l in $(files); do
     if [ "$(note "$_l" good)" = no ]; then _bad="$_bad $_l"; continue; fi
+    [ "$(note "$_l" compared)" != no ] || continue # what there is to say about it is in last-failure
     if is_whole "$_l" && ! is_good "$_l"; then _useless=${_useless:-$_l}; continue; fi
     _any=${_any:-$_l} _count=$((_count + 1)) _bytes=$((_bytes + $(bytes_of "$BACKUP_DIR/$_l")))
     is_good "$_l" || _unread=$((_unread + 1))
@@ -435,10 +459,7 @@ main() {
       make_backup "${2:-manual}"
       _result=$?
       case $_result in
-        0)
-          tell file "$NAME"
-          [ -z "$UNCOUNTED" ] || tell problem "$UNCOUNTED"
-          ;;
+        0) tell file "$NAME" ;;
         3) tell problem 'There is nothing to back up yet: the app has not set up its database.' ;;
         *) tell problem "$REASON" ;;
       esac

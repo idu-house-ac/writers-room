@@ -772,7 +772,7 @@ The app is one container: API, web files and the collaboration WebSocket (`/coll
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | outgoing email, see [Sending emails](#sending-emails) |
 | `NODE_ENV`, `WEB_DIST`, `HOST`, `PORT` | set by `deploy/Dockerfile` |
 
-`GET /api/health` answers with 200 when the app works, and with 503 when the database cannot be reached, scripts cannot be stored, or one could not be converted; `problems` says which. (One that came with a backup that was put back does not count here: `./writers-room restore` tells the app about it with `cli.ts skip-unconverted`. Owners read about it above their projects.) `GET /api/alive` answers with 200 as long as the app runs.
+`GET /api/health` answers with 200 when the app works, and with 503 when the database cannot be reached or does not fit this version of the app, scripts cannot be stored, or one could not be converted; `problems` says which. (One that came with a backup that was put back does not count here: `./writers-room restore` tells the app about it with `cli.ts skip-unconverted`. Owners read about it above their projects.) `GET /api/alive` answers with 200 as long as the app runs.
 
 To run the image by itself, for example on your own computer with a database of your own:
 

@@ -74,9 +74,9 @@ measure() {
 facts_of() { sql -d "$1" -f "$WORK/facts.sql" >"$2" 2>"$WORK/errors"; }
 fact() { sed -n "s/^$2=//p" "$1" | head -n 1; }
 
-# compare: the contents of the loaded backup next to those of the live database.
+# compare: the contents of the loaded backup next to those of the live database, as far as those can be counted.
 compare() {
-  facts_of "$LIVE" "$WORK/live" || : >"$WORK/live"
+  sql -d "$LIVE" -v ON_ERROR_STOP=0 -f "$WORK/facts.sql" >"$WORK/live" 2>"$WORK/errors"
   printf '\n%-16s  %24s  %24s\n' '' 'in this backup' 'on the site now'
   _line Accounts accounts
   _line Projects projects
@@ -223,7 +223,16 @@ practice() {
   say "It was made $(when "$MADE") ($(ago "$MADE")) and can be loaded completely. This is in it:"
   compare
   drop_own "$LOADED" && LOADED=''
-  say 'This backup works. The practice database has been removed again.'
+  if _doubt; then
+    say 'Compare the numbers with those of the last good backup, which this shows: ./writers-room practice'
+  else
+    say 'This backup works. The practice database has been removed again.'
+  fi
+}
+# _doubt: is this what could still be read from a damaged database?
+_doubt() {
+  in_folder && [ "$(note "${FILE##*/}" compared)" = no ] || return 1
+  say 'When it was made, a part of the database was damaged. So something may be missing in it.'
 }
 
 prepare() {
@@ -232,6 +241,7 @@ prepare() {
   is_usable "$LOADED" || give_up "$REASON"
   _make_ready "${2:-}"
   say "This backup was made $(when "$MADE") ($(ago "$MADE")) and can be loaded completely."
+  _doubt || :
   _is_ready
   # Whoever restores a backup may want to do it once more: clearing up leaves it alone for a while.
   if in_folder; then change_note "${FILE##*/}" used "$(now)"; fi
@@ -322,8 +332,7 @@ go_live() {
   _kept=${LIVE}_before_$(date -u +%Y%m%d_%H%M%S)
   swap "$_kept" "$1" "${2:-}" || give_up 'The databases could not be exchanged. Everything is as it was before.'
   tell kept "$_kept"
-  # What the last backups have said about damage was about that one.
-  ! grep -qF "$DAMAGED" "$NOTES/last-failure" 2>/dev/null || rm -f "${NOTES:?}/last-failure"
+  rm -f "${NOTES:?}/last-failure" # that was about the one that is not live any more
 }
 
 go_back() {

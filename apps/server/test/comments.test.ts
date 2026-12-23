@@ -176,15 +176,13 @@ describe('comments whose words are gone', () => {
   it('find them again when somebody typed or pasted them anew', async () => {
     const page = await openPage(ctx, owner.cookie, project);
     page.write('INT. CAFE - DAY', 'Ann pours coffee into a mug.', 'Ben waits.', 'It rains.');
-    page.mark(1);
-    await until('it is stored', () => page.savedUpTo === 1);
+    await page.stored(1);
     const [long, short, twice] = [await comment(page, 1, 4, 16, 'long'), await comment(page, 2, 0, 3, 'short'), await comment(page, 3, 3, 8, 'twice')];
     expect([long, short, twice].map(({ quotedText }) => quotedText)).toEqual(['pours coffee', 'Ben', 'rains']);
     // The lines go, and other lines with the same words come.
     page.write('INT. CAFE - DAY');
     page.add('It rains.').add('BEN waits.').add('And it rains.').add('Ann  POURS coffee into a mug.');
-    page.mark(2);
-    await until('it is stored', () => page.savedUpTo === 2);
+    await page.stored(2);
     page.close();
     await everybodyLeft();
     await until('the comments have been looked after', async () => (await threads()).find(({ id }) => id === long.id)!.anchorStart !== long.anchorStart);
@@ -207,13 +205,11 @@ describe('comments whose words are gone', () => {
     const theirs = await createProject(ctx, owner.cookie);
     const page = await openPage(ctx, owner.cookie, theirs);
     page.write('Something moves.', 'Ann looks up.', 'It is quiet.', 'Ben waits.', 'Something moves.');
-    page.mark(1);
-    await until('it is stored', () => page.savedUpTo === 1);
+    await page.stored(1);
     const url = `/api/projects/${theirs.id}/comments`;
     const made = (await post(url, owner.cookie, { ...wordsOf(page), body: 'What is it?' })).json().thread as CommentThread;
     page.keep((row) => row < 4);
-    page.mark(2);
-    await until('it is stored', () => page.savedUpTo === 2);
+    await page.stored(2);
     page.close();
     await until('nobody is connected any more', () => !ctx.live.presence([theirs.id])[theirs.id]);
     await wait(200);
@@ -225,11 +221,9 @@ describe('comments whose words are gone', () => {
     const theirs = await createProject(ctx, owner.cookie);
     const url = `/api/projects/${theirs.id}/comments`;
     const page = await openPage(ctx, owner.cookie, theirs);
-    page.write('It is quiet.').mark(1);
-    await until('it is stored', () => page.savedUpTo === 1);
+    await page.write('It is quiet.').stored(1);
     const earlier = which === 'made' ? null : ((await post(url, owner.cookie, { ...page.anchors(0, 0, 5), body: 'Is it?' })).json().thread as CommentThread);
-    page.add('Something moves.').add('Something moves.').mark(2);
-    await until('it is stored', () => page.savedUpTo === 2);
+    await page.add('Something moves.').add('Something moves.').stored(2);
     const { quotedText, ...there } = page.anchors(2, 0, 15);
     // The line is gone before the server looks after the comments.
     afterQuery(ctx, /into comment_threads|update comment_threads/, async () => {
@@ -259,8 +253,7 @@ describe('comments whose words go while somebody is writing', () => {
     const theirs = await createProject(own, ann.cookie);
     const page = await openPage(own, ann.cookie, theirs);
     page.write(...lines);
-    page.mark(1);
-    await until('it is stored', () => page.savedUpTo === 1);
+    await page.stored(1);
     const url = `/api/projects/${theirs.id}/comments`;
     const ask = async (method: 'GET' | 'POST' | 'PATCH', at = '', payload?: object) => (await own.app.inject({ method, url: `${url}${at}`, headers: { cookie: ann.cookie }, ...(payload && { payload }) })).json();
     return {

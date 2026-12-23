@@ -1,9 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, migrate, patiently, resetDatabase, withTransaction } from '../src/db';
+import { createDb, migrate, MIGRATIONS_DIR, patiently, resetDatabase, withTransaction } from '../src/db';
 import { TEST_DATABASE_URL } from './helpers';
 
 const log: string[] = [];
@@ -69,6 +70,19 @@ describe('a database that does not answer', () => {
 });
 
 describe('migrations', () => {
+  // A server carries out each of them once and then goes by its name. What is changed in one of these afterwards never gets
+  // there, and the app looks for columns that its database does not have. Whatever is new belongs into a file of its own.
+  it.each([
+    ['001_init', '18d0be68d5b8a71aa800c1a7daaae0266d5633de704ba44a85f67b4d4fc0e5a1'],
+    ['002_project_docs', 'd198a437677239603aa7a327f50a2ac0bc0b886264082a36137af9a0f8ed84ab'],
+    ['003_comments', '04b252c9e004712092e26a5b4b2fb41531a96e5abdb478333d73302e37a58e0f'],
+    ['004_snapshots', 'e6f779069c6073bc8600fb386d62ec33af89ff50d3cecc36dc51a9fc53df29ab'],
+    ['005_backup_runs', '69fd1b4238e331d531c0b4811a03cc09e58a6ac950620e97fceb1857464c6b56'],
+    ['006_script_format', 'eb1885485418578315f76d83eadf5b55f80a67e08fcb30bd03b84130e1acbcea'],
+  ])('%s is still what servers have carried out', async (name, sum) => {
+    expect(createHash('sha256').update(await readFile(path.join(MIGRATIONS_DIR, `${name}.sql`))).digest('hex')).toBe(sum);
+  });
+
   it('apply each file once and leave nothing of a file that fails', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'migrations-'));
     try {

@@ -31,7 +31,7 @@ export interface StoredScript {
   profile: FormatProfileId;
 }
 
-async function findScript(db: Queryable, projectId: string): Promise<StoredScript | null> {
+export async function findScript(db: Queryable, projectId: string): Promise<StoredScript | null> {
   const { rows } = await db.query<{ state: Buffer; edition: string; revision: number; format: number; format_profile: FormatProfileId }>(
     'select d.state, d.edition, d.revision, d.format, p.format_profile from project_docs d join projects p on p.id = d.project_id where d.project_id = $1',
     [projectId],

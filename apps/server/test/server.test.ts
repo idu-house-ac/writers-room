@@ -190,6 +190,14 @@ describe('the server on somebody’s own computer', () => {
     expect(ann.cookie).toMatch(/^wr_session=/);
   });
 
+  it('is not well when the tables are not the ones that this version needs', async () => {
+    await ctx.db.query('alter table project_docs rename column revision to other');
+    const res = await health();
+    await ctx.db.query('alter table project_docs rename column other to revision');
+    expect([res.statusCode, res.json()]).toEqual([503, { ok: false, problems: ['The database does not fit this version of the app, so scripts cannot be opened.'] }]);
+    expect((await health()).statusCode).toBe(200);
+  });
+
   it('says whether it is well', async () => {
     expect((await health()).json()).toEqual({ ok: true });
     const repair = refuseQueries(ctx, /./);

@@ -53,7 +53,7 @@ backup_interrupt() {
 # (A lost connection does not: then the script finishes its work alone.)
 backup_interruptible() {
   INTERRUPTED=$1
-  trap 'backup_interrupt; say "" "$INTERRUPTED"; exit 130' INT TERM
+  end_on 'backup_interrupt; say "" "$INTERRUPTED"; exit 130' INT TERM
 }
 
 # backup_need_database: stop with an explanation if the database is not running.
@@ -147,7 +147,7 @@ lost_data_hint() {
 
 # backup_take <kind>: one backup now, without questions and without a word on the screen.
 #   0  written, and proven by loading it again; BACKUP_FILE is its full path
-#   1  failed; BACKUP_PROBLEM says why in one sentence
+#   1  failed; BACKUP_PROBLEM says why, and also if there is a file with a part of the data
 #   3  there is nothing to back up yet: the app has never set up its database here
 BACKUP_FILE='' BACKUP_PROBLEM=''
 backup_take() {
@@ -299,7 +299,6 @@ cmd_backup() {
       esac
       say 'It is in the folder backups on this server.' ''
       backup_how_to_download "${TOLD[file]}"
-      ! data_damaged "${TOLD[problem]}" || say '' "$DATA_ADVICE"
       ;;
     list)
       say 'Backups on this server, the newest first:' ''

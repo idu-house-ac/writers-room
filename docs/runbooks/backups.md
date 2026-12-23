@@ -179,17 +179,31 @@ This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS
 
 1. Look at the line `Disk` in the status. If it says `FULL`, that is the reason, and nothing is damaged: [make room](deploy.md#the-disk-is-nearly-full).
 
-2. If the site still runs, ask everybody to close it, and make a backup (`./writers-room backup`). If you see `Backup done`, everything is in that file, and you can go on with step 4.
+2. If the site still runs, ask everybody to close it, and make a backup (`./writers-room backup`). How it ends tells you what to do:
 
-3. If no backup can be made any more, ask the person who looks after the program first, if you can. What was written after the last one is only in the damaged files then, and somebody who knows Postgres may be able to read it.
+   - `Backup done`: everything is in that file. Go on with step 4 and take this file.
+   - `What can still be read is in the file backups/…`: perhaps everything is in it, perhaps a part is missing. Nobody can tell for sure, so it does not count as a backup. Look into it, and into the last good backup:
 
-4. Put the newest backup in, with the same command as always:
+     ```bash
+     ./writers-room practice backups/THAT-FILE
+     ```
+
+     ```bash
+     ./writers-room practice
+     ```
+
+     Compare the numbers under `in this backup`. If none is smaller in the new file than in the last good backup, it most likely has everything, and also what was written since then. Then take the new file in step 4. If one is smaller, go on with step 3.
+   - Anything else: go on with step 3.
+
+3. Ask the person who looks after the program first, if you can. What was written after the last good backup is only in the damaged data then, and somebody who knows Postgres may be able to read it. If you cannot ask anybody, take the last good backup in step 4. The damaged data stay on the server, so somebody can still do that later.
+
+4. Put the backup in, with the same command as always:
 
    ```bash
    ./writers-room restore backups/FILE
    ```
 
-   It finds out by itself what is still possible, reads the backup completely to see whether it is good, and asks for the word `RESTORE`. If it asks whether to go on without a backup of the present state, type `yes`: a complete one cannot be made any more, and the damaged data stay on the server.
+   It finds out by itself what is still possible, reads the backup completely, and asks for the word `RESTORE`. If it asks whether to go on without a backup of the present state, type `yes`: a complete one cannot be made any more, and the damaged data stay on the server.
 
    If it says `Finish it first with: ./writers-room update`, do that. If the update cannot go on either, use the command above once more; from then on it may go first.
 
@@ -380,7 +394,7 @@ BACKUP_COPY_KEEP_MONTHLY=12
 
 What was on the site before a restore stays on the server as well, complete, in a database of its own: the newest one always, older ones for 30 days. After a later restore you are asked whether the older ones can go at once.
 
-If no backup of the present state could be made first, for example because the disk was full or a part of the database is damaged, the restore says that there is no backup file of what was there before. Then that database is the only copy, and it is never removed by itself. When nobody needs it any more, this shows the names:
+If no backup of the present state could be made first, for example because the disk was full or a part of the database is damaged, the restore says that there is no complete file of what was there before. Then that database is the only copy, and it is never removed by itself. When nobody needs it any more, this shows the names:
 
 ```bash
 docker compose exec db psql -U writers_room -d postgres -Atc "select datname from pg_database where datname like '%before%' order by 1"
@@ -397,7 +411,7 @@ docker compose exec db dropdb -U writers_room THE-NAME
 The messages say what is wrong. The most frequent ones:
 
 - `There is not enough free space on the server's disk`: a part of the disk always stays free for the database. See [The disk is nearly full](deploy.md#the-disk-is-nearly-full).
-- `A part of the database is damaged on the disk and cannot be read.`, or `Most likely a part of the database is damaged on the disk.`: this is rare, for example after a power failure or when the disk itself is failing. No new backup can be made then, and the older ones stay. What to do is under [The database does not start](#the-database-does-not-start), also if the site still seems to work.
+- `A part of the database is damaged on the disk and cannot be read.`, or `Most likely a part of the database is damaged on the disk.`: this is rare, for example after a power failure or when the disk itself is failing. No new backup can be made then, and the older ones stay. If something could still be read, the message names a file; the list of backups calls it `something may be missing: made from a damaged database`. What to do is under [The database does not start](#the-database-does-not-start), also if the site still seems to work.
 - `The server cannot use its disk properly any more. The disk may be failing.`: [copy the newest backup to your Mac](#copying-a-backup-to-your-mac) now, and then write to the company that the server is rented from. If they give you another server, go on with [A new server from one backup](#a-new-server-from-one-backup).
 - `The database does not answer.`, or `The database was stopped or restarted in the middle of it.`: try once more after a few minutes. If it stays like that, run `./writers-room settings`.
 - `The database does not accept the password POSTGRES_PASSWORD`: somebody has changed that line in the settings file. Run `./writers-room settings`; it says where you find the old value. Put that one back.

@@ -132,12 +132,17 @@ export class Person {
     return this.lines.map((l, i) => (i === row ? `${l.text.slice(0, offset)}|${l.text.slice(offset)}` : l.text)).join(' / ');
   }
 
-  /** Click somewhere, or select something with the mouse. */
-  goTo(row: number, offset: number, toRow = row, toOffset = offset): void {
+  /** Put the caret somewhere, or select something. */
+  goTo(row: number, offset: number, toRow = row, toOffset = offset, click = false): void {
     const at = (r: number, o: number) => this.lines[r]!.pos + 1 + o;
     this.view.focused = true;
-    this.binding.stay(this.state);
+    this.binding.stay(this.state, click);
     this.view.dispatch(this.state.tr.setSelection(TextSelection.create(this.state.doc, at(row, offset), at(toRow, toOffset))));
+  }
+
+  /** Put the caret somewhere with the mouse. */
+  click(row: number, offset: number): void {
+    this.goTo(row, offset, row, offset, true);
   }
 
   type(text: string): void {

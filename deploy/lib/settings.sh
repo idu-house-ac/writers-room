@@ -254,10 +254,11 @@ old_settings_hint() {
   if [ -f "$LAST_GOOD" ]; then printf 'you find it in %s' "$LAST_GOOD"; else printf 'look for it in an older copy of .env.'; fi
 }
 
-# database_accepts_password: false only if the running database says that the password is wrong.
+# database_accepts_password: false only if the running database says that the password is wrong. (If its list of users is
+# damaged, it says so of every password.)
 database_accepts_password() {
   local id
-  [ "$(state_of db)" = healthy ] || return 0
+  [ "$(state_of db)" = healthy ] && [ "$(data_state)" = open ] || return 0
   id=$(container_of db)
   # Through the container's own network address: from "localhost" the database lets anybody in.
   ! PGPASSWORD=$(setting POSTGRES_PASSWORD) docker_exec 30 -e PGPASSWORD "$id" sh -c \

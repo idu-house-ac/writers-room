@@ -193,6 +193,7 @@ not_ahead() { awk -v limit="$PREFIX-$(date -u -d "@$(($(now) + 86400))" +%Y%m%d-
 #   kind      nightly, manual, before-update, before-restore; unknown for files made elsewhere
 #   good      yes or no; missing until the file has been read completely once
 #   usable    no, if the database was not in a state to work with when the file was made
+#   compared  no, if a part of the database was damaged then, so that nobody knows whether everything is in the file
 #   used      when somebody last put it live with ./writers-room restore
 #   bytes sha256 tables rows accounts projects scripts versions comments newest_edit version
 note() { [ ! -f "$NOTES/files/$1" ] || sed -n "s/^$2=//p" "$NOTES/files/$1" | head -n 1; }
@@ -213,8 +214,8 @@ read_well() {
 }
 # is_whole <name>: has this file been read completely once, and does it still have the size it had then?
 is_whole() { [ "$(note "$1" good)" = yes ] && [ "$(note "$1" bytes)" = "$(bytes_of "$BACKUP_DIR/$1")" ]; }
-# is_good <name>: and would a restore accept what is in it?
-is_good() { is_whole "$1" && [ "$(note "$1" usable)" != no ]; }
+# is_good <name>: and would a restore accept what is in it, and is that everything there was?
+is_good() { is_whole "$1" && [ "$(note "$1" usable)" != no ] && [ "$(note "$1" compared)" != no ]; }
 
 # newest_good: the name of the newest good file.
 newest_good() {

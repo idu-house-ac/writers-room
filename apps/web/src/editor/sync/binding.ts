@@ -6,7 +6,7 @@
 // or out one by one, lines are put in or taken out. Nothing is redrawn as a whole, so everybody's
 // caret, selection and place on the page stay where they are.
 import { AllSelection, Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
-import type { Node as PmNode, Schema } from '@tiptap/pm/model';
+import type { Node as PmNode, ResolvedPos, Schema } from '@tiptap/pm/model';
 import type { StepMap } from '@tiptap/pm/transform';
 import * as Y from 'yjs';
 import {
@@ -69,6 +69,8 @@ export interface SavedSelection {
 /** The same with what was in it, for selecting it again (used by Undo). */
 export interface SavedChoice extends SavedSelection {
   chosen: Chosen | null;
+  /** See `atEnd` below. */
+  atEnd: boolean;
 }
 
 interface SyncState {
@@ -86,6 +88,9 @@ export const TYPING_MS = 3000;
 
 /** A line that is changed in more than about this many places at once is put in anew. */
 const MANY_CHANGES = 8;
+
+/** Somebody who clicks where the end of a line was this short a time ago has aimed at the end. */
+const AIM_MS = 1500;
 
 /** Origin of the change that keeps such a line. */
 const KEEP = 'keep-line';
@@ -123,9 +128,13 @@ export class ScriptBinding {
   /** The character behind which this person has put the caret, once somebody has taken it out. The caret goes back when it returns. */
   private home: CharId | null = null;
   /** Where the caret was when its line was taken out, in case only the line returns. */
-  private lost: Point | null = null;
-  /** The caret was at the end of its line, and since then only colleagues have written behind it. */
+  private lost: (Point & Pick<SavedChoice, 'atEnd'>) | null = null;
+  /** The caret, or what is selected, went up to the end of the line, and since then only colleagues have written behind it. */
   private atEnd = false;
+  /** This person used the mouse last, and not the keyboard. */
+  private clicked = false;
+  /** How far everybody had written until each of the last changes by others came into the editor. */
+  private latest: { at: number; written: ReadonlyMap<number, number> }[] = [];
   /** The whole lines this person cut or copied last, as they were then. */
   private clipboard: ReadonlyMap<string, { node: PmNode; ids: readonly IdRun[] }> = new Map();
   /** How far everybody had written then. */
@@ -205,6 +214,7 @@ export class ScriptBinding {
     if (this.others) {
       this.options.hear?.(host);
       this.others = false;
+      if (this.drawn) this.latest = [...this.recent(), { at: this.now(), written: this.drawn }];
       this.drawn = null;
       this.keepLine(host.state);
     }
@@ -408,16 +418,16 @@ export class ScriptBinding {
     const incoming = sync !== syncKey.getState(previous) && sync.from === state.doc;
     const own = !incoming && (state.doc !== previous.doc || !state.selection.eq(previous.selection));
     const edited = state.doc !== this.synced && state.doc !== sync.from;
+    const { atEnd } = this;
     this.synced = state.doc;
     if (own) {
+      this.stay(state, this.clicked && !edited);
       // Typing goes on in front of what a colleague has added there.
-      const goesOn = this.atEnd && edited && restOf(state) === restOf(previous);
-      this.stay(state);
-      this.atEnd ||= goesOn;
+      this.atEnd ||= atEnd && edited && restOf(state) === restOf(previous);
     }
     if (edited) {
       this.lastTyped = this.now();
-      this.outgoing(sync, state, previous);
+      this.outgoing(sync, state, previous, atEnd);
     }
     // What has not been put into the editor yet was not there when this was selected.
     if (own) this.chosen = state.selection.empty ? null : { ...this.selected(state), at: this.drawn ?? this.written(), backward: state.selection.head < state.selection.anchor };
@@ -491,7 +501,7 @@ export class ScriptBinding {
     return this.synced;
   }
 
-  private outgoing({ from, maps, pasted }: SyncState, state: EditorState, previous: EditorState): void {
+  private outgoing({ from, maps, pasted }: SyncState, state: EditorState, previous: EditorState, atEnd: boolean): void {
     const { script } = this;
     const window = changedWindow(from, state.doc);
     const now = new Set(window.after.map((l) => l.id));
@@ -508,7 +518,7 @@ export class ScriptBinding {
         return { id: line.id, element: line.node.attrs.element, pieces: whole ? null : pieces };
       }),
     };
-    const before = this.saveChoice(previous);
+    const before = this.saveChoice(previous, atEnd);
     const deeds: Deed[] = [];
     this.held++;
     try {
@@ -552,8 +562,8 @@ export class ScriptBinding {
     return { anchor: this.point(doc, inside(anchor)), head: this.point(doc, inside(head)) };
   }
 
-  saveChoice(state: EditorState): SavedChoice {
-    return { ...this.saveSelection(state), chosen: state.selection.empty ? null : this.chosen };
+  saveChoice(state: EditorState, atEnd = this.atEnd): SavedChoice {
+    return { ...this.saveSelection(state), chosen: state.selection.empty ? null : this.chosen, atEnd };
   }
 
   /** Select this after the next change of the shared script (used by Undo). */
@@ -562,21 +572,38 @@ export class ScriptBinding {
   }
 
   /** This person has put the caret where it is now, perhaps where it was waiting already. So it does not go back any more. */
-  stay({ selection: { $head, empty } }: Pick<EditorState, 'selection'>): void {
+  stay({ selection: { $to, empty } }: Pick<EditorState, 'selection'>, click = false): void {
     this.home = this.lost = null;
-    this.atEnd = empty && $head.parentOffset === $head.parent.content.size;
+    this.clicked = click;
+    // A selection up to the beginning of a line has nothing of that line in it.
+    this.atEnd = (empty || $to.parentOffset > 0) && (isAtEnd($to) || (click && this.wasEndJustNow($to)));
+  }
+
+  private recent(): typeof this.latest {
+    return this.latest.filter(({ at }) => this.now() - at < AIM_MS);
+  }
+
+  /** Whether this was the end of its line until a moment ago, and only colleagues have written behind it since. */
+  private wasEndJustNow($pos: ResolvedPos): boolean {
+    const line = this.shown.get($pos.parent.attrs.id as string);
+    if (!line) return false;
+    const behind = sliceIds(line.ids, $pos.parentOffset);
+    return this.recent().some(({ written }) => {
+      const wasThere = ([client, clock]: CharId | IdRun) => clock < (written.get(client) ?? 0);
+      return wasThere(leftOf(line, $pos.parentOffset)) && behind.every((run) => !wasThere(run) && !this.script.isOwn(run[0]));
+    });
   }
 
   /**
    * Whether the caret is only in the middle of its line because a colleague has written on behind it. Enter does the
    * same then as at the end. It must not tear apart the sentence that the colleague may still be writing.
    */
-  wasAtEnd({ selection: { $head } }: EditorState): boolean {
-    const line = this.atEnd && this.shown.get($head.parent.attrs.id as string);
-    const segment = line && this.script.segmentOf(leftOf(line, $head.parentOffset));
+  wasAtEnd({ selection: { $to } }: EditorState): boolean {
+    const line = this.atEnd && this.shown.get($to.parent.attrs.id as string);
+    const segment = line && this.script.segmentOf(leftOf(line, $to.parentOffset));
     if (!segment) return false;
     // What stands there because the next line has been joined to this one can be split off again.
-    return segment.offset + countIds(segment.ids) === $head.parent.content.size;
+    return segment.offset + countIds(segment.ids) === $to.parent.content.size;
   }
 
   /** Where the caret goes back to, because the character on its left is there again, or at least the line that it was in. */
@@ -652,6 +679,7 @@ export class ScriptBinding {
       this.chosen = again.anchor === again.head ? null : chosen;
       set(again);
       this.stay(tr);
+      this.atEnd ||= wanted!.atEnd;
       // What Undo has changed can be far away.
       tr.scrollIntoView();
       return;
@@ -659,6 +687,7 @@ export class ScriptBinding {
     const back = this.wayBack();
     const pos = back && positionOf(tr.doc, back);
     if (pos !== null) {
+      if (this.lost) this.atEnd = this.lost.atEnd;
       this.lost = null;
       if (this.isThere(this.home)) this.home = null;
       return set({ anchor: pos, head: pos });
@@ -677,9 +706,10 @@ export class ScriptBinding {
     // Go back when what has been taken out returns, unless the writer has gone elsewhere by then.
     if (!now || now.anchor === now.head) {
       if (!this.isThere(before.head.left)) this.home ??= before.head.left;
-      if (!now || now.removed) this.lost ??= before.head;
+      if (!now || now.removed) this.lost ??= { ...before.head, atEnd: this.atEnd };
     }
     if (now) set(now);
+    if (now?.removed) this.atEnd = isAtEnd(tr.selection.$to); // It waits in another line.
   }
 
   private isThere(id: CharId | null): boolean {
@@ -775,8 +805,10 @@ export interface Chosen {
   backward: boolean;
 }
 
-/** Which line the caret is in, and how much of it is behind the caret. */
-const restOf = ({ selection: { $head } }: EditorState) => `${$head.parent.attrs.id} ${$head.parent.content.size - $head.parentOffset}`;
+const isAtEnd = ($pos: ResolvedPos) => $pos.parentOffset === $pos.parent.content.size;
+
+/** Which line the caret is in, or what is selected ends in, and how much of it is behind that. */
+const restOf = ({ selection: { $to } }: EditorState) => `${$to.parent.attrs.id} ${$to.parent.content.size - $to.parentOffset}`;
 
 /** Whether only colleagues have written behind the caret since it was at the end of its line. */
 export const wasAtEnd = (state: EditorState): boolean => Boolean((syncKey.get(state)?.spec.binding as ScriptBinding | undefined)?.wasAtEnd(state));
@@ -804,7 +836,7 @@ export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
         // What is dragged from one place to another is cut and pasted right now (see clipboard.ts).
         drop: (view) => (view.dragging && binding.clip(view.state), false),
         // The editor says nothing about a click, or a key, that leaves the caret where it is.
-        mousedown: ({ state }) => (binding.stay(state), false),
+        mousedown: ({ state }) => (binding.stay(state, true), false),
         keydown: ({ state }, { key }) => (/^(Arrow|Home$|End$|Page)/.test(key) && binding.stay(state), false),
       },
     },

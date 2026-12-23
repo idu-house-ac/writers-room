@@ -177,8 +177,7 @@ describe('scripts of the version before', () => {
     expect(await project(ids.empty)).toMatchObject({ pageCount: 0 });
     const page = await openPage(ctx, owner.cookie, await project(ids.empty));
     page.add('The first line.');
-    page.mark(1);
-    await until('it is stored', () => page.savedUpTo === 1);
+    await page.stored(1);
     expect(await storedText(ctx, ids.empty)).toBe('The first line.');
     page.close();
   });
@@ -187,8 +186,7 @@ describe('scripts of the version before', () => {
     const page = await openPage(ctx, owner.cookie, await project(ids.real));
     expect(page.texts[0]).toBe('INT. LAUNDROMAT - NIGHT');
     page.add('A new line.');
-    page.mark(1);
-    await until('it is stored', () => page.savedUpTo === 1);
+    await page.stored(1);
     page.close();
   });
 });

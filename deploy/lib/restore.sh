@@ -223,10 +223,10 @@ restore_now() {
       [ "$RESTORE_USABLE" = no ] || problem='a part of it is damaged on the disk'
       say '' 'What was there before cannot be put back with these commands:' \
         "$problem. It is still on this server, in the database $RESTORE_KEPT${BACKUP_FILE:+ and in backups/${BACKUP_FILE##*/}}."
-      [ -z "$only_copy" ] || say 'There is no backup file of it, so it stays there until somebody removes it. Somebody who knows Postgres may be' \
+      [ -z "$only_copy" ] || say 'There is no complete file of it, so it stays there until somebody removes it. Somebody who knows Postgres may be' \
         'able to read more out of it.'
     elif [ -n "$only_copy" ]; then
-      say '' 'There is no backup file of what was there before. It stays on this server, in a database of its own, until somebody' \
+      say '' 'There is no complete file of what was there before. It stays on this server, in a database of its own, until somebody' \
         'removes that (docs/runbooks/backups.md says how). If this was a mistake, this puts it back:' '' "  $way_back"
     else
       say '' 'If this was a mistake, this puts back exactly what was there before. It works for 30 days:' '' "  $way_back"
@@ -282,12 +282,15 @@ restore_into_new() {
     'Then restart the server (reboot). Everything starts by itself.' ;; esac
   # Without a setting that it needs, a database does not start either.
   check_settings existing quick || { REMARKS=() && show_settings; fail 'Nothing was changed. Correct the lines above, then do the restore again.'; }
-  if [ "$(data_state)" = open ]; then
-    open=1
-    say 'The site can still get to its data, but a part of this database is damaged, so no backup can be put in next to them.'
-  else
-    say 'The database of this site cannot be used any more; its files seem to be damaged.'
-  fi
+  case "$(data_state) $(state_of db)" in
+    open*)
+      open=1
+      say 'The site can still get to its data, but a part of this database is damaged, so no backup can be put in next to them.' ;;
+    ' healthy') # being slow is not being damaged
+      say 'The database of this site does not answer in time, not even after it was started anew. If this server is only very' \
+        'busy right now, stop here and try again in a few minutes.' '' ;;
+    *) say 'The database of this site cannot be used any more; its files seem to be damaged.' ;;
+  esac
   say 'The backup can be put into a new database. First a look at the backup.'
   case "$1" in writers_room_before_*) fail 'The database with that name is in the same damaged files.' 'Nothing was changed. Name a file: ./writers-room backup list shows them.' ;; esac
   backup_locate "$1"
@@ -407,7 +410,7 @@ cmd_restore() {
   CUT_OFF='The restore was cut off.'
   if journal_load; then restore_after_update; fi
   is_installed && [ -n "$(app_image)" ] || fail 'The site has not been started on this server yet.' 'Start it first with: ./writers-room update'
-  trap restore_cancel INT TERM HUP
+  end_on restore_cancel INT TERM HUP
   backup_known_migrations
   if ! database_usable; then restore_into_new "$1"; return; fi
 
@@ -439,7 +442,7 @@ cmd_restore() {
   result=$?
   if [ "$result" = 3 ]; then
     say '' 'The restore can be done without that backup. The present data then stays on this server in a database' \
-      'of its own, but there is no file of it.'
+      'of its own, but there is no complete file of it.'
     if ask_yes 'Restore without a backup of the present state?'; then
       run_protected restore_now without-backup
       result=$?

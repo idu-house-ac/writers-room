@@ -179,8 +179,20 @@ docker_says() {
 # listen_for_silence: what MAIN, the process that does the work, does then.
 listen_for_silence() {
   MAIN=$BASHPID
-  trap 'trap "" USR1; fail "Docker, the program that runs the site, does not answer any more, so this was stopped here." \
-    "Start it with: systemctl restart docker" "Then type: $GO_ON"' USR1
+  end_on docker_silent USR1
+}
+docker_silent() {
+  trap '' USR1
+  fail 'Docker, the program that runs the site, does not answer any more, so this was stopped here.' \
+    'Start it with: systemctl restart docker' "Then type: $GO_ON"
+}
+
+# end_on <command> <signal>...: what this process does when the signal comes; it ends with that. The bracket is for Bash 5.2,
+# which Ubuntu 24.04 has. A signal that comes during the first $(...) of a line is only dealt with while the next one of that
+# line is being read. Bash then still waits for a ")", would call the command a syntax error, and go on with an empty answer.
+end_on() {
+  # shellcheck disable=SC2064
+  trap "$1; exit \$?"$'\n)' "${@:2}"
 }
 
 # docker_is_back: wait until Docker answers. ("docker info" is no good for this: up to version 25 it also succeeds without
@@ -520,13 +532,13 @@ end_question() {
 # function's result. The function cannot ask questions: ask before.
 CUT_OFF='' # what to say if somebody or something has killed it
 run_protected() {
-  local worker result PROTECTED=$1
+  local worker result
   : >"$STATE/said"
   rm -f "$STATE/result"
   set -m # gives the job its own process group, out of reach of this window's Ctrl-C and hang-up
   (
     trap '' HUP INT QUIT TERM
-    trap '_result "$?"' EXIT # also when "fail" ends it
+    end_on "_result \$? $1" EXIT # also when "fail" ends it
     listen_for_silence
     set +m
     "$@"
@@ -541,8 +553,9 @@ run_protected() {
   return "$result"
 }
 _result() {
-  printf '%s %s\n' "$1" "$PROTECTED" 2>/dev/null >"$STATE/result" || { use_spare && printf '%s %s\n' "$1" "$PROTECTED" >"$STATE/result"; }
+  printf '%s %s\n' "$@" 2>/dev/null >"$STATE/result" || { use_spare && printf '%s %s\n' "$@" >"$STATE/result"; }
   rm -f "$STATE/worker"
+  return "$1"
 }
 
 # follow <process id>: show what the protected work says until it ends.

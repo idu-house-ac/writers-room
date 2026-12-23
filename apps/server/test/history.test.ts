@@ -186,8 +186,7 @@ describe('the version history', () => {
     let repair = () => {};
     afterQuery(ctx, /insert into snapshots/, async () => {
       page.add('Written while it was going back.');
-      page.mark(1);
-      await until('it is stored', () => page.savedUpTo === 1);
+      await page.stored(1);
       repair = refuseQueries(ctx, /update snapshots/);
     });
     expect((await post(owner, `/${draft.id}/restore`)).statusCode).toBe(500);

@@ -126,12 +126,12 @@ describe('writing together', () => {
   it('nothing gets lost when pages come and go quickly', async () => {
     const words = Array.from({ length: 40 }, (_, i) => `quick${i}.`);
     for (const word of words) {
-      const page = await openPage(ctx, owner.cookie, project);
+      const page = await open(owner);
       expect(page.refused).toBeNull();
       page.add(word);
       page.mark(1);
       // Some leave as soon as they have written, some once it is stored.
-      if (words.indexOf(word) % 3 === 0) await until('it is stored', () => page.savedUpTo === 1);
+      if (words.indexOf(word) % 3 === 0) await page.stored(1);
       else await wait(words.indexOf(word) % 7);
       page.close();
     }
@@ -350,8 +350,7 @@ describe('ending somebody’s access', () => {
     await request(owner, 'PATCH', membership(writer), { role: 'writer' });
     await until('the page hears it', () => again.heard('role').at(-1)?.role === 'writer');
     again.add('allowed again');
-    again.mark(1);
-    await until('it is stored', () => again.savedUpTo === 1);
+    await again.stored(1);
     expect(await storedText(ctx, project.id)).toContain('allowed again');
   });
 
@@ -368,8 +367,7 @@ describe('ending somebody’s access', () => {
     await request(owner, 'PATCH', membership(writer), { role: 'writer' });
     await until('the page hears it', () => page.heard('role').at(-1)?.role === 'writer');
     page.write(...page.texts.slice(0, -1), 'Too late, or too early. And on.');
-    page.mark(2);
-    await until('it is stored', () => page.savedUpTo === 2);
+    await page.stored(2);
     expect(await storedText(ctx, project.id)).toContain('Too late, or too early. And on.');
   });
 
@@ -515,8 +513,7 @@ describe('two servers at the same time, as in the middle of some updates', () =>
       let n = 0;
       const write = async (page: Page, text: string) => {
         page.add(text);
-        page.mark(++n);
-        await until('it is stored', () => page.savedUpTo === n);
+        await page.stored(++n);
         expect(await storedText(ctx, project.id)).toContain(text);
       };
       await write(olive, 'Olive one.');
@@ -567,8 +564,7 @@ describe('now and then', () => {
       await until('it has tried', () => own.complaints.length > 1);
       repair();
       a.add('and writes on');
-      a.mark(1);
-      await until('it is stored', () => a.savedUpTo === 1);
+      await a.stored(1);
       expect(a.closed).toEqual([]);
       expect(new Set(own.complaints.splice(0))).toEqual(new Set(['It could not be looked up whether everybody may still be here: no space left on device']));
       a.close();

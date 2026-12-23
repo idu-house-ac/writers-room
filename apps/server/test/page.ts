@@ -111,6 +111,19 @@ export class Page {
     return this.heard('saved').at(-1)?.upTo ?? -1;
   }
 
+  /**
+   * Wait until everything up to this mark is stored. Like the real page, it asks again when it had to connect
+   * again: that happens when it comes just while the server puts the script away after the last page before it.
+   */
+  async stored(n: number): Promise<void> {
+    let asked = 0;
+    await until('it is stored', () => {
+      if (asked < this.synced) this.mark(n);
+      asked = this.synced;
+      return this.savedUpTo === n;
+    });
+  }
+
   close(): void {
     this.provider.destroy();
     this.socket.destroy();

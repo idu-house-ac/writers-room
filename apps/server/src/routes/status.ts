@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ServerStatus } from '@writers-room/shared';
 import { SCRIPT_FORMAT } from '@writers-room/shared/script';
 import type { AppContext } from '../app';
+import { findScript } from '../docs';
 import { requireUser } from '../plugins/auth';
 
 const HOUR = 60 * 60_000;
@@ -11,6 +12,11 @@ const BACKUP_LATE = 36 * HOUR;
 const DISK_FULL = 0.8;
 /** Whoever asks whether the server is well does not wait for long. */
 const HEALTH_MS = 5_000;
+
+/** Nobody's script. Looking for it shows whether any can be found: it fails when the tables are not the ones that this version needs. */
+const NO_SCRIPT = '00000000-0000-0000-0000-000000000000';
+const whyNot = ({ code = '' }: { code?: string }) =>
+  ['42P01', '42703'].includes(code) ? 'The database does not fit this version of the app, so scripts cannot be opened.' : 'The database cannot be reached.';
 
 const ago = (then: Date) => {
   const hours = Math.round((Date.now() - then.getTime()) / HOUR);
@@ -50,7 +56,8 @@ export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
     const late = new Promise<string[]>((resolve) => {
       timer = setTimeout(resolve, HEALTH_MS, ['The database does not answer.']);
     });
-    const problems = await Promise.race([troubles().catch(() => ['The database cannot be reached.']), late]);
+    const now = Promise.all([troubles(), findScript(ctx.db, NO_SCRIPT)]).then(([found]) => found);
+    const problems = await Promise.race([now.catch((error) => [whyNot(error)]), late]);
     clearTimeout(timer);
     return problems.length ? reply.code(503).send({ ok: false, problems }) : { ok: true };
   });

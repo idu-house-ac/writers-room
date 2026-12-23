@@ -273,6 +273,189 @@ describe('two people in one script', () => {
       expect(around(() => choose(ben))).toBe('It rains. / Ben is here. She walks to the window. / Next.');
     });
 
+    describe('that she goes on with while he clicks', () => {
+      /** She writes on until `later` ms before he clicks behind "It rains. She". */
+      const click = (later: number, choose: (ben: Person) => void = (ben) => ben.click(0, 13)) => {
+        const { room, ann, ben } = start();
+        ann.goTo(0, 9);
+        ann.type(' She');
+        room.settle();
+        ben.clock += 10_000;
+        ann.type(' walks');
+        room.settle();
+        ben.clock += later;
+        choose(ben);
+        ben.enter();
+        ann.type(' home.');
+        room.settle();
+        ben.type('Ben.');
+        room.settle();
+        expect(ben.lines).toEqual(ann.lines);
+        return room.text;
+      };
+
+      it('counts as behind it', () => {
+        expect(click(1000)).toBe('It rains. She walks home. / Ben. / Next.');
+      });
+
+      it('also when he selects a word with it and writes another one', () => {
+        expect(
+          click(1000, (ben) => {
+            ben.goTo(0, 10, 0, 13, true);
+            ben.type('Ann');
+          }),
+        ).toBe('It rains. Ann walks home. / Ben. / Next.');
+      });
+
+      it('but not when he could see it for a while', () => {
+        expect(click(2000)).toBe('It rains. She / Ben. walks home. / Next.');
+      });
+
+      it('nor when he goes there with a key', () => {
+        expect(click(1000, (ben) => ben.goTo(0, 13))).toBe('It rains. She / Ben. walks home. / Next.');
+      });
+
+      it('nor when he clicks in front of something older', () => {
+        expect(click(1000, (ben) => ben.click(0, 12))).toBe('It rains. Sh / Ben.e walks home. / Next.');
+      });
+
+      it.each([
+        ['one second', 20, 'It rains. She walks home. / Ben. / Next.'],
+        ['two seconds', 15, 'It rains. She w / Ben.alks home. / Next.'],
+      ])('counts where the end was %s ago, when she writes a letter every 0.2 seconds', (_when, offset, text) => {
+        const { room, ann, ben } = start();
+        ann.goTo(0, 9);
+        for (const letter of ' She walks home.') {
+          ann.type(letter);
+          room.settle();
+          ben.clock += 200;
+        }
+        ben.click(0, offset);
+        ben.enter();
+        room.settle();
+        ben.type('Ben.');
+        room.settle();
+        expect(room.text).toBe(text);
+      });
+
+      it('but not in the middle of words that have come in one piece', () => {
+        const { room, ann, ben } = start();
+        ann.goTo(1, 0, 1, 5);
+        const copied = ann.copy();
+        ann.goTo(0, 9);
+        ann.insert(copied);
+        room.settle();
+        expect(ben.lines[0]!.text).toBe('It rains.Next.');
+        ben.click(0, 11);
+        ben.enter();
+        room.settle();
+        expect(room.text).toBe('It rains.Ne / xt. / Next.');
+      });
+
+      it('nor in his own words, or in a script that has only just arrived', () => {
+        const { room, ben } = start();
+        ben.goTo(0, 9);
+        ben.type(' Hard.');
+        ben.click(0, 12);
+        ben.enter();
+        room.settle();
+        expect(ben.picture).toBe('It rains. Ha / |rd. / Next.');
+        const cai = room.join('Cai', 12);
+        cai.click(0, 5);
+        cai.enter();
+        expect(cai.picture).toBe('It ra / |ins. Ha / rd. / Next.');
+      });
+    });
+
+    it.each<[string, (ben: Person) => void]>([
+      ['his Enter', (ben) => ben.enter()],
+      ['his last words', (ben) => ben.type(' Hard.')],
+      ['his last words, which he has brought again,', (ben) => (ben.type(' Hard.'), ben.undo.undo(ben.state), ben.undo.redo(ben.state))],
+    ])('also after he has taken back %s', (_what, act) => {
+      const { room, ann, ben, around } = start();
+      ben.goTo(0, 9);
+      const text = around(() => {
+        act(ben);
+        room.settle();
+        ben.undo.undo(ben.state);
+        room.settle();
+        expect(ben.picture).toBe('It rains.| She walks t / Next.');
+        ann.goTo(0, ann.lines[0]!.text.length);
+      });
+      expect(text).toBe('It rains. She walks to the window. / Ben is here. / Next.');
+    });
+
+    it('also when he had selected the last word to write another one', () => {
+      const { ben, around } = start();
+      ben.goTo(0, 3, 0, 9);
+      expect(around(() => ben.type('snows.'))).toBe('It snows. She walks to the window. / Ben is here. / Next.');
+    });
+
+    it('but not when his selection only goes up to the beginning of that line', () => {
+      const { room, ann, ben } = two(['1', 'It rains.'], ['2', '']);
+      ben.goTo(0, 3, 1, 0);
+      ann.goTo(1, 0);
+      ann.type('She walks');
+      room.settle();
+      ben.enter();
+      room.settle();
+      expect(room.text).toBe('It  / She walks');
+    });
+
+    it('also when his own line has been taken out, and he waits at the end of the one above', () => {
+      const { room, ann, ben } = two(['1', 'It rains.'], ['2', 'Mine'], ['3', 'Next.']);
+      ben.goTo(1, 2);
+      ann.cut(1);
+      room.settle();
+      expect(ben.picture).toBe('It rains.| / Next.');
+      ann.goTo(0, 9);
+      ann.type(' She walks');
+      room.settle();
+      ben.enter();
+      room.settle();
+      expect(room.text).toBe('It rains. She walks /  / Next.');
+    });
+
+    it('but when that line returns, he is in the middle of it again', () => {
+      const { room, ann, ben } = two(['1', 'It rains.'], ['2', 'Mine'], ['3', 'Next.']);
+      ben.goTo(1, 2);
+      const line = ann.cut(1);
+      room.settle();
+      ann.paste(1, line);
+      room.settle();
+      expect(ben.picture).toBe('It rains. / Mi|ne / Next.');
+      ben.enter();
+      room.settle();
+      expect(room.text).toBe('It rains. / Mi / ne / Next.');
+    });
+
+    it('or at the end of it again, also when it returns somewhere else', () => {
+      const { room, ann, ben } = start();
+      ben.goTo(0, 9);
+      const line = ann.cut(0);
+      room.settle();
+      ann.paste(1, line);
+      room.settle();
+      expect(ben.picture).toBe('Next. / It rains.|');
+      ann.goTo(1, 9);
+      ann.type(' She walks');
+      room.settle();
+      ben.enter();
+      room.settle();
+      expect(room.text).toBe('Next. / It rains. She walks / ');
+    });
+
+    it('nor is it the end when he waits at the start of the next line', () => {
+      const { room, ann, ben } = start();
+      ben.goTo(0, 9);
+      ann.cut(0);
+      room.settle();
+      expect(ben.picture).toBe('|Next.');
+      ben.enter();
+      room.settle();
+      expect(room.text).toBe(' / Next.');
+    });
+
     it('splits off a line that has been joined to it since', () => {
       const { room, ann, ben } = start();
       ben.goTo(0, 9);

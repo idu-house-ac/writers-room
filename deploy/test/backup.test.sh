@@ -66,11 +66,14 @@ wr() {
   (cd "$SERVER" && printf '%s\n' "$typed" | ./writers-room "$@") >"$WORK/out" 2>&1
   STATUS=$?
 }
-# with_functions <commands>: runs commands with the functions of deploy/lib.
+# with_functions <commands>: runs commands with the functions of deploy/lib, in a function like all of them. ("eval" alone
+# would hide what Bash 5.2 does with a signal, see end_on.)
 with_functions() {
   # shellcheck disable=SC2016
   bash -c 'ROOT=$1 && cd "$ROOT" && for f in common backup restore settings status update; do . "deploy/lib/$f.sh"; done
-    LOG=/dev/null PROJECT=$(project_name) && listen_for_silence && read_settings && eval "$2"' - "$SERVER" "$1"
+    eval "main() { $2
+    }"
+    LOG=/dev/null PROJECT=$(project_name) && listen_for_silence && read_settings && main' - "$SERVER" "$1"
 }
 compose() { with_functions "compose $*"; }
 container() { docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False; }
@@ -87,10 +90,10 @@ app_is_up() { [ "$(docker inspect --format '{{.State.Health.Status}}' "$(contain
 box() { docker run --rm --network none -v "$SERVER/backups:/backups" -v "$WORK:/work" "$POSTGRES" "$@"; }
 
 # spoil <zero|urandom> <table or index> <page>...: the disk has lost these pages of it while the server was off. The table can
-# also be named by its file (base/...).
+# also be named by its file (base/... or global/...).
 spoil() {
   local with=$1 file=$2
-  [[ $file == base/* ]] || file=$(sql "select pg_relation_filepath('$2')")
+  [[ $file == */* ]] || file=$(sql "select pg_relation_filepath('$2')")
   shift 2
   docker stop "$(container db)" >/dev/null
   # shellcheck disable=SC2016
@@ -254,6 +257,12 @@ chmod +x "$WORK/silent/docker"
 PATH="$WORK/silent:$PATH" wr '' status
 check 'nothing waits for it for ever' [ -d "$WORK/silent/asked" ]
 check 'and it is asked again' grep -q 'Database  *running since' "$WORK/out"
+# Here the first of two questions in one line gets no answer, and the second does. Bash 5.2 made that an empty first answer.
+with_functions 'DOCKER_LIMIT=0; docker() { [ "$2" != silent ] || { echo "Cannot connect to the Docker daemon" >&2; return 1; }; }
+  work() { x="$(docker_says ps silent) $(docker_says ps)"; echo "It went on$x"; }; run_protected work; echo "status $?"' >"$WORK/out" 2>&1
+check 'nothing goes on without an answer' eval 'said "does not answer any more" && said "status 1" && ! said "It went on"'
+with_functions 'backup_interruptible "It stopped"; x="$(kill -TERM $$; sleep 0.1) $(date)"; echo "It went on$x"' >"$WORK/out" 2>&1
+check 'nor after Ctrl+C at such a moment' eval 'said "It stopped" && ! said "It went on"'
 
 part 'A mistake in .env, and a folder that was renamed'
 cp -p "$SERVER/.env" "$WORK/env"
@@ -380,7 +389,7 @@ part 'No room for a backup of the present state'
 sed -i 's/^_is_room() {$/&\n  REASON="The disk is nearly full." \&\& return 1/' "$SERVER/deploy/backup/backup.sh"
 wr RESTORE restore "$(newest)"
 check 'it says so before anything is changed' said 'The present state cannot be saved in a backup of its own first. The disk is nearly full.'
-check 'and afterwards that the only copy stays' eval 'is "$STATUS" 0 && said "There is no backup file of what was there before."'
+check 'and afterwards that the only copy stays' eval 'is "$STATUS" 0 && said "There is no complete file of what was there before."'
 cp "$REPO/deploy/backup/backup.sh" "$SERVER/deploy/backup/backup.sh"
 # Both are from long ago now, and only one of them has a remark.
 psql_in postgres -c "alter database $(kept) rename to writers_room_before_20260101_000000"
@@ -407,7 +416,7 @@ check 'no backup can be made, and the reason is the true one' eval 'is "$STATUS"
 wr $'RESTORE\nyes' restore "$GOOD"
 check 'a restore asks whether to go on without one' said 'Restore without a backup of the present state?'
 check 'and brings the site back' eval 'is "$STATUS" 0 && app_is_up'
-check 'it says where the damaged data are, and that there is no file of them' eval 'said "a part of it is damaged on the disk" && said "There is no backup file of it"'
+check 'it says where the damaged data are, and that there is no file of them' eval 'said "a part of it is damaged on the disk" && said "There is no complete file of it"'
 check 'they are never cleared away' is "$(remark)" 'There is no backup file of this one.'
 
 part 'A damaged spot where the database looks first, so that nobody gets to the data at all'
@@ -418,7 +427,7 @@ check 'status does not call that well' eval 'is "$STATUS" 1 && said "RUNS, BUT N
 wr '' backup
 check 'no backup can be made, and it says what to do' eval 'is "$STATUS" 1 && said "a part of the database is damaged on the disk" && said "under \"The database does not start\""'
 wr RESTORE restore "$GOOD"
-check 'a restore brings the site back' eval 'is "$STATUS" 0 && app_is_up && said "There is no backup file of it"'
+check 'a restore brings the site back' eval 'is "$STATUS" 0 && app_is_up && said "There is no complete file of it"'
 check 'the damaged data are never cleared away' is "$(remark)" 'There is no backup file of this one.'
 
 part 'A damaged spot that makes the database look empty'
@@ -474,11 +483,11 @@ box sh -c '
   while [ $n -lt 260 ]; do
     n=$((n + 1)); t=$((t - 9000 - (n * 7919) % (n * 2000)))
     kind=nightly; [ $((n % 5)) != 0 ] || kind=before-update; [ $((n % 7)) != 0 ] || kind=manual
-    good=yes usable=yes; [ $((n % 11)) != 0 ] || usable=no; [ $((n % 13)) != 0 ] || good=no
+    good=yes usable=yes compared=''; [ $((n % 11)) != 0 ] || usable=no; [ $((n % 13)) != 0 ] || good=no; [ $((n % 17)) != 0 ] || compared=no
     name=writers-room-$(date -u -d "@$t" +%Y%m%d-%H%M%S).dump
     echo backup >/work/keep/$name
-    printf "made=here\nkind=%s\ngood=%s\nusable=%s\nbytes=7\n" $kind $good $usable >/work/keep/.writers-room/files/$name
-    [ $good$usable = yesyes ] || kind=useless
+    printf "made=here\nkind=%s\ngood=%s\nusable=%s\ncompared=%s\nbytes=7\n" $kind $good $usable $compared >/work/keep/.writers-room/files/$name
+    [ $good$usable$compared = yesyes ] || kind=useless
     echo "$name|$kind"
   done >/work/names
   echo "of somebody else" >/work/keep/notes.txt
@@ -551,18 +560,40 @@ with_functions backup_apply_settings
 check 'when it is switched off, the app does not speak of it any more' is "$(sql "select count(*) from backup_runs where kind in ('copy', 'check')")" 0
 
 part 'Damaged spots in an index, and in what only Postgres itself uses'
+wr '' backup
+GOOD=$(newest)
 write 'In the last backup'
 spoil urandom projects_pkey 0
 spoil urandom base/4/1249 10 # the pattern for new databases
 spoil urandom base/5/2659 1  # the database "postgres", from which others are made
 wr '' backup
-check 'a backup is made all the same' is "$STATUS" 0
-check 'with a word about the damage' said 'under "The database does not start"'
-GOOD=$(newest)
-wr RESTORE restore "$GOOD"
-check 'and can be put back' eval 'is "$STATUS" 0 && app_is_up'
+REST=$(newest)
+check 'nobody can say that everything is in the backup, so it is not called one' eval 'is "$STATUS" 1 && said "under \"The database does not start\""'
+check 'but what can still be read is in a file' eval 'isnt "$REST" "$GOOD" && said "What can still be read is in the file backups/${REST##*/}, but something may be missing in it."'
+wr '' backup list
+check 'the list says so, too' said 'something may be missing: made from a damaged database'
+wr '' practice
+check 'the last backup is still the one from before' eval 'is "$STATUS" 0 && said "Practice run with backups/${GOOD##*/}."'
+wr '' practice "$REST"
+check 'a look into the file shows what is in it' eval 'is "$STATUS" 0 && said "So something may be missing in it." && ! said "This backup works."'
+wr $'RESTORE\nyes' restore "$REST"
+check 'and it can be put into the site' eval 'is "$STATUS" 0 && app_is_up'
 write 'Only on the site'
 check 'with everything, and with a new index' eval 'case "$(titles)" in *"In the last backup"*"Only on the site"*) ;; *) false ;; esac'
+wr '' status
+check 'nothing speaks of damage any more' eval 'said "  Last backup     " && ! said "damaged on the disk"'
+
+part 'A lost piece of a table, of which Postgres itself says nothing'
+wr '' backup
+GOOD=$(newest)
+spoil zero project_docs 0
+wr '' backup
+check 'the backup notices it' eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
+wr '' practice
+check 'next to the last good one the numbers show what is missing' grep -qE '^  Scripts +1 +0$' "$WORK/out"
+wr $'RESTORE\nyes' restore "$GOOD"
+check 'the last good one brings it back' is "$STATUS $(sql 'select count(*) from project_docs')" '0 1'
+write 'Only on the site again'
 
 part 'So many of them that no other database can be made'
 spoil urandom base/1/2659 1 # the second pattern, "template1"
@@ -570,19 +601,24 @@ wr '' backup
 check 'no backup can be made, and the reason is the true one' eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
 wr RESTORE restore "$GOOD"
 check 'the backup is put into a new one' eval 'is "$STATUS" 0 && app_is_up && said "in a new database."'
-check 'without what is newer' eval 'case "$(titles)" in *"Only on the site"*) false ;; *"In the last backup"*) ;; *) false ;; esac'
+check 'without what is newer' eval 'case "$(titles)" in *"Only on the site again"*) false ;; *"In the last backup"*) ;; *) false ;; esac'
 check 'what could still be read was saved first' eval 'said "this puts back what could still be read before" && said "restore backups/$(basename "$(newest)")"'
 wr '' status
 check 'the status knows that it is in the site' said 'was put into the site.'
 check 'and speaks no more of damage' eval '! said "damaged on the disk"'
 wr RESTORE restore "$(newest)"
-check 'and can be put back' eval 'is "$STATUS" 0 && case "$(titles)" in *"Only on the site"*) ;; *) false ;; esac'
+check 'and can be put back' eval 'is "$STATUS" 0 && case "$(titles)" in *"Only on the site again"*) ;; *) false ;; esac'
 
 part 'A damaged spot that stops the whole database whenever somebody asks for the data'
 spoil zero pg_class "$(sql "select split_part(trim('()' from ctid::text), ',', 1) from pg_class where relname = 'pg_class_oid_index'")"
 wr RESTORE restore "backups/${NEWEST##*/}"
 check 'the backup is put into a new one' eval 'is "$STATUS" 0 && said "in a new database."'
 check 'and the site works, with its contents' eval 'app_is_up && is "$(sql "select count(*) from projects where title = '"'First script'"'")" 1'
+
+part 'A damaged list of accounts, so that the database calls every password wrong'
+spoil zero global/1260 0
+wr RESTORE restore "backups/${NEWEST##*/}"
+check 'nobody is told to change the password: the backup is put into a new one' eval 'is "$STATUS" 0 && app_is_up && said "in a new database." && ! said POSTGRES_PASSWORD'
 
 part 'A database that does not start any more'
 docker exec "$(container db)" sh -c 'head -c 8192 /dev/zero >/var/lib/postgresql/data/global/pg_control'

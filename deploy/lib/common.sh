@@ -203,11 +203,11 @@ clear_half_made() {
 # ---- Docker Compose, always with the production file ----
 
 # compose <arguments>... (WRITERS_ROOM_EXTRA_FILE adds a second file: for the automatic tests only.)
-SITE_ENV=''    # a settings file to use instead of .env
-OTHER_IMAGE='' # a Compose file that names another image for the app, see app_accepts_settings
+SITE_ENV=''  # a settings file to use instead of .env
+MORE_FILE='' # a further Compose file, for one question: see app_accepts_settings and look_at_parts
 compose() {
   docker compose --project-directory "$ROOT" --project-name "$(project_name)" -f "$PROD_FILE" \
-    ${WRITERS_ROOM_EXTRA_FILE:+-f "$WRITERS_ROOM_EXTRA_FILE"} ${OTHER_IMAGE:+-f "$OTHER_IMAGE"} ${SITE_ENV:+--env-file "$SITE_ENV"} "$@"
+    ${WRITERS_ROOM_EXTRA_FILE:+-f "$WRITERS_ROOM_EXTRA_FILE"} ${MORE_FILE:+-f "$MORE_FILE"} ${SITE_ENV:+--env-file "$SITE_ENV"} "$@"
 }
 
 # bring_up [<service>...]: start these parts as the Compose file and .env say, or all of them. Returns 1 if Docker cannot.

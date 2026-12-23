@@ -40,6 +40,9 @@ check() {
   else
     FAILED=$((FAILED + 1)) && printf '  FAILED  %s\n' "$text"
     [ ! -f "$WORK/out" ] || sed 's/^/            | /' "$WORK/out"
+    # What the last command has noted in its log, without what Docker has said.
+    grep -E '^[0-9:]{8}  ' "$(find "$SERVER/logs" -name '*.log' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d ' ' -f 2-)" 2>/dev/null |
+      tail -n 12 | sed 's/^/            # /'
   fi
 }
 is() { [ "$1" = "$2" ]; }

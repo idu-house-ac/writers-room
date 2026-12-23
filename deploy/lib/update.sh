@@ -413,7 +413,13 @@ CHANGED='' UNWELL=''
 look_at_parts() {
   local hashes service hash id image
   CHANGED='' UNWELL=''
-  hashes=$(compose config --hash '*' 2>>"$LOG") && [[ " $hashes " == *app\ * ]] || return 1
+  # Before version 5.5, Compose prints another fingerprint for a service with an env_file than it writes on the
+  # container, also when that file does not exist. Without the entry both are the same in every version.
+  MORE_FILE=$STATE/no-env-file.yml
+  printf 'services: { app: { env_file: !reset null } }\n' >"$MORE_FILE"
+  hashes=$(compose config --hash '*' 2>>"$LOG") || hashes=''
+  MORE_FILE=''
+  [[ " $hashes " == *app\ * ]] || return 1
   while read -r service hash; do
     [ -n "$service" ] || continue
     id=$(container_of "$service")

@@ -440,11 +440,11 @@ address_remark() {
 SETTINGS_REFUSED=''
 app_accepts_settings() {
   local out
-  OTHER_IMAGE=$STATE/other-image.yml
-  printf 'services: { app: { image: "%s" } }\n' "$1" >"$OTHER_IMAGE"
+  MORE_FILE=$STATE/other-image.yml
+  printf 'services: { app: { image: "%s" } }\n' "$1" >"$MORE_FILE"
   out=$(compose run --rm --no-deps -T app node --import tsx --input-type=module \
     -e 'const { loadConfig } = await import("./src/config.ts"); loadConfig()' 2>&1 </dev/null)
-  OTHER_IMAGE=''
+  MORE_FILE=''
   SETTINGS_REFUSED=$(printf '%s\n' "$out" | sed -n 's/.*Settings problem: //p' | sort -u)
   note "The settings, asked of $1: ${SETTINGS_REFUSED:-no objection}"
   [ -z "$SETTINGS_REFUSED" ]

@@ -43,6 +43,7 @@ Kept short, newest first. Each entry says what was chosen, why, and what was che
 - If somebody erases a word while a colleague is in the middle of typing it, the rest of the word can stay.
 - If two people press Enter in the same place and one of them types at once, there is a line break too many.
 - A line that one person cuts while another joins it to the one above can stay, and is there twice once the cut is pasted.
+- A line that one person cuts while another is typing in it comes back at once. Pasted as a line of its own, it is that same line, which moves. Pasted into another line, its words are there twice.
 - Words can change places when several people take back overlapping erasures at once.
 - Words that Undo brings back can go again with a line that a colleague takes out, or a version that they go back to, at that moment.
 

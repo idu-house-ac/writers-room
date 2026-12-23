@@ -517,9 +517,9 @@ describe('two servers at the same time, as in the middle of some updates', () =>
 
 describe('now and then', () => {
   it('looks whether everybody may still be here, whoever took it away from them', async () => {
-    const own = await createTestApp({ live: { checkEvery: 50 } });
+    const own = await createTestApp({ keepData: true, live: { checkEvery: 50 } });
     try {
-      const [ann, ben] = [await makeUser(own, 'ann@example.com', 'Ann'), await makeUser(own, 'ben@example.com', 'Ben')];
+      const [ann, ben] = [await makeUser(own, 'ann1@example.com', 'Ann'), await makeUser(own, 'ben1@example.com', 'Ben')];
       const theirs = await createProject(own, ann.cookie);
       await addMember(own, theirs.id, ben.id, 'writer');
       const [a, b] = [await openPage(own, ann.cookie, theirs), await openPage(own, ben.cookie, theirs)];
@@ -537,9 +537,9 @@ describe('now and then', () => {
   });
 
   it('lets everybody stay when the database cannot be asked', async () => {
-    const own = await createTestApp({ live: { checkEvery: 50 } });
+    const own = await createTestApp({ keepData: true, live: { checkEvery: 50 } });
     try {
-      const ann = await makeUser(own, 'ann@example.com', 'Ann');
+      const ann = await makeUser(own, 'ann2@example.com', 'Ann');
       const theirs = await createProject(own, ann.cookie);
       const a = await openPage(own, ann.cookie, theirs);
       const repair = refuseQueries(own, /from unnest/);
@@ -559,8 +559,8 @@ describe('now and then', () => {
 
 describe('stopping', () => {
   it('stores what is open, and what was written a moment ago', async () => {
-    const own = await createTestApp({ live: { debounce: 60_000, maxDebounce: 60_000 } });
-    const ann = await makeUser(own, 'ann@example.com', 'Ann');
+    const own = await createTestApp({ keepData: true, live: { debounce: 60_000, maxDebounce: 60_000 } });
+    const ann = await makeUser(own, 'ann3@example.com', 'Ann');
     const [first, second] = [await createProject(own, ann.cookie, 'First'), await createProject(own, ann.cookie, 'Second')];
     const [a, b] = [await openPage(own, ann.cookie, first), await openPage(own, ann.cookie, second)];
     a.add('in the first script');
@@ -581,8 +581,8 @@ describe('stopping', () => {
   });
 
   it('does not wait for ever for a database that is gone', async () => {
-    const own = await createTestApp();
-    const ann = await makeUser(own, 'ann@example.com', 'Ann');
+    const own = await createTestApp({ keepData: true });
+    const ann = await makeUser(own, 'ann4@example.com', 'Ann');
     const theirs = await createProject(own, ann.cookie);
     const a = await openPage(own, ann.cookie, theirs);
     const repair = refuseQueries(own, /update project_docs|insert into snapshots/);

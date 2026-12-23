@@ -4,19 +4,15 @@ Private, self-hosted screenwriting for the Idu House team: live co-writing, comm
 
 **Status: milestone M4 (version history).** Accounts, invitations, roles, dashboard and backups (M0); the screenplay editor with the feature format, smart typing, page view, navigator, find and replace, themes and autosave (M1); live co-writing with named carets, presence, follow mode and offline merge (M2); comments: select text and comment, threads with replies, @mentions of members, resolve and reopen, open/resolved/mine filters, highlights that follow the text through edits, in-app notifications for mentions, replies and invitations, and server-side enforcement of every role (M3); version history: automatic copies every 10 minutes of editing and when the last person leaves, named drafts, preview, compare inline or side by side, and restore that keeps a "before restore" copy and reaches everyone connected (M4). On top of that comes Stage 1 of the improvements from the review of December 2026, *safe to write in together*: a new way to store and share scripts, "Saved" that means stored, access that ends at once, and backups, restores and updates that check themselves. Index cards arrive in M5.
 
-## Run it
+## Run it on your own computer
 
-Requirements: Docker with Compose.
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env`: set `SESSION_SECRET` to a long random string and choose the first Owner's email, name and password (`BOOTSTRAP_OWNER_*`). Then:
+You need [Docker](https://docs.docker.com/get-docker/) with Compose. In the folder of the program:
 
 ```bash
 docker compose up --build
 ```
+
+The first time this takes a few minutes. Then open http://localhost:5173 and sign in as `owner@example.com` with the password `change-me-please`.
 
 | What | Where |
 |---|---|
@@ -24,17 +20,32 @@ docker compose up --build
 | API | http://localhost:3000/api/health |
 | Collaboration WebSocket | same port as the API, at `/collab` |
 | Mailpit (every email the app sends) | http://localhost:8025 |
-| Nightly database dumps | `./backups/` |
+| Nightly backups | `./backups/` |
 
-Sign in with the bootstrap Owner. Create a project, open it, click **Share**, invite a second email address with a role. Open Mailpit, click the invitation link, create the second account, and it will see only the projects it belongs to. **Forgot your password?** on the sign-in page sends a reset link to Mailpit as well.
+Create a project, open it, click **Share** and invite a second email address with a role. Open Mailpit, click the invitation link, create the second account, and it will see only the projects it belongs to. The Share dialog shows the same link to copy. **Forgot your password?** on the sign-in page sends a link to Mailpit as well.
 
-Backups and restore drills: [docs/runbooks/backups.md](docs/runbooks/backups.md). Putting it on a server for the team: [docs/runbooks/deploy.md](docs/runbooks/deploy.md).
+To test co-writing on your own, sign in as two accounts in two browser profiles (for example a normal window and a private window) and open the same project in both.
 
-To test co-writing on your own, sign in as two accounts in two browser profiles (for example a normal window and a private window) and open the same project in both. Without email set up, the Share dialog shows the invitation link to copy after you send an invite.
+Nothing has to be set up for this. If you want another first account or another database password, copy `.env.example` to `.env` and change it there before the first start.
+
+After a change to a `package.json`, run the command with `--build` again. `docker compose down` stops everything and keeps the data; `docker compose down --volumes` also deletes the data.
+
+## Run it for the team
+
+On a server, one command does everything: it installs, updates (and goes back if a new version does not start), checks the settings, and makes and restores backups.
+
+```bash
+./writers-room help
+```
+
+- [docs/runbooks/deploy.md](docs/runbooks/deploy.md): setting up a server, updating, changing settings, what to do when the site is down, moving to another server.
+- [docs/runbooks/backups.md](docs/runbooks/backups.md): what is backed up, trying a backup out, bringing back one script or everything, a copy in a second place.
+
+Both are written for somebody who is not a technician.
 
 ## Develop without Docker
 
-Requirements: Node 22+, pnpm 10, a Postgres 16 database.
+You need Node 22 or newer, pnpm 10 and a Postgres 16 database.
 
 ```bash
 pnpm install
@@ -47,9 +58,7 @@ BOOTSTRAP_OWNER_EMAIL=you@example.com BOOTSTRAP_OWNER_PASSWORD=change-me-please 
 pnpm dev
 ```
 
-Without `SMTP_HOST`, emails are printed to the server log instead of sent. The web app runs on port 5173 and proxies `/api` to the server on port 3000.
-
-Tests (the server tests need a database; default `postgres://postgres@127.0.0.1:5433/writers_room_test`, override with `TEST_DATABASE_URL`):
+The web app runs on http://localhost:5173 and passes `/api` and `/collab` on to the server on port 3000. Without `SMTP_HOST`, every email appears in the terminal, with its links. The database is brought up to date by the server when it starts; the file `.env` is only read by Docker Compose. Backups are made by the Docker setup, not here.
 
 ```bash
 pnpm test
@@ -64,6 +73,14 @@ Tests in a real browser, with two people in one script. They need a copy of the 
 ```bash
 pnpm test:browser
 ```
+
+The tests of the server need a database of their own, which they empty: `postgres://postgres@127.0.0.1:5433/writers_room_test`, or the one named in `TEST_DATABASE_URL`. With Docker, this makes one:
+
+```bash
+docker run -d --name writers-room-test-db -p 127.0.0.1:5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=writers_room_test postgres:16-alpine
+```
+
+The commands for the server have tests, too, which need Docker: `deploy/test/update.test.sh` (only on Linux) and `deploy/test/backup.test.sh`. GitHub runs the tests for every version that is pushed, and the two long ones for the server when something has changed that they cover.
 
 ## Writing
 
@@ -90,19 +107,20 @@ apps/server     Fastify API: auth, projects, members, invites, mail
 apps/web        React + Vite front end
 packages/shared Types and the permissions table shared by both
 e2e             Tests in a real browser
-deploy/         Dockerfile and backup scripts
+deploy/         Docker image, web server, backups, and the parts of ./writers-room
 docs/           Brief, mockups, decisions, runbooks
+writers-room    The one command for the server
 ```
 
 ## Roles
 
 | Action | Owner | Writer | Commenter | Reader |
 |---|---|---|---|---|
-| Read, export | Yes | Yes | Yes | Yes |
+| Read | Yes | Yes | Yes | Yes |
 | Comment | Yes | Yes | Yes | No |
-| Edit script, cards, title page, notes | Yes | Yes | No | No |
+| Edit the script | Yes | Yes | No | No |
 | Name drafts, restore versions, duplicate | Yes | Yes | No | No |
 | Invite, remove, change roles | Yes | No | No | No |
 | Archive | Yes | No | No | No |
 
-The server enforces every row; the UI only hides what a role cannot do. There are no project caps, seat limits or paid tiers anywhere in the code.
+The server enforces every row; the UI only hides what a role cannot do. Exporting (M6) will be open to everybody; index cards (M5), title page (M6) and notes will follow the row for the script. There are no project caps, seat limits or paid tiers anywhere in the code.

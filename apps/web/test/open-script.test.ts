@@ -155,6 +155,15 @@ const lose = async (page: OpenScript) => {
   for (const socket of [...sockets]) socket.gone(1006);
   await until(() => page.state.status === 'offline');
 };
+/** How the pages of a browser know of each other. */
+class Locks {
+  private readonly names = new Set<string>();
+  request(name: string, work: () => Promise<void>): Promise<void> {
+    this.names.add(name);
+    return work().then(() => void this.names.delete(name));
+  }
+  query = async () => ({ held: [...this.names].map((name) => ({ name })) });
+}
 /** So long that it is not a part of writing together any more. */
 const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
@@ -167,6 +176,7 @@ beforeEach(() => {
   office = new Office();
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
   vi.stubGlobal('WebSocket', Socket);
+  Object.defineProperty(navigator, 'locks', { value: new Locks(), configurable: true });
   vi.stubGlobal('fetch', async (path: string, init: { body: string }) => {
     asked.push({ path, body: JSON.parse(init.body) as never });
     return new Response(JSON.stringify({ kept: true }), { status: 200 });
@@ -598,6 +608,13 @@ describe('the copy in this browser', () => {
     await until(async () => (await copies()) === 1);
   });
 
+  it('does not come into being when somebody only looks for one', async () => {
+    const [found, copy] = await Promise.all([strayCopies(PROJECT, 'one'), BrowserCopy.open(PROJECT, 'one', new Y.Doc(), () => undefined)]);
+    expect([found, copy!.broken]).toEqual([[], false]);
+    await copy!.close();
+    expect((await indexedDB.databases()).map(({ name }) => name).sort()).toEqual(['wr-check', `wr2:${PROJECT}:one`]);
+  });
+
   const kept = () => asked.map(({ path, body }) => [path, body.lines!.map((line) => runsText(line.runs))]);
   const OWN = `/api/projects/${PROJECT}/snapshots/own`;
 
@@ -653,9 +670,22 @@ describe('the copy in this browser', () => {
     await until(() => page.status() === 'readonly');
     expect(reads(page.script)).toEqual([]);
     expect(page.notices).toEqual([{ text: expect.stringContaining('words of yours that never reached the server') as string, words: 'Not sent.', until: 'editing' }]);
-    expect(page.holdsBack).toBe(true);
+    expect(page.withoutCopy).toBe(true);
     await leave(page);
     expect(await hasPending()).toBe(true);
+  });
+
+  it('says so, too, when it is something without words', async () => {
+    const writer = await openPage();
+    writer.write('Rain.');
+    await until(() => writer.status() === 'saved');
+    writer.provider.disconnect();
+    writer.script.doc.transact(() => new Pen(writer.script).rewrite([]));
+    await leave(writer);
+    const page = await openPage({ role: 'reader' });
+    await until(() => page.notices.length);
+    expect(page.notices).toEqual([{ text: expect.stringContaining('This browser has changes of yours that never reached the server') as string, until: 'editing' }]);
+    expect(reads(page.script)).toEqual(['Rain.']);
   });
 
   it('does not speak of such words when the server has them after all', async () => {
@@ -670,7 +700,99 @@ describe('the copy in this browser', () => {
     await until(() => page.status() === 'readonly');
     await until(async () => !(await hasPending()));
     expect(page.notices).toEqual([]);
-    expect([page.holdsBack, reads(page.script)]).toEqual([false, ['Rain.']]);
+    expect(reads(page.script)).toEqual(['Rain.']);
+    // It keeps no copy, so it is not the page to go on writing in.
+    expect([page.state.kept, page.withoutCopy]).toEqual([false, true]);
+  });
+
+  it('goes on saying that it has them when somebody may not edit any more before the server has answered', async () => {
+    await leftBehind('one', 'Not sent.', true);
+    office.storing = false;
+    const page = await openPage();
+    await until(() => office.marks.length);
+    office.say({ type: 'role', role: 'reader' });
+    // A reader has nothing to store, so there is nothing to wait for.
+    office.say({ type: 'saved', upTo: 0 });
+    await until(() => page.status() === 'readonly');
+    await pause(30);
+    expect([page.unsaved, await hasPending()]).toEqual([true, true]);
+    office.say({ type: 'ended', reason: 'no-access' });
+    await until(() => page.status() === 'ended');
+    await pause(30);
+    expect(await copies()).toBe(1);
+  });
+
+  /** A tab without a connection that has written this. */
+  const farAway = async (text: string) => {
+    const page = await openPage();
+    await until(() => page.status() === 'saved');
+    page.provider.disconnect();
+    await until(() => page.status() === 'offline');
+    page.write(text);
+    await until(hasPending);
+    return page;
+  };
+
+  it('is not taken away from another tab that has words in it which the server does not have', async () => {
+    const [far, near] = [await farAway('Written far away.'), await openPage({ role: 'reader' })];
+    const other = await openPage();
+    await until(() => other.status() === 'saved');
+    far.write(' And more.', 0);
+    await pause(30);
+    await near.forget();
+    await other.forget();
+    expect([far.state.kept, await copies()]).toEqual([true, 1]);
+    await leave(far);
+    const again = await openPage();
+    await until(() => again.status() === 'saved');
+    expect(await office.reads()).toEqual(['Written far away. And more.']);
+    await again.forget();
+    await until(async () => (await copies()) === 0);
+  });
+
+  it.each([['is still open', false], ['was closed only then', true]])('goes on saying that a tab which %s has such words, when another one has sent all of its own', async (_how, closed) => {
+    const far = await farAway('Written far away.');
+    const page = await openPage();
+    far.write(' And more.', 0);
+    await pause(30);
+    if (closed) await leave(far);
+    page.write('Near by.');
+    await until(() => page.status() === 'saved');
+    await pause(30);
+    expect([...(await waitingProjects('ann'))]).toEqual([PROJECT]);
+    if (!closed) await leave(far);
+    // Whoever opens the script after that sends them.
+    const again = await openPage();
+    await until(async () => !(await hasPending()));
+    expect([...(await office.reads())].sort()).toEqual(['Near by.', 'Written far away. And more.']);
+    expect(again.status()).toBe('saved');
+  });
+
+  it('keeps what another tab has written when one is closed while it puts all changes together into one', async () => {
+    const [mine, other] = [new Y.Doc(), new Y.Doc()];
+    const open = async (to: Y.Doc) => (await BrowserCopy.open(PROJECT, 'one', to, () => undefined))!;
+    const [here, there] = [await open(mine), await open(other)];
+    const { getAll } = IDBObjectStore.prototype;
+    try {
+      const begun = new Promise<void>((resolve) =>
+        vi.spyOn(IDBObjectStore.prototype, 'getAll').mockImplementation(function (this: IDBObjectStore, ...range) {
+          resolve();
+          return getAll.apply(this, range);
+        }),
+      );
+      for (let i = 0; i < 500; i++) other.getText('there').insert(0, '.');
+      mine.getText('here').insert(0, 'Rain.');
+      await begun;
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const closed = there.close();
+    other.destroy();
+    await closed;
+    await here.close();
+    const again = new Y.Doc();
+    await (await open(again)).close();
+    expect([again.getText('here').toString(), again.getText('there').length]).toEqual(['Rain.', 500]);
   });
 
   it.each([

@@ -129,6 +129,8 @@ export class OpenScript {
   /** The script was in this browser already. */
   private readonly inCopy: boolean;
 
+  /** This browser had words from an earlier page, and the server has not said yet that it has them. */
+  private inherited: boolean;
   /** Changes made in this page are numbered. */
   private changes = 0;
   /** Up to which number the server has stored them. Before its first answer nothing is known. */
@@ -144,24 +146,27 @@ export class OpenScript {
   private noted: number | null = null;
   private awayKept: boolean;
   private lookedForStrays = false;
-  /** This browser has words that did not reach the server before this person became somebody who may not edit. */
-  holdsBack = false;
   private readonly timers: ReturnType<typeof setTimeout>[] = [];
 
   private constructor(
     private readonly doc: Y.Doc,
     readonly project: Pick<ProjectDetail, 'id' | 'edition' | 'formatProfile'>,
     private readonly user: CurrentUser,
-    private role: Role,
+    /** As the server has said last. */
+    public role: Role,
     private copy: BrowserCopy | null,
     private away: Away | null,
-    /** A copy that may have such words. They must not look as if they were in the script. */
-    private held: { copy: BrowserCopy; doc: Y.Doc } | null,
+    /**
+     * The copy, when it may have words that did not reach the server before this person became somebody who may
+     * not edit. They must not look as if they were in the script, so this page does without the copy.
+     */
+    private readonly held: { copy: BrowserCopy; doc: Y.Doc; looked?: boolean } | null,
   ) {
     this.script = new ScriptDoc(doc);
     this.binding = new ScriptBinding(this.script, { hear: (host) => hearCaret(host as EditorView), steady: (host, work) => keepSteady(host as EditorView, work) });
     this.undo = new ScriptUndo(this.binding);
     this.inCopy = this.script.lines.length > 0;
+    this.inherited = Boolean(copy?.hadPending);
     this.awayKept = Boolean(away);
     // Until the server answers, this page does not know what others have written since.
     if (this.inCopy) this.away ??= { since: Date.now(), base: this.script.version() };
@@ -224,6 +229,11 @@ export class OpenScript {
 
   get presence(): Presence {
     return this.provider.awareness!;
+  }
+
+  /** Somebody who may edit again has to open the script anew. Then the page has its copy, and what was held back goes in. */
+  get withoutCopy(): boolean {
+    return this.held !== null;
   }
 
   // --- Who wants to know --------------------------------------------------------------------------
@@ -365,10 +375,12 @@ export class OpenScript {
       this.sent = this.marks[at]!.written;
       this.marks.splice(0, at);
     }
-    if (this.stored >= this.changes && this.noted !== 0) {
-      this.noted = 0;
-      void this.copy?.setUnsent(null);
-    }
+    // Somebody who may not edit has sent nothing, and hears that nothing is missing.
+    if (this.stored < this.changes || !can(this.role, 'edit')) return;
+    this.inherited = false;
+    if (this.noted === 0) return;
+    this.noted = 0;
+    void this.copy?.setUnsent(null);
   }
 
   private onRefused(reason: string): void {
@@ -416,9 +428,9 @@ export class OpenScript {
     });
   }
 
-  /** Whether there are words from this page that are not known to be stored. */
+  /** Whether there are words in here, from this page or an earlier one in this browser, that are not known to be stored. */
   get unsaved(): boolean {
-    return this.changes > Math.max(0, this.stored);
+    return this.inherited || this.changes > Math.max(0, this.stored);
   }
 
   /** Whether there are such words, and they can still get to the server from here. */
@@ -506,13 +518,16 @@ export class OpenScript {
   /** Words that this person had written and may not add any more, unless the server has got them after all. */
   private async lookIntoHeld(): Promise<void> {
     const { held } = this;
-    if (!held) return;
-    this.held = null;
+    if (!held || held.looked) return;
+    held.looked = true;
     if (Y.snapshotContainsUpdate(Y.snapshot(this.doc), Y.encodeStateAsUpdate(held.doc))) await held.copy.setUnsent(null);
     else {
-      this.holdsBack = true;
       const words = linesWith(new ScriptDoc(held.doc), this.project.formatProfile, (client, end) => end > Y.getState(this.doc.store, client));
-      if (words) this.tell({ text: 'This browser has words of yours that never reached the server, and you can no longer edit this script. They stay in this browser and go in if you can edit it again.', words, until: 'editing' });
+      this.tell({
+        text: `This browser has ${words ? 'words' : 'changes'} of yours that never reached the server, and you can no longer edit this script. They stay in this browser and go in if you can edit it again.`,
+        ...(words && { words }),
+        until: 'editing',
+      });
     }
     await held.copy.close();
   }

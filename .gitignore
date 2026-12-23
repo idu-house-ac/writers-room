@@ -7,3 +7,9 @@ backups/
 coverage/
 e2e/results/
 e2e/playwright-report/
+
+# What ./writers-room keeps on the server: logs, its own notes, dated copies of the settings.
+logs/
+.writers-room/
+.env.*
+!.env.example

@@ -440,7 +440,9 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       if (!p.receive()) return;
       say(`server → ${p.name}: ${picture(p)}`);
       stillSelected(p);
-      if (letter && p.script.segmentOf(letter)?.line && p.script.living(letter) && beside()?.join() !== letter.join()) problems.push(`${p.name}'s caret left its letter: ${before}  →  ${picture(p)}`);
+      // It can have been erased and put back meanwhile, by a server that went back to a version: then it has a new number.
+      const now = letter && p.script.living(letter);
+      if (now && p.script.segmentOf(now)?.line && beside()?.join() !== now.join()) problems.push(`${p.name}'s caret left its letter: ${before}  →  ${picture(p)}`);
     },
     type: (p) => {
       let now = typing.get(p);

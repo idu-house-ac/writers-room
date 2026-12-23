@@ -4,7 +4,7 @@
 import * as Y from 'yjs';
 import { ELEMENT_TYPES, type ElementType, type FormatProfileId } from '@writers-room/shared';
 import { countIds, idAt, idToText, MARKS, pushRun, runsText, SCRIPT_FORMAT, type ScriptDoc, type TextRun } from '@writers-room/shared/script';
-import { migrate, withTransaction, type Db, type Queryable } from './db';
+import { migrate, patiently, withTransaction, type Db, type Queryable } from './db';
 import { newScript, pageCountOf, stateOf } from './docs';
 import { hashOf, packLines } from './snapshots';
 
@@ -131,7 +131,7 @@ async function convertProject(db: Queryable, projectId: string): Promise<void> {
 export async function prepareDatabase(db: Db, log: (message: string) => void): Promise<void> {
   const client = await db.connect();
   try {
-    await client.query(`select pg_advisory_lock(hashtext('writers-room: prepare'))`);
+    await client.query(patiently(`select pg_advisory_lock(hashtext('writers-room: prepare'))`));
     const applied = await migrate(db);
     if (applied.length) log(`Applied migrations: ${applied.join(', ')}`);
     await convertScripts(db, log);

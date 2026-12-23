@@ -1,0 +1,101 @@
+import { createServer, type Server } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { loadConfig } from '../src/config';
+import { createMailer, inviteEmail, passwordResetEmail, SmtpMailer } from '../src/mail';
+
+const settings = (env: Record<string, string>) =>
+  loadConfig({ DATABASE_URL: 'postgres://unused', SESSION_SECRET: 'a-secret-that-is-long-enough', APP_ORIGIN: 'https://w.example', ...env });
+
+const invite = inviteEmail({ to: 'ben@example.com', inviterName: 'Ada Lovelace', projectTitle: 'Night Shift', roleLabel: 'Writer', link: 'https://w.example/invite/TOKEN-1', expiresInDays: 7 });
+const reset = passwordResetEmail({ to: 'ada@example.com', name: 'Ada Lovelace', link: 'https://w.example/reset-password/TOKEN-2', expiresInMinutes: 60 });
+
+describe('without a mail server', () => {
+  async function logged(mode: string) {
+    const log: string[] = [];
+    const mailer = createMailer(settings({ NODE_ENV: mode }), (m) => log.push(m));
+    await mailer.send(invite);
+    await mailer.send(reset);
+    return log.join('\n');
+  }
+
+  it('says in production that an email was not sent and what to do, without links, names or titles', async () => {
+    const log = await logged('production');
+    expect(log).toContain('Email to ben@example.com not sent');
+    expect(log).toContain('copy the link in the Share dialog');
+    expect(log).toContain('set-password');
+    expect(log).not.toMatch(/TOKEN|https?:|Lovelace|Night Shift/);
+  });
+
+  it('shows the whole email in development', async () => {
+    expect(await logged('development')).toMatch(/TOKEN-1[^]*TOKEN-2/);
+  });
+});
+
+describe('with a mail server', () => {
+  // A mail server with just enough manners to take one message, from its own addresses and with its own password.
+  let server: Server;
+  const received: string[] = [];
+  beforeAll(async () => {
+    server = createServer((socket) => {
+      let data = false;
+      socket.write('220 test\r\n');
+      socket.on('data', (chunk) => {
+        for (const line of chunk.toString().split('\r\n')) {
+          received.push(line);
+          if (data) {
+            if (line === '.') {
+              data = false;
+              socket.write('250 stored\r\n');
+            }
+          } else if (/^DATA/i.test(line)) {
+            data = true;
+            socket.write('354 go on\r\n');
+          } else if (/^EHLO/i.test(line)) socket.write('250-test\r\n250 AUTH PLAIN\r\n');
+          else if (/^AUTH/i.test(line)) socket.write(line.endsWith(` ${btoa('\0room\0right')}`) ? '235 welcome\r\n' : '535-5.7.8 Username and Password\r\n535 5.7.8 not accepted\r\n');
+          else if (/^MAIL/i.test(line)) socket.write(line.includes('@w.example') ? '250 ok\r\n' : '553 5.7.1 Sender address rejected\r\n');
+          else if (/^QUIT/i.test(line)) socket.end('221 bye\r\n');
+          else if (line) socket.write('250 ok\r\n');
+        }
+      });
+      socket.on('error', () => {});
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  });
+  afterAll(() => new Promise((done) => server.close(done)));
+  const port = () => String((server.address() as { port: number }).port);
+  const mailer = (env: Record<string, string> = {}) =>
+    new SmtpMailer(settings({ SMTP_HOST: '127.0.0.1', SMTP_PORT: port(), SMTP_USER: 'room', SMTP_PASS: 'right', MAIL_FROM: 'Writers Room <room@w.example>', ...env }));
+
+  it('finds out whether it lets us in, without sending anything', async () => {
+    received.length = 0;
+    await mailer().check();
+    expect(received[0]).toBe('EHLO w.example');
+    expect(received.join('\n')).toMatch(/AUTH PLAIN/);
+    expect(received.join('\n')).not.toMatch(/MAIL|DATA/);
+  });
+
+  it.each([
+    ['the password is wrong', { SMTP_PASS: 'wrong-secret' }, /^The mail server 127\.0\.0\.1:\d+ does not accept SMTP_USER and SMTP_PASS\. It says: 535-5\.7\.8 Username and Password 535 5\.7\.8 not accepted$/],
+    ['nobody answers', { SMTP_PORT: '9' }, /^The mail server 127\.0\.0\.1:9 does not answer\. .* 587 /],
+    ['the name is wrong', { SMTP_HOST: 'mail.no-such-name.invalid' }, /^There is no server with the name mail\.no-such-name\.invalid \(SMTP_HOST\)/],
+    ['the encryption does not fit', { SMTP_SECURE: 'true' }, /^No encrypted connection to .* SMTP_SECURE=false/],
+  ])('says in plain words that %s, and never the password', async (_what, env, words) => {
+    const problem = await mailer(env).check().catch((err: Error) => err);
+    expect((problem as Error).message).toMatch(words);
+    expect(JSON.stringify([problem, (problem as Error).message])).not.toContain('wrong-secret');
+  });
+
+  it('says so when it does not take emails from the address in MAIL_FROM', async () => {
+    await expect(mailer({ MAIL_FROM: 'room@elsewhere.example' }).send(invite)).rejects.toThrow(/does not take the email.*MAIL_FROM.*553 5\.7\.1 Sender address rejected/);
+  });
+
+  it('sends the email, and nothing of the text meant for the log', async () => {
+    received.length = 0;
+    const mailer = createMailer(settings({ NODE_ENV: 'production', SMTP_HOST: '127.0.0.1', SMTP_PORT: port(), MAIL_FROM: 'Writers Room <room@w.example>' }));
+    await mailer.send(invite);
+    const mail = received.join('\n');
+    expect(mail).toContain('RCPT TO:<ben@example.com>');
+    expect(mail).toContain('TOKEN-1');
+    expect(mail).not.toContain('copy the link in the Share dialog');
+  });
+});

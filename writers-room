@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+[ -n "${BASH_VERSION:-}" ] || exec bash "$0" "$@" # started as "sh writers-room"
+# Looks after a Writers Room server: ./writers-room help lists the commands. Runs on the server.
+#
+# Everything is one function, called on the last line: bash has then read this file to its end before
+# the first command runs, and "git pull" may replace the file in the middle of an update.
+
+usage() {
+  cat <<'TEXT'
+Writers Room, the commands for the server. Use them in the folder writers-room.
+
+  ./writers-room update            get and install the newest version (makes a backup first, and goes
+                                   back to the present version by itself if the new one does not start)
+  ./writers-room settings          check the settings in .env and use them
+  ./writers-room status            is everything running, which version, how much disk space, last backup
+  ./writers-room backup            make a backup now
+  ./writers-room backup list       show all backups on this server
+  ./writers-room practice [file]   try out whether the newest backup, or the named one, can be restored
+                                   (changes nothing)
+  ./writers-room restore <file>    replace the site's data with a backup (asks before it does)
+
+To change a setting: nano .env   (Ctrl+O and Enter save, Ctrl+X leaves), then ./writers-room settings
+Copies of the backups in a second place: docs/runbooks/backups.md
+TEXT
+}
+
+main() {
+  if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+    echo 'This command runs on the server, not on your own computer. Connect to the server first (ssh).' >&2
+    exit 1
+  fi
+  ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd -P) && cd "$ROOT" || exit 1
+  export LC_ALL=C
+  trap '' TSTP # Ctrl+Z would leave the site as it is at that moment, and nobody would know how to go on
+  local command=help file word
+  local -a words=()
+  for word in "$@"; do
+    if [ "$word" = --yes ]; then export ASSUME_YES=1; else words+=("$word"); fi # answers yes to every question
+  done
+  set -- "${words[@]}"
+  [ $# -eq 0 ] || { command=$1 && shift; }
+  # All parts are read now, before anything can replace them.
+  for file in common backup restore settings status update; do
+    if ! bash -n "$ROOT/deploy/lib/$file.sh" 2>/dev/null; then
+      printf '%s\n' "The commands for the server cannot be read: something is wrong with the file deploy/lib/$file.sh." \
+        'Nothing was changed. Get the newest version of it with: git pull' \
+        'If there is nothing newer, put it back as it was: git checkout -- deploy' \
+        'If neither helps, ask the person who looks after the program.' >&2
+      exit 1
+    fi
+    # shellcheck source=/dev/null
+    . "$ROOT/deploy/lib/$file.sh"
+  done
+  listen_for_silence
+  case "$command" in
+    update) cmd_update "$@" ;;
+    settings) cmd_settings "$@" ;;
+    status) cmd_status "$@" ;;
+    backup) cmd_backup "$@" ;;
+    practice) cmd_practice "$@" ;;
+    restore) cmd_restore "$@" ;;
+    help | -h | --help) usage ;;
+    *)
+      printf 'There is no command "%s".\n\n' "$command"
+      usage
+      return 1
+      ;;
+  esac
+}
+
+main "$@"; exit $?

@@ -279,11 +279,11 @@ it('two versions that read the same have the same hash', () => {
 
 describe('automatic versions while people write', () => {
   it('come after a while, when something has changed', async () => {
-    const own = await createTestApp({ live: { checkEvery: 40, versionEvery: 200 } });
+    const own = await createTestApp({ keepData: true, live: { checkEvery: 40, versionEvery: 200 } });
     try {
       const ann = await makeUser(own, 'ann@example.com', 'Ann');
       const theirs = await createProject(own, ann.cookie);
-      const count = async () => (await own.db.query('select kind from snapshots')).rows.length;
+      const count = async () => (await own.db.query('select kind from snapshots where project_id = $1', [theirs.id])).rows.length;
       const page = await openPage(own, ann.cookie, theirs);
       await wait(300);
       expect(await count()).toBe(0);

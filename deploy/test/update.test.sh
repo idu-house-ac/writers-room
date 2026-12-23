@@ -1,0 +1,478 @@
+#!/usr/bin/env bash
+# Tests ./writers-room update, settings and status with real containers. A temporary folder plays the
+# server: it starts with the version at 687baf6, installed the way that version was installed, and is
+# then updated again and again, with the accidents that happen on a real server in between. A second
+# folder plays GitHub. Nothing is fetched from the internet once the images are here.
+#
+#   deploy/test/update.test.sh             about a quarter of an hour, plus the time to build two images
+#   KEEP=1 deploy/test/update.test.sh      leaves folder and containers behind for a look
+#
+# TEST_PROJECT, TEST_HTTP_PORT and TEST_HTTPS_PORT change names and ports, so that it can run next to
+# other installations. TEST_OLD_IMAGE and TEST_NEW_IMAGE name images that are built already.
+# Needs Linux with bash, git, docker, curl and script (in Ubuntu's package bsdutils).
+
+set -u
+OLD_COMMIT=687baf6
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+PROJECT=${TEST_PROJECT:-writers-room-test-update}
+HTTP=${TEST_HTTP_PORT:-18080}
+HTTPS=${TEST_HTTPS_PORT:-18443}
+BUSY=$(((HTTP > HTTPS ? HTTP : HTTPS) + 1)) # a third port, for a program that is in the way
+SITE=https://localhost:$HTTPS
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/$PROJECT.XXXXXX")
+SERVER=$WORK/$PROJECT # the folder's name was the project's name in the old version
+GITHUB=$WORK/github
+# A registry where nobody answers, so that nothing is ever fetched and nobody else's images are changed.
+OFFLINE=127.0.0.1:1/$PROJECT
+export WRITERS_ROOM_EXTRA_FILE=$WORK/new.yml WRITERS_ROOM_START_LIMIT=60 WRITERS_ROOM_BUILD_MARK=$PROJECT \
+  WRITERS_ROOM_WATCH_BEFORE=4 WRITERS_ROOM_WATCH_AFTER=3 WRITERS_ROOM_ANSWER_LIMIT=60
+
+# ---- Checking ----
+
+FAILED=0 PASSED=0
+part() { printf '\n%s  (%s s)\n' "$1" "$SECONDS"; }
+# check <what is expected> <command>...
+check() {
+  local text=$1
+  shift
+  if "$@" >/dev/null 2>&1; then
+    PASSED=$((PASSED + 1)) && printf '  ok      %s\n' "$text"
+  else
+    FAILED=$((FAILED + 1)) && printf '  FAILED  %s\n' "$text"
+    [ ! -f "$WORK/out" ] || sed 's/^/            | /' "$WORK/out"
+  fi
+}
+is() { [ "$1" = "$2" ]; }
+isnt() { [ "$1" != "$2" ]; }
+said() { grep -qF -- "$1" "$WORK/out"; }
+quietly() { ! grep -qF -- "$1" "$WORK/out"; }
+
+# ---- The server ----
+
+# wr <arguments>...: ./writers-room on the server, without anybody at the keyboard. STATUS is its result.
+wr() { (cd "$SERVER" && ./writers-room "$@") >"$WORK/out" 2>&1 </dev/null; STATUS=$?; }
+container() { docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$1" --filter label=com.docker.compose.oneoff=False; }
+started() { docker inspect --format '{{.State.StartedAt}}' "$(container "$1")"; }
+image() { docker image inspect --format '{{.Id}}' "$1"; }
+running_image() { docker inspect --format '{{.Image}}' "$(container app)"; }
+result() { sed -n 's/^result=//p' "$SERVER/.writers-room/last-update"; }
+commit() { git -C "$SERVER" rev-parse HEAD; }
+sql() { docker exec "$(container db)" psql -U writers_room -d writers_room -XtAc "$1"; }
+titles() { sql "select string_agg(title, '; ' order by title) from projects"; }
+backups() { find "$SERVER/backups" -maxdepth 1 -name '*.dump' | wc -l; }
+sign_in() { curl -skf -o /dev/null -c "$WORK/cookies" -H "Origin: $SITE" -H 'Content-Type: application/json' -d '{"email":"owner@example.com","password":"change-me-please"}' "$SITE/api/auth/sign-in"; }
+write_something() { sign_in && curl -skf -o /dev/null -b "$WORK/cookies" -H "Origin: $SITE" -H 'Content-Type: application/json' -d "{\"title\":\"$1\",\"formatProfile\":\"feature\"}" "$SITE/api/projects"; }
+site_works() { curl -skf "$SITE/api/health" && curl -skf -H 'Accept: text/html' "$SITE/" | grep -qi '<div id="root"' && sign_in; }
+set_line() { sed -i "s|^$1=.*|$1=$2|" "$SERVER/.env"; }
+phase() { sed -n 's/^phase=//p' "$SERVER/.writers-room/journal" 2>/dev/null; }
+
+# publish <name> <Dockerfile>: a new version of the program appears on GitHub. Its Dockerfile starts
+# from an image that is here already, so that building takes a second.
+publish() {
+  printf '%s\n' "$2" >"$GITHUB/deploy/Dockerfile"
+  git -C "$GITHUB" add -A && git -C "$GITHUB" commit -qm "$1"
+}
+# take_back <file>...: the next version has these files as they are in the one that runs, HERE.
+take_back() { git -C "$GITHUB" checkout -q "$HERE" -- "$@"; }
+good() { printf 'FROM %s/base:new AS %s\nLABEL test=%s' "$OFFLINE" "$PROJECT" "$1"; }
+broken() { printf 'FROM %s/base:new AS %s\nCOPY apps/server/src/broken.ts src/\nLABEL test=%s\nCMD ["node", "--import", "tsx", "src/broken.ts", "%s"]' "$OFFLINE" "$PROJECT" "$1" "$2"; }
+
+# cut_off <phase>: starts an update and pulls the plug when it is in that phase and the app is stopped.
+cut_off() {
+  local worker i
+  (cd "$SERVER" && exec ./writers-room update) >"$WORK/cut" 2>&1 </dev/null &
+  for i in $(seq 1 600); do
+    [ "$(phase)" != "$1" ] || [ "$(docker inspect --format '{{.State.Running}}' "$(container app)" 2>/dev/null)" = true ] || break
+    sleep 0.1
+  done
+  worker=$(cat "$SERVER/.writers-room/worker")
+  kill -9 -- "-$worker" "$!" 2>/dev/null
+  wait "$!" 2>/dev/null
+  cp "$WORK/cut" "$WORK/out"
+  # What was running for the update in Docker itself would be gone after a power failure, too.
+  docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=True | xargs -r docker rm -fv >/dev/null
+  [ "$i" -lt 600 ]
+}
+
+cleanup() {
+  [ -z "${WATCHER:-}" ] || kill "$WATCHER" 2>/dev/null
+  docker rm -f "$PROJECT-private" >/dev/null 2>&1
+  if [ -n "${KEEP:-}" ]; then printf '\nLeft for a look: %s\n' "$SERVER"; return; fi
+  docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker rm -fv >/dev/null
+  docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker volume rm >/dev/null
+  docker network ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker network rm >/dev/null
+  docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^($OFFLINE/|$PROJECT-)" | xargs -r docker image rm -f >/dev/null
+  docker image prune -f --filter "label=com.docker.compose.project=$PROJECT" >/dev/null
+  # Files written by containers belong to root.
+  rm -rf "$WORK" 2>/dev/null || docker run --rm -v "$WORK:/work" caddy:2-alpine rm -rf "/work/$PROJECT"
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ---- Preparing ----
+
+part 'Preparing'
+OLD_IMAGE=${TEST_OLD_IMAGE:-} NEW_IMAGE=${TEST_NEW_IMAGE:-}
+mkdir "$WORK/old" "$GITHUB"
+git -C "$REPO" archive "$OLD_COMMIT" | tar x -C "$WORK/old" || { echo "The commit $OLD_COMMIT is needed (in GitHub Actions: fetch-depth: 0)."; exit 1; }
+if [ -z "$OLD_IMAGE" ]; then
+  OLD_IMAGE=$OFFLINE/base:old
+  # Alpine does not offer this package any more, and the program does not use it.
+  sed -i 's/ && apk add --no-cache postgresql16-client//' "$WORK/old/deploy/Dockerfile"
+  docker build -q -f "$WORK/old/deploy/Dockerfile" -t "$OLD_IMAGE" "$WORK/old" >/dev/null || exit 1
+fi
+if [ -z "$NEW_IMAGE" ]; then
+  NEW_IMAGE=$OFFLINE/base:new
+  docker build -q -f "$REPO/deploy/Dockerfile" -t "$NEW_IMAGE" "$REPO" >/dev/null || exit 1
+fi
+for name in postgres:16-alpine caddy:2-alpine; do docker image inspect "$name" >/dev/null 2>&1 || docker pull -q "$name" >/dev/null || exit 1; done
+docker tag "$OLD_IMAGE" "$OFFLINE/base:old"
+docker tag "$NEW_IMAGE" "$OFFLINE/base:new"
+docker tag postgres:16-alpine "$OFFLINE/postgres:16"
+docker tag caddy:2-alpine "$OFFLINE/caddy:2"
+cat >"$WORK/new.yml" <<EOF
+services:
+  db: { image: "$OFFLINE/postgres:16" }
+  backup: { image: "$OFFLINE/postgres:16" }
+  caddy: { image: "$OFFLINE/caddy:2" }
+EOF
+cat >"$WORK/old.yml" <<EOF
+services:
+  db: { image: "$OFFLINE/postgres:16" }
+  backup: { image: "$OFFLINE/postgres:16" }
+  caddy: { image: "$OFFLINE/caddy:2", ports: !override ["$HTTP:80", "$HTTPS:443"] }
+EOF
+
+# A Docker that has bad days: again and again two questions in a row get no answer, in different words, and while the file
+# "full" is there, starting the app fails once.
+mkdir "$WORK/bin"
+cat >"$WORK/bin/docker" <<EOF
+#!/bin/sh
+case "\$1 \$2" in
+  ps\ * | inspect\ * | 'image inspect' | 'volume inspect' | 'volume ls')
+    n=\$((\$(cat "$WORK/questions" 2>/dev/null || echo 0) + 1))
+    echo "\$n" >"$WORK/questions"
+    case \$((n % 22)) in
+      0 | 1) echo 'Error response from daemon: context deadline exceeded' >&2; exit 1 ;;
+      11 | 12) echo 'failed to connect to the docker API at unix:///var/run/docker.sock: connect: no such file or directory' >&2; exit 1 ;;
+    esac ;;
+esac
+case "\$*" in *' up '*' app'*) [ ! -e "$WORK/full" ] || { rm "$WORK/full"; echo 'Error response from daemon: write /var/lib/docker/x: no space left on device' >&2; exit 1; } ;; esac
+exec "$(command -v docker)" "\$@"
+EOF
+chmod +x "$WORK/bin/docker"
+
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+git init -q -b main "$GITHUB"
+cp -a "$WORK/old/." "$GITHUB/"
+publish 'the version from before' "FROM $OFFLINE/base:old"
+git clone -q "$GITHUB" "$SERVER"
+# The settings as somebody has filled them in by hand, with an example value left and no line break at the end.
+printf '%s\n' 'DOMAIN=localhost' "APP_ORIGIN=$SITE" 'SESSION_SECRET=5b0c7a1f0e6d4d0c9a3e2f1b8c7d6e5f' 'POSTGRES_PASSWORD=8c1f0a9b7e6d5c4b' \
+  "HTTP_PORT=$HTTP" "HTTPS_PORT=$HTTPS" 'BOOTSTRAP_OWNER_EMAIL=owner@example.com' 'BOOTSTRAP_OWNER_NAME=Owner' >"$SERVER/.env"
+printf 'BOOTSTRAP_OWNER_PASSWORD=change-me-please' >>"$SERVER/.env"
+chmod 600 "$SERVER/.env"
+
+# The new version: what is in this folder now, committed or not.
+find "$GITHUB" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+(cd "$REPO" && git ls-files -co --exclude-standard -z | xargs -0 -r ls -d 2>/dev/null | tar cf - -T -) | tar x -C "$GITHUB"
+sed -i "s/^name: .*/name: $PROJECT-2/" "$GITHUB/docker-compose.prod.yml" # nothing here may ever touch a real site
+cat >"$GITHUB/apps/server/src/broken.ts" <<'EOF'
+// Stands for a version that converts the scripts and then cannot work: it stops again and again
+// ("stops"), it runs and keeps reporting a problem ("ill"), or it stops as soon as a visitor comes ("later").
+import { createServer } from 'node:http';
+import { loadConfig } from './config';
+import { createDb, migrate } from './db';
+const db = createDb(loadConfig().DATABASE_URL);
+await migrate(db);
+process.on('SIGTERM', () => process.exit(0));
+if (process.argv[2] === 'later') {
+  createServer((req, res) => (req.headers['x-forwarded-for'] ? process.exit(1) : res.end('{"ok":true}'))).listen(3000);
+} else {
+  await db.query(`update projects set title = 'spoiled by the new version'`);
+  console.error('Something unforeseen has happened');
+  if (process.argv[2] === 'stops') process.exit(1);
+  createServer((_, res) => res.writeHead(503).end('{"ok":false,"problems":["Nothing can be stored."]}')).listen(3000);
+}
+EOF
+
+part 'The version from before runs, with something written in it'
+(cd "$SERVER" && docker compose -f docker-compose.prod.yml -f "$WORK/old.yml" up -d --build) >"$WORK/out" 2>&1
+for _ in $(seq 1 120); do ! curl -skf -o /dev/null "$SITE/api/health" || break; sleep 0.5; done
+check 'the old version runs' site_works
+check 'something is written' write_something 'First Draft'
+OLD_RUNNING=$(running_image)
+
+# Somebody looks at the site all the time.
+(while :; do curl -sk -m 5 -H 'Accept: text/html' -w ' [%{http_code}]\n' "$SITE/" | tr -d '\n' | grep -oE 'back in a moment|\[[0-9]+\]|id="root"' | tr '\n' ' '; echo; sleep 0.2; done) >"$WORK/visitor" 2>/dev/null &
+WATCHER=$!
+
+# ---- The first update ----
+
+part 'The first update brings a version that spoils the data and does not start'
+publish 'a broken version' "$(broken 1 stops)"
+git -C "$SERVER" pull -q
+wr update
+check 'it ends with an error' is "$STATUS" 1
+check 'and says that it was taken back' said 'The update was taken back. The site is running again, with the version from before.'
+check 'and that nothing is lost' said 'Nothing is lost'
+check 'and names a log, which has the reason' grep -q 'Something unforeseen has happened' "$SERVER/$(sed -n 's|.*/\(logs/update-.*\.log\).*|\1|p' "$WORK/out" | tail -n 1)"
+check 'the old image runs again' is "$(running_image)" "$OLD_RUNNING"
+check 'the site works' site_works
+check 'with the data from before' is "$(titles)" 'First Draft'
+check 'visitors saw the waiting page meanwhile' grep -q 'back in a moment \[503\]' "$WORK/visitor"
+check 'status speaks of it' eval 'wr status && said "was taken back"'
+check '.env has the two new lines' grep -q "COMPOSE_PROJECT_NAME=$PROJECT" "$SERVER/.env"
+check 'and nothing else in it has changed' is "$(head -c "$(wc -c <"$(ls "$SERVER"/.env.before-* | head -n 1)")" "$SERVER/.env")" "$(cat "$(ls "$SERVER"/.env.before-* | head -n 1)")"
+check 'the copy of .env is as private as the original' is "$(stat -c %a "$SERVER"/.env.before-* | sort -u)" 600
+
+part 'The same broken version is not tried again without asking'
+BEFORE=$(started app)
+wr update
+check 'it says that there is nothing newer' said 'nothing newer yet than the version that did not start'
+check 'and leaves the site alone' is "$(started app)" "$BEFORE"
+
+part 'Everything was switched off with "docker compose down", and the next version does not start either'
+publish 'broken in the same way' "$(broken 2 stops)"
+UNNAMED=$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{end}}{{end}}' "$(container backup)")
+(cd "$SERVER" && docker compose -f docker-compose.prod.yml -f "$WORK/new.yml" down) >/dev/null 2>&1
+docker volume rm "$UNNAMED" >/dev/null # the image asks for one, nobody uses it, and "down" leaves it behind
+wr update
+check 'it says that the site is off' said 'The site is not running at the moment. This update tries to bring it back.'
+check 'and brings the version from before back' is "$STATUS $(running_image)" "1 $OLD_RUNNING"
+check 'the site works' site_works
+check 'with the data from before' is "$(titles)" 'First Draft'
+
+part 'A good version, and the terminal is lost in the middle; a second window follows'
+publish 'a good version' "$(good 1)"
+COUNT=$(backups)
+(cd "$SERVER" && exec script -qefc './writers-room update' "$WORK/terminal") >/dev/null 2>&1 </dev/null &
+TERMINAL=$!
+for _ in $(seq 1 600); do [ -z "$(phase)" ] || break; sleep 0.1; done
+kill -9 "$TERMINAL"
+wait "$TERMINAL" 2>/dev/null
+wr update
+check 'the second window finds the running update' said 'An update is running already'
+check 'and sees it end well' is "$STATUS" 0
+check 'the new image runs' isnt "$(running_image)" "$OLD_RUNNING"
+check 'the site works' site_works
+check 'with the data from before' is "$(titles)" 'First Draft'
+check 'there is one more backup, so it was updated once' is "$(backups)" "$((COUNT + 1))"
+check 'the image from before is kept' is "$(image "$PROJECT-app:previous")" "$OLD_RUNNING"
+check 'something new can be written' write_something 'Second Draft'
+
+# ---- Ordinary days ----
+
+part 'Nothing new, but a trace of an update that was cut off, although the site has come back and been used since'
+printf '%s\n' phase=going-back 'when=2026-01-01 00:00:00 +0000' number=1 "old_app=$OLD_RUNNING" \
+  "backup=$(find "$SERVER/backups" -maxdepth 1 -name '*.dump' | sort | tail -n 1)" >"$SERVER/.writers-room/journal"
+BEFORE=$(started app)$(started db)$(started caddy)
+wr update
+check 'it leaves the site as it is' said 'It has come back by itself since.'
+check 'and says that there is nothing new' said 'The newest version is running already'
+check 'it warns about the example password' said 'BOOTSTRAP_OWNER_PASSWORD: It still has the example value'
+check 'nothing was restarted' is "$(started app)$(started db)$(started caddy)" "$BEFORE"
+check 'and nothing was put back' is "$(titles)" 'First Draft; Second Draft'
+wr status
+check 'status finds everything running' is "$STATUS" 0
+
+part 'Mistakes that can be seen before a version is taken over'
+HERE=$(commit)
+printf '\nif then\n' >>"$GITHUB/deploy/lib/status.sh"
+publish 'a mistake in the commands' "$(good 1)"
+wr update
+check 'a command that cannot be read' eval 'said "There is a mistake in the newest version, in the commands for the server." && is "$(commit)" "$HERE"'
+take_back deploy/lib/status.sh
+# shellcheck disable=SC2016
+sed -i 's/^      PORT: 3000$/      PORT: 3000\n      NEW_KEY: ${NEW_KEY:?set it in .env}/' "$GITHUB/docker-compose.prod.yml"
+printf '\n# The key for the new thing.\nNEW_KEY=\n' >>"$GITHUB/.env.example"
+publish 'a new setting' "$(good 1)"
+wr update
+check 'a new setting that is not in .env yet: named and explained' eval 'said "needs a line in .env that is not there yet: NEW_KEY=" && said "The key for the new thing."'
+check 'that version is not here either' is "$(commit)" "$HERE"
+take_back docker-compose.prod.yml .env.example
+sed -i 's/^services:$/services: nonsense/' "$GITHUB/docker-compose.prod.yml"
+publish 'a mistake in the Compose file' "$(good 1)"
+git -C "$SERVER" pull -q
+wr update
+check 'a file that Compose does not understand, although it is here already' said 'There is a mistake in the new version, in the file docker-compose.prod.yml.'
+check 'status still knows which version runs' eval 'wr status; said "(${HERE:0:7}). A newer one is in this folder"'
+take_back docker-compose.prod.yml
+echo 'nonsense {' >>"$GITHUB/deploy/Caddyfile"
+publish 'a mistake for the web server' "$(good 2)"
+cp -p "$SERVER/.env" "$WORK/env"
+set_line APP_ORIGIN https://localhost:99999
+wr update
+check 'a setting that the new version does not accept' eval 'said "The new version does not accept these settings in .env:" && said "APP_ORIGIN is not a web address"'
+cp -p "$WORK/env" "$SERVER/.env"
+wr update
+check 'a mistake in the settings of the web server, with its own words' eval 'said "There is a mistake in the new version, in the settings of the web server:" && quietly "It does not say why"'
+check 'nothing was restarted for any of them' is "$(started app)$(started db)$(started caddy)" "$BEFORE"
+docker restart "$(container caddy)" >/dev/null
+for _ in $(seq 1 50); do ! curl -skf -o /dev/null "$SITE/api/health" || break; sleep 0.2; done
+check 'and the web server starts again all the same' site_works
+docker exec "$(container caddy)" sh -c 'echo "nonsense {" >/config/writers-room/Caddyfile'
+docker restart "$(container caddy)" >/dev/null
+wr status
+check 'if it has nothing good any more, status sees that nobody can open the site' eval '[ "$STATUS" = 1 ] && said "NOBODY CAN OPEN IT AT THE MOMENT"'
+wr update
+check 'and an update does not say that it runs' eval 'said "The site is not running at the moment." && quietly "runs on as before"'
+cp "$REPO/deploy/Caddyfile" "$SERVER/deploy/Caddyfile"
+wr settings
+check 'settings starts it again when the file is in order' eval '[ "$STATUS" = 0 ] && site_works'
+git -C "$SERVER" checkout -q -- deploy/Caddyfile
+take_back deploy/Caddyfile
+publish 'without mistakes' "$(good 1)"
+# A GitHub that wants to know who is asking, as it does when the program is private and the server has no key.
+docker run -d --name "$PROJECT-private" -p "127.0.0.1:$BUSY:80" caddy:2-alpine \
+  caddy respond --listen :80 --status 401 --header 'WWW-Authenticate: Basic realm="GitHub"' >/dev/null
+for _ in $(seq 1 50); do ! curl -s -o /dev/null "http://127.0.0.1:$BUSY/" || break; sleep 0.2; done
+git -C "$SERVER" remote set-url origin "http://127.0.0.1:$BUSY/program.git"
+(cd "$SERVER" && timeout 30 env -u GIT_TERMINAL_PROMPT script -qefc './writers-room update' "$WORK/out") < <(sleep 30) >/dev/null 2>&1
+check 'a program that has become private: the key is explained, and git asks nothing' eval 'said "GitHub does not let this server in." && quietly Username'
+git -C "$SERVER" remote set-url origin "$GITHUB"
+docker rm -f "$PROJECT-private" >/dev/null
+
+part 'The disk is full for a moment, just when the new version is started'
+publish 'a better version' "$(good 2)"
+touch "$WORK/full"
+PATH=$WORK/bin:$PATH wr update
+check 'it goes back' eval 'is "$STATUS" 1 && site_works'
+check 'and gives the reason' said 'The new version does not start. The disk of this server is full.'
+check 'which is not held against the version' is "$(result)" interrupted
+PATH=$WORK/bin:$PATH wr update
+check 'so the next time it is installed without a question' eval 'is "$STATUS" 0 && ! said "yes or no"'
+check 'the site works, with everything' eval 'site_works && is "$(titles)" "First Draft; Second Draft"'
+
+part 'A version that stops when the first visitor comes'
+PROVEN=$(running_image)
+publish 'it does not last' "$(broken 3 later)"
+wr update
+check 'this is not called "Done"' eval 'is "$STATUS" 1 && ! said Done.'
+check 'but said' said 'the app has stopped by itself and was started again'
+check 'by status, too' eval 'wr status; said "HAS STOPPED BY ITSELF" || said "STOPS AND STARTS AGAIN AND AGAIN"'
+publish 'a version that lasts' "$(good 1)"
+wr update
+check 'the next one ends well' is "$STATUS" 0
+check 'and what is kept is the last one that was good' is "$(image "$PROJECT-app:previous")" "$PROVEN"
+check 'the site works, with everything' eval 'site_works && is "$(titles)" "First Draft; Second Draft"'
+BEFORE=$(started app)$(started db)$(started caddy)
+
+part 'A version that cannot be built, started in two windows'
+publish 'cannot be built' "$(printf '%s\nRUN sleep 5 && echo "error TS2304: Cannot find name" && exit 1' "$(good 2)")"
+(cd "$SERVER" && exec ./writers-room update) >"$WORK/first" 2>&1 </dev/null &
+FIRST=$!
+for _ in $(seq 1 600); do [ ! -f "$SERVER/.writers-room/worker" ] || break; sleep 0.1; done
+wr update
+check 'it ends with an error' is "$STATUS" 1
+check 'and says that the site runs on' said 'the site runs on as before'
+check 'which is true' is "$(started app)$(started db)$(started caddy)" "$BEFORE"
+check 'this was the window that looked on' said 'An update is running already'
+wait "$FIRST"
+STATUS=$?
+check 'the other one ended with an error as well' is "$STATUS" 1
+check 'and says the same' grep -q 'the site runs on as before' "$WORK/first"
+
+part 'A file was changed on the server that the new version changes too'
+publish 'a better version' "$(good 3)"
+echo '# changed here' >>"$SERVER/deploy/Dockerfile"
+wr update
+check 'it names the file' said '    deploy/Dockerfile'
+check 'and the way out' said 'git stash'
+check 'which works' git -C "$SERVER" stash
+
+# ---- Power failures ----
+
+part 'The power fails while the backup is made'
+check 'the plug was pulled' cut_off stopping
+check 'the site is away' eval '! curl -skf "$SITE/api/health"'
+wr update
+check 'the next update tidies up' said 'The last update stopped half way'
+check 'and goes on to the end' is "$STATUS" 0
+check 'the site works' site_works
+check 'with everything' is "$(titles)" 'First Draft; Second Draft'
+
+part 'The power fails while the version from before is being put back, and somebody has removed that version'
+publish 'another broken version' "$(broken 2 ill)"
+check 'the plug was pulled' cut_off going-back
+check 'what the new version reported was understood' said 'It runs, but reports that something is wrong: Nothing can be stored.'
+sed -i 's/^old_app=.*/old_app=sha256:removed/' "$SERVER/.writers-room/journal"
+wr update
+check 'the next update ends with an error' is "$STATUS" 1
+check 'it says what is missing' said 'The version from before is not on this server any more.'
+check 'that there is nothing newer' said 'nothing newer yet than the version that did not start'
+check 'and that the site does not run' said 'The site is not running at the moment. Nothing was deleted.'
+publish 'a corrected version' "$(good 4)"
+wr update
+check 'a newer version is the way out' is "$STATUS" 0
+check 'the site works' site_works
+check 'with everything' is "$(titles)" 'First Draft; Second Draft'
+
+# ---- Settings ----
+
+part 'Settings with mistakes'
+BEFORE=$(started app)$(started db)$(started caddy)
+wr settings now
+check 'a word too many is not taken for a yes' eval 'is "$STATUS" 1 && said "does not take anything after it"'
+cp -p "$SERVER/.env" "$WORK/env"
+set_line SESSION_SECRET ''
+set_line POSTGRES_PASSWORD 'another one'
+set_line DOMAIN https://writers.example.com/
+printf '%s\n' 'SMTP_PASS=pa$word' 'SMTP_HSOT=smtp.example.com' >>"$SERVER/.env"
+wr settings
+check 'it ends with an error' is "$STATUS" 1
+check 'a missing value is named' said 'SESSION_SECRET: It is missing.'
+check 'a changed database password is explained' said 'The database keeps the password it was created with'
+check 'an address with https:// is corrected' said 'DOMAIN=writers.example.com'
+check 'a $ without quotes is noticed' said "SMTP_PASS='<the same value>'"
+check 'a typing mistake in a name is noticed' said 'SMTP_HSOT: No setting has this name'
+check 'no value of a secret is shown' eval 'quietly "another one" && quietly "pa\$word"'
+check 'the site was left alone' is "$(started app)$(started db)$(started caddy)" "$BEFORE"
+
+part 'A new setting is used, without building anything'
+cp -p "$WORK/env" "$SERVER/.env"
+printf '%s\n' "SMTP_PASS='pa\$word'" >>"$SERVER/.env"
+BEFORE=$(started db)$(started caddy)$(running_image)
+wr settings
+check 'it ends well' is "$STATUS" 0
+check 'the app has it' is "$(docker exec "$(container app)" printenv SMTP_PASS)" 'pa$word'
+check 'only the app was restarted' is "$(started db)$(started caddy)$(running_image)" "$BEFORE"
+check 'the site works' site_works
+
+part 'A setting the site cannot start with'
+docker run -d --rm --name "$PROJECT-busy" --label "com.docker.compose.project=$PROJECT" -p "$BUSY:80" "$OFFLINE/caddy:2" >/dev/null
+set_line HTTP_PORT "$BUSY"
+wr settings
+check 'it ends with an error' is "$STATUS" 1
+check 'the port in the way is named' said "Another program on this server uses port $BUSY already."
+check 'and has gone back by itself' said 'The site is running again, with the settings from before your change.'
+check 'which is true' site_works
+
+part 'The app runs, but cannot store anything, and nobody has changed a setting'
+cp -p "$SERVER/.writers-room/last-good.env" "$SERVER/.env"
+broken 4 ill | docker build -q -t "$PROJECT-app:latest" --label "org.opencontainers.image.revision=$(commit)" -f - "$GITHUB" >/dev/null
+(cd "$SERVER" && docker compose -f docker-compose.prod.yml -f "$WORK/new.yml" up -d app) >/dev/null 2>&1
+wr settings
+check 'it ends with an error' is "$STATUS" 1
+check 'and says what the app reports' said 'The app is not well. It runs, but reports that something is wrong: Nothing can be stored.'
+check 'and that the settings are not the reason' said 'It has worked with the same settings before'
+wr status
+check 'status ends with an error, too' is "$STATUS" 1
+check 'and has the words of the app' eval 'said "RUNS, BUT REPORTS THAT SOMETHING IS WRONG" && said "Nothing can be stored."'
+
+# ---- Other folders ----
+
+part 'The folder was renamed, and nobody is there to say whose data that is'
+mv "$SERVER" "$WORK/renamed"
+git clone -q "$GITHUB" "$WORK/another"
+grep -v COMPOSE_PROJECT_NAME "$WORK/renamed/.env" >"$WORK/another/.env"
+(cd "$WORK/another" && ./writers-room update) >"$WORK/out" 2>&1 </dev/null
+STATUS=$?
+mv "$WORK/renamed" "$SERVER"
+check 'it finds the data' said "under the name \"$PROJECT\""
+check 'and does not start an empty site next to it' eval 'is "$STATUS" 1 && said "Nothing was started, and nothing was changed."'
+check 'which is true' is "$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT-2")" ''
+
+printf '\n%s passed, %s failed, %s seconds\n' "$PASSED" "$FAILED" "$SECONDS"
+[ "$FAILED" -eq 0 ]

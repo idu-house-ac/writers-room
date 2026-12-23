@@ -26,11 +26,15 @@ export interface TestContext {
 export interface TestAppOptions {
   live?: Partial<LiveOptions>;
   env?: Record<string, string>;
+  /** Do not empty the database first. For an app next to another one that is still running. */
   keepData?: boolean;
   /** Count requests, as in real life. */
   rateLimit?: boolean;
   log?: { write(line: string): void };
 }
+
+/** How many apps are using the test database now. */
+let running = 0;
 
 export async function createTestApp({ live: liveOptions, env, keepData = false, rateLimit = false, log }: TestAppOptions = {}): Promise<TestContext> {
   const config = loadConfig({
@@ -41,6 +45,9 @@ export async function createTestApp({ live: liveOptions, env, keepData = false, 
     MAIL_TRANSPORT: 'memory',
     ...env,
   });
+  // An app can still be busy with its last script after everybody has left it.
+  if (!keepData && running) throw new Error('Another app is still using the test database. Start this one with keepData.');
+  running++;
   const db = createDb(config.DATABASE_URL);
   if (!keepData) await resetDatabase(db);
   const mailer = new MemoryMailer();
@@ -70,6 +77,7 @@ export async function createTestApp({ live: liveOptions, env, keepData = false, 
       await live.stop(1_000);
       await app.close();
       await db.end();
+      running--;
       if (complaints.length) throw new Error(`Unexpected complaints:\n${complaints.join('\n')}`);
     },
   };

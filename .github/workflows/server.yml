@@ -1,0 +1,44 @@
+# The commands for the server (./writers-room), tried on real containers with the accidents that happen
+# on a real server. This takes much longer than the other checks (see ci.yml), so it runs only when
+# something has changed that these commands use. To run it by hand: "Run workflow" on GitHub's page
+# Actions, or both files in deploy/test on any Linux computer with Docker.
+name: Server commands
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - writers-room
+      - deploy/**
+      - docker-compose*.yml
+      - .env.example
+      - .dockerignore
+      - apps/server/**
+      - packages/shared/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/server.yml
+  workflow_dispatch:
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [update, backup]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the update test starts from an older version
+      - run: bash deploy/test/${{ matrix.part }}.test.sh

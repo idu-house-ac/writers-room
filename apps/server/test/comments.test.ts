@@ -249,7 +249,7 @@ describe('comments whose words go while somebody is writing', () => {
   let own: TestContext;
   let ann: TestUser;
   beforeAll(async () => {
-    own = await createTestApp({ live: { checkEvery: 20 } });
+    own = await createTestApp({ keepData: true, live: { checkEvery: 20 } });
     ann = await makeUser(own, 'ann@example.com', 'Ann');
   });
   afterAll(() => own.close());

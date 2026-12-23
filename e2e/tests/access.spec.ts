@@ -1,5 +1,5 @@
 import { BEN, OLIVE, PASSWORD, connect, invite } from './people';
-import { SCRIPT, expect, test, withLines } from './script';
+import { SCRIPT, ScriptPage, expect, test, withLines } from './script';
 
 test('somebody who is removed loses the open script at once', async ({ room }) => {
   const { project, olive, ben } = await room();
@@ -32,7 +32,7 @@ test('a writer who becomes a reader goes on reading, and can no longer write', a
   await olive.reads(expected);
 });
 
-test('somebody who becomes a reader while offline can copy their last words, and sees the script as it is', async ({ room }) => {
+test('somebody who becomes a reader while offline sees the script as it is, and their last words go in once they may write again', async ({ room }) => {
   const { olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
   await ben.click('Rain. Tomas drags');
   await ben.disconnect();
@@ -45,16 +45,64 @@ test('somebody who becomes a reader while offline can copy their last words, and
   await expect(role).toHaveValue('reader');
   ben.reconnect();
   const notices = ben.page.locator('.editor-notice');
-  await expect(notices).toHaveText([/^Your role in this project is now Reader/, /^Your last changes may not be in the script/]);
+  await expect(notices).toHaveText([/^Your role in this project is now Reader/, /^This browser has words of yours that never reached the server/]);
   await expect(ben.page.locator('textarea.words')).toHaveValue('He wrote this on a train.');
   await ben.reads(SCRIPT);
   // And back again.
   await role.selectOption('writer');
-  await expect(notices).toHaveText([/^Your last changes may not be in the script/, /^Your role in this project is now Writer/]);
-  await ben.click('Rain. Tomas drags');
+  await expect(notices).toHaveText([/^Your role in this project is now Writer/]);
+  await ben.shows('He wrote this on a train.');
+  await ben.click('He wrote this');
   await ben.type(' And off again.');
-  const expected = SCRIPT.map((line) => (line.startsWith('action: Rain.') ? `${line} And off again.` : line));
+  const expected = withLines(SCRIPT, 'action: Rain.', 'action: He wrote this on a train. And off again.');
   await Promise.all([ben.reads(expected), olive.reads(expected)]);
+});
+
+test('somebody who was a reader for a moment writes on, and their words survive as before', async ({ room }) => {
+  const { project, olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  const role = olive.page.getByRole('dialog').getByLabel('Role for Ben');
+  await ben.click('Rain. Tomas drags');
+  // Not everything is stored yet when he hears of it.
+  await ben.type(' And off again.');
+  await role.selectOption('reader');
+  await expect(ben.status).toHaveText('Read only');
+  await role.selectOption('writer');
+  const notices = ben.page.locator('.editor-notice');
+  await expect(notices).toHaveText([/^Your role in this project is now Writer/]);
+  await expect(ben.status).toHaveText('Saved');
+  await ben.disconnect();
+  await ben.click('Unpacked boxes');
+  await ben.type(' He wrote this on a train.');
+  await expect(ben.status).toHaveText('Offline, changes saved locally');
+  await ben.page.goto('about:blank');
+  ben.reconnect();
+  await ben.open(project);
+  const expected = SCRIPT.map((line) => (line.startsWith('action: Rain.') ? `${line} And off again.` : line.startsWith('action: Unpacked') ? `${line} He wrote this on a train.` : line));
+  await Promise.all([ben.reads(expected), olive.reads(expected)]);
+});
+
+test('a tab that may no longer write leaves alone what another one has written', async ({ room }) => {
+  const { project, olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
+  const other = new ScriptPage(await ben.page.context().newPage());
+  await other.open(project);
+  await ben.click('Rain. Tomas drags');
+  await ben.disconnect();
+  await ben.type(' He wrote this on a train.');
+  await expect(ben.status).toHaveText('Offline, changes saved locally');
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  const role = olive.page.getByRole('dialog').getByLabel('Role for Ben');
+  // Not everything is stored yet when it hears of it.
+  await other.click('Unpacked boxes');
+  await other.type(' And this at home.');
+  await role.selectOption('reader');
+  await expect(other.page.locator('.editor-notice')).toHaveText([/^Your role in this project is now Reader/, /^This browser has words of yours that never reached the server/]);
+  await expect(other.page.locator('textarea.words')).toHaveValue('Rain. Tomas drags a chair under the awning. He wrote this on a train.');
+  await ben.page.close();
+  await role.selectOption('writer');
+  const expected = SCRIPT.map((line) => (line.startsWith('action: Rain.') ? `${line} He wrote this on a train.` : line.startsWith('action: Unpacked') ? `${line} And this at home.` : line));
+  await Promise.all([other.reads(expected), olive.reads(expected)]);
+  await expect(other.status).toHaveText('Saved');
 });
 
 test('words that a reader wrote before go in once they may write again', async ({ room }) => {
@@ -78,6 +126,26 @@ test('words that a reader wrote before go in once they may write again', async (
   await Promise.all([ben.reads(expected), olive.reads(expected)]);
   await expect(ben.status).toHaveText('Saved');
   await expect(notices).toHaveText([/^Your role in this project is now Writer/]);
+});
+
+test('words from an earlier visit do not look as if they were in the script when somebody has become a reader since', async ({ room }) => {
+  const { project, olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
+  await ben.click('Rain. Tomas drags');
+  await ben.disconnect();
+  await ben.type(' He wrote this on a train.');
+  await expect(ben.status).toHaveText('Offline, changes saved locally');
+  await ben.page.goto('about:blank');
+  // The page loads, but its connection to the script does not come about yet.
+  await ben.page.unroute('**/api/**');
+  await ben.page.goto(`/projects/${project.id}`);
+  await ben.shows('He wrote this on a train.');
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  const role = olive.page.getByRole('dialog').getByLabel('Role for Ben');
+  await role.selectOption('reader');
+  await expect(role).toHaveValue('reader');
+  ben.reconnect();
+  await expect(ben.page.locator('.editor-notice')).toHaveText([/^Your role in this project is now Reader/, /^This browser has words of yours that never reached the server/]);
+  await ben.reads(SCRIPT);
 });
 
 test('signing in again after signing out in another tab goes on where one was', async ({ room, newcomer }) => {

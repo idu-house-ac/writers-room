@@ -40,7 +40,11 @@ services:
     environment:
       NODE_ENV: development
       PORT: 3000
-      DATABASE_URL: postgres://writers_room:${POSTGRES_PASSWORD:-writers-room-dev}@db:5432/writers_room
+      PGHOST: db
+      PGPORT: 5432
+      PGUSER: writers_room
+      PGPASSWORD: ${POSTGRES_PASSWORD:-writers-room-dev}
+      PGDATABASE: writers_room
       SESSION_SECRET: ${SESSION_SECRET:-dev-only-secret-change-me-in-dot-env}
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:5173}
       SMTP_HOST: mailpit
@@ -84,24 +88,46 @@ services:
     restart: unless-stopped
 
   backup:
-    # Nightly pg_dump into the `backups` volume (also ./backups on the host). See docs/runbooks/backups.md.
+    # One backup every night into ./backups, and one at once if the last night is missing. The same
+    # scripts as on a server; see docs/runbooks/backups.md.
     image: postgres:16-alpine
-    command: sh /scripts/backup.sh
+    command: ['sh', '/scripts/backup.sh']
     environment:
       PGHOST: db
       PGUSER: writers_room
       PGPASSWORD: ${POSTGRES_PASSWORD:-writers-room-dev}
       PGDATABASE: writers_room
-      BACKUP_DIR: /backups
-      BACKUP_TIME: ${BACKUP_TIME:-03:00}
-      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
-      BACKUP_ON_START: ${BACKUP_ON_START:-1}
+      BACKUP_TIME: ${BACKUP_TIME:-}
+      BACKUP_KEEP_DAILY: ${BACKUP_KEEP_DAILY:-}
+      BACKUP_KEEP_WEEKLY: ${BACKUP_KEEP_WEEKLY:-}
+      BACKUP_KEEP_MONTHLY: ${BACKUP_KEEP_MONTHLY:-}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-}
     volumes:
       - ./deploy/backup:/scripts:ro
       - ./backups:/backups
     depends_on:
       db:
         condition: service_healthy
+    restart: unless-stopped
+
+  copy:
+    # Optional: the newest backup, encrypted, in a second place. Set BACKUP_COPY_TO and the lines after it
+    # in .env (see .env.example), then: docker compose --profile copy up
+    profiles: [copy]
+    image: restic/restic:0.20.0
+    entrypoint: ['sh', '/scripts/copy.sh']
+    environment:
+      BACKUP_COPY_TO: ${BACKUP_COPY_TO:-}
+      BACKUP_COPY_KEY: ${BACKUP_COPY_KEY:-}
+      BACKUP_COPY_SECRET: ${BACKUP_COPY_SECRET:-}
+      BACKUP_COPY_REGION: ${BACKUP_COPY_REGION:-}
+      BACKUP_COPY_PASSWORD: ${BACKUP_COPY_PASSWORD:-}
+      BACKUP_COPY_KEEP_DAILY: ${BACKUP_COPY_KEEP_DAILY:-}
+      BACKUP_COPY_KEEP_WEEKLY: ${BACKUP_COPY_KEEP_WEEKLY:-}
+      BACKUP_COPY_KEEP_MONTHLY: ${BACKUP_COPY_KEEP_MONTHLY:-}
+    volumes:
+      - ./deploy/backup:/scripts:ro
+      - ./backups:/backups
     restart: unless-stopped
 
 volumes:

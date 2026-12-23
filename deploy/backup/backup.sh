@@ -1,60 +1,409 @@
 #!/bin/sh
-# Nightly Postgres backups with pg_dump (custom format, compressed).
-#   sh backup.sh        run forever: back up on start (BACKUP_ON_START=1), then every day at BACKUP_TIME
-#   sh backup.sh now    take one backup and exit
-# Connection comes from the standard PG* environment variables (PGHOST, PGUSER, PGPASSWORD, PGDATABASE).
-set -eu
+# Backups of the database. Runs in the "backup" container (docker-compose*.yml), which has the Postgres
+# tools; the connection comes from PGHOST, PGUSER, PGPASSWORD and PGDATABASE.
+#
+#   sh backup.sh                  the service: one backup every night at BACKUP_TIME, for ever
+#   sh backup.sh now [kind]       one backup now (kind: manual, nightly, before-update, before-restore)
+#   sh backup.sh room             is there enough space for one? Waits until no other backup is at work
+#   sh backup.sh list             all backups in the folder, newest first
+#   sh backup.sh status           what ./writers-room status shows about backups
+#   sh backup.sh newest [nightly] the newest good backup with a project in it (nightly: made on an ordinary day)
+#   sh backup.sh clear-up         remove what is no longer needed (happens after every nightly and manual backup)
+#
+# A file gets its name writers-room-<date>-<time>.dump only after it has been proven: it is loaded into a
+# database of its own, and every table must have exactly the rows it had at the moment of the backup.
+# Restoring is the job of restore.sh. On a server, use ./writers-room backup | practice | restore | status.
 
-BACKUP_DIR=${BACKUP_DIR:-/backups}
-BACKUP_TIME=${BACKUP_TIME:-03:00}
-BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS:-30}
-BACKUP_ON_START=${BACKUP_ON_START:-1}
-PREFIX=writers-room
+# shellcheck source=deploy/backup/lib.sh
+. "$(dirname "$0")/lib.sh"
 
-mkdir -p "$BACKUP_DIR"
+LIMIT=7200 # seconds one step may take before it counts as stuck
 
-run_backup() {
-  stamp=$(date +%Y%m%d-%H%M%S)
-  file="$BACKUP_DIR/$PREFIX-$stamp.dump"
-  if pg_dump --format=custom --compress=6 --file="$file.part"; then
-    mv "$file.part" "$file"
-    echo "$(date -u +%FT%TZ) backup written: $file ($(du -h "$file" | cut -f1))"
-  else
-    rm -f "$file.part"
-    echo "$(date -u +%FT%TZ) backup FAILED" >&2
+# ---- One backup ----
+
+# make_backup <kind>: 0 = made and proven (NAME is the file), 1 = failed (REASON says why), 3 = there is
+# nothing to back up yet. Adds one row to backup_runs unless there was nothing to do.
+make_backup() {
+  KIND=$1 NAME='' REASON='' PART='' SCRATCH=''
+  trap _tidy EXIT
+  trap _stop TERM INT HUP
+  if ! { first_look && take_lock 1800 && wait_for_db "${WAIT:-60}" && write_questions; }; then
+    _failed
     return 1
   fi
-  # Keep BACKUP_KEEP_DAYS days of dumps. This prunes database dumps only; script history inside the
-  # database is never pruned.
-  find "$BACKUP_DIR" -name "$PREFIX-*.dump" -type f -mtime +"$BACKUP_KEEP_DAYS" -print -delete | sed 's/^/pruned old backup: /'
+  first_look # now the database can be asked
+  if ! has_tables; then return 3; fi
+  drop_leftovers
+  rm -f "${BACKUP_DIR:?}/${PREFIX:?}"-*.dump.part
+  _make
+  _result=$?
+  _tidy
+  if [ "$_result" != 0 ]; then
+    _failed
+    return 1
+  fi
+  trap - EXIT TERM INT HUP
+  _bytes=$(note "$NAME" bytes)
+  say "Backup done: $NAME, $(size "$_bytes"). It was loaded into a test database and compared: nothing is missing."
+  is_good "$NAME" || say "$UNUSABLE"
+  record true "$KIND" "$NAME" "$_bytes" 'Loaded into a test database and compared: nothing is missing.'
+  rm -f "${NOTES:?}/last-failure"
+  flush_outbox
+  # Not in the middle of an update or a restore: nobody would see which files have gone, and that is a moment at which
+  # an old one may be needed.
+  case $KIND in before-*) ;; *) clear_up ;; esac
+  return 0
+}
+UNUSABLE='But something is wrong with the database itself: tables are missing that the app cannot work without. Such a backup cannot be put live. The older ones stay.'
+_failed() {
+  say "No backup was made. $REASON"
+  record false "$KIND" '' '' "$REASON" 2>/dev/null
+  { now; echo "The last attempt to make a backup failed. $REASON"; } 2>/dev/null >"$NOTES/last-failure"
+  flush_outbox
+}
+# Whatever happens: no test database and no unfinished file stay behind.
+_tidy() {
+  [ -z "$STEP" ] || kill "$STEP" 2>/dev/null
+  [ -z "$SCRATCH" ] || drop_own "$SCRATCH"
+  [ -z "$PART" ] || rm -f "${PART:?}"
+  [ -z "$WORK" ] || rm -rf "${WORK:?}"
+  PART='' SCRATCH='' WORK='' STEP=''
+}
+_stop() {
+  trap '' TERM INT HUP
+  exec >&3
+  _tidy
+  REASON='It was interrupted.'
+  _failed
+  trap - EXIT
+  exit 143
 }
 
-seconds_until() {
-  # $1 = HH:MM. Prints seconds from now until the next occurrence of that wall-clock time.
-  th=${1%%:*}; tm=${1##*:}
-  th=${th#0}; tm=${tm#0}
-  nh=$(date +%H); nm=$(date +%M); ns=$(date +%S)
-  nh=${nh#0}; nm=${nm#0}; ns=${ns#0}
-  target=$(( ${th:-0} * 3600 + ${tm:-0} * 60 ))
-  now=$(( ${nh:-0} * 3600 + ${nm:-0} * 60 + ${ns:-0} ))
-  wait=$(( target - now ))
-  [ "$wait" -le 0 ] && wait=$(( wait + 86400 ))
-  echo "$wait"
+# _is_room: is there space for the next backup, and for the test database?
+_is_room() {
+  _live_bytes=$(sql -c 'select pg_database_size(current_database())') || { REASON='The database does not answer.'; return 1; }
+  # A backup is compressed and usually much smaller than the database. The last one says how much.
+  if _last=$(newest_good); then _guess=$(($(bytes_of "$BACKUP_DIR/$_last") * 3 / 2 + 1000000)); else _guess=$_live_bytes; fi
+  enough_room "$_guess" "$_live_bytes"
 }
 
-if [ "${1:-}" = "now" ]; then
-  run_backup
-  exit $?
-fi
+# room: the same question, before an update or a restore takes the site away. The answer is still right a moment later,
+# because it waits until no other backup is at work. "needs" is what must be free, with the reserve, in MB.
+room() {
+  if ! { first_look && take_lock 1800 && wait_for_db 60; }; then return 1; fi
+  _is_room
+  _result=$?
+  tell needs $(((${NEEDED:-0} + ${RESERVE:-0}) / 1000000))
+  return "$_result"
+}
 
-if [ "$BACKUP_ON_START" = "1" ]; then
-  run_backup || true
-fi
+_make() {
+  _is_room || return 1
 
-while true; do
-  wait=$(seconds_until "$BACKUP_TIME")
-  echo "$(date -u +%FT%TZ) next backup at $BACKUP_TIME (in $wait s)"
-  sleep "$wait"
-  run_backup || true
-  sleep 60
-done
+  while STAMP=$(date -u +%Y%m%d-%H%M%S) && [ -e "$BACKUP_DIR/$PREFIX-$STAMP.dump" ]; do sleep 1; done
+  NAME=$PREFIX-$STAMP.dump
+  PART=$BACKUP_DIR/$NAME.part
+  export PART
+
+  # Everything inside one read-only transaction: pg_dump gets the transaction's view of the database, and
+  # the rows are counted in the same view. So the numbers fit the file exactly, whoever is writing.
+  cat >"$WORK/dump.sql" <<SQL
+begin transaction isolation level repeatable read, read only;
+select pg_export_snapshot() as snapshot \\gset
+\\setenv SNAPSHOT :snapshot
+\\! timeout -k 60 $LIMIT pg_dump --format=custom --compress=6 --lock-wait-timeout=120000 --snapshot="\$SNAPSHOT" --file="\$PART"; echo "pg_dump=\$?"
+\\o $WORK/counts
+\\i $WORK/counts.sql
+\\o $WORK/facts
+\\i $WORK/facts.sql
+\\o
+commit;
+SQL
+  if ! step timeout -k 60 $((LIMIT + 600)) psql -qXAt -v ON_ERROR_STOP=1 -f "$WORK/dump.sql" >"$WORK/said" 2>"$WORK/errors" ||
+    ! grep -qx 'pg_dump=0' "$WORK/said"; then
+    REASON='The database could not be read completely.'
+    explain "$WORK/errors"
+    return 1
+  fi
+
+  SCRATCH=$(own_name check)
+  if ! load "$PART" "$SCRATCH"; then
+    REASON="The new backup was thrown away, because loading it again failed. $REASON"
+    return 1
+  fi
+  if ! sql -d "$SCRATCH" -f "$WORK/counts.sql" >"$WORK/loaded" 2>"$WORK/errors"; then
+    REASON='The new backup was thrown away, because it could not be checked.'
+    explain "$WORK/errors"
+    return 1
+  fi
+  if ! cmp -s "$WORK/counts" "$WORK/loaded"; then
+    REASON='The new backup was thrown away, because it does not contain everything that is in the database.'
+    detail "$(diff "$WORK/counts" "$WORK/loaded")"
+    return 1
+  fi
+  if is_writers_room "$SCRATCH"; then _usable=yes; else _usable=no; fi
+  drop_own "$SCRATCH" && SCRATCH=''
+
+  # The note comes first: a file without one would later look as if somebody had brought it here.
+  {
+    printf '%s\n' made=here "kind=$KIND" good=yes "usable=$_usable" "bytes=$(bytes_of "$PART")" "sha256=$(sha256sum "$PART" | cut -c1-64)"
+    awk -F= '{ t++; r += $NF } END { printf "tables=%d\nrows=%.0f\n", t, r }' "$WORK/counts"
+    cat "$WORK/facts"
+  } | save_note "$NAME"
+  if ! mv "$PART" "$BACKUP_DIR/$NAME"; then
+    REASON='The finished backup could not be put in its place.'
+    return 1
+  fi
+  PART=''
+}
+
+# ---- Clearing up ----
+
+# read_through <name>: read a file completely, without a database. Notices a missing end and damaged contents.
+read_through() {
+  [ -f "$NOTES/files/$1" ] || printf 'made=brought\nkind=unknown\n' | save_note "$1"
+  _b=$(bytes_of "$BACKUP_DIR/$1")
+  if step pg_restore --file=/dev/null "$BACKUP_DIR/$1" 2>/dev/null; then
+    change_note "$1" sha256 "$(sha256sum "$BACKUP_DIR/$1" | cut -c1-64)"
+    change_note "$1" bytes "$_b"
+    change_note "$1" good yes
+  else
+    change_note "$1" bytes "$_b"
+    change_note "$1" good no
+    return 1
+  fi
+}
+
+# read_unknown: read every file once that nobody has read yet, or whose size has changed since.
+read_unknown() {
+  [ -f "$NOTES/since" ] || return 0 # see first_look
+  for _u in $(files); do
+    [ -f "$BACKUP_DIR/$_u" ] || continue
+    if [ -z "$(note "$_u" good)" ] || [ "$(note "$_u" bytes)" != "$(bytes_of "$BACKUP_DIR/$_u")" ]; then
+      read_through "$_u" || say "The file $_u cannot be read completely. It does not count as a backup."
+    fi
+  done
+}
+
+# too_many: the names of the files that are no longer needed, see no_longer_needed in lib.sh. Left alone: files that
+# were brought here, files nobody has read yet, and files with a date in the future.
+too_many() {
+  for _t in $(files); do
+    case $(note "$_t" made) in here | found) ;; *) continue ;; esac
+    ours "$_t"
+    _e=$(epoch_of "$STAMP") || continue
+    if is_good "$_t"; then _g=good
+    elif is_whole "$_t"; then _g=useless
+    elif [ "$(note "$_t" good)" = no ]; then _g=unreadable
+    else continue; fi
+    describe "$_e" "$_t" "$(note "$_t" kind)" "$_g" "$(note "$_t" used)"
+  done | no_longer_needed "$KEEP_DAILY" "$KEEP_WEEKLY" "$KEEP_MONTHLY"
+}
+
+# clear_up: remove them, and the notes of files that are gone.
+clear_up() {
+  for _old in $(too_many); do
+    # A file that could not be read once gets a second chance before it goes.
+    if [ "$(note "$_old" good)" = no ] && read_through "$_old"; then continue; fi
+    rm -f "${BACKUP_DIR:?}/${_old:?}" && rm -f "${NOTES:?}/files/${_old:?}"
+    say "Removed an old backup: $_old"
+  done
+  for _n in "$NOTES"/files/"$PREFIX"-*.dump; do
+    _n=${_n##*/}
+    [ -f "$BACKUP_DIR/$_n" ] || rm -f "${NOTES:?}/files/${_n:?}"
+  done
+  return 0
+}
+
+# drop_old_databases: ./writers-room restore keeps the database that was live before. The newest one stays;
+# older ones go after KEEP_SPECIAL_DAYS days, like the backup file made at the same moment.
+drop_old_databases() {
+  _limit=$(limit_day)
+  [ -n "$_limit" ] || return 0
+  databases before | sort -r | sed 1d | while read -r _db; do
+    [ "$(printf '%s' "${_db#"$LIVE"_before_}" | cut -c1-8)" -lt "$_limit" ] || continue
+    sql -d postgres -c "drop database if exists \"$_db\"" && say "Removed the database $_db, kept since an earlier restore."
+  done
+}
+
+# ---- The service ----
+
+# last_slot: the last moment, now or in the past, at which a nightly backup was due.
+last_slot() {
+  _now=$(now) _h=$(plain_number "${TIME%:*}") _m=$(plain_number "${TIME#*:}")
+  _slot=$((_now - _now % 86400 + _h * 3600 + _m * 60))
+  [ "$_slot" -le "$_now" ] || _slot=$((_slot - 86400))
+  echo "$_slot"
+}
+
+# due: true if no good backup has been made here since then. That is all there is to remember, and it is
+# read off the files, so a restart, a clock that jumps or a backup that takes hours cannot make the
+# service skip a night or do one again and again. A file dated more than five minutes in the future (the
+# clock was wrong and has been put right) does not count: rather one backup too many than none for a night.
+# One of a database that is not in order does count: another one would be the same.
+due() {
+  _slot=$(last_slot) _latest=$(($(now) + 300))
+  for _d in $(files); do
+    ours "$_d"
+    _e=$(epoch_of "$STAMP") || continue
+    [ "$_e" -le "$_latest" ] || continue
+    [ "$_e" -ge "$_slot" ] || return 0
+    [ "$(note "$_d" made)" = here ] && is_whole "$_d" && return 1
+  done
+  return 0
+}
+
+_look_after() { take_lock 0 && read_unknown && clear_up && drop_old_databases; }
+
+serve() {
+  start_service
+  WAIT=600
+  say "Backup service started: every night at $TIME UTC, and at once if the last night is missing."
+  say "Kept: $(rule_in_words "$KEEP_DAILY" "$KEEP_WEEKLY" "$KEEP_MONTHLY")."
+  printf '%s' "$PROBLEMS" | while IFS= read -r _line; do say "Please check the file .env: $_line"; done
+  [ -z "$(trimmed "${BACKUP_KEEP_DAYS:-}")" ] ||
+    say 'BACKUP_KEEP_DAYS in .env is no longer used; the line can stay or go. The numbers above replace it.'
+  until first_look; do say "$REASON"; job sleep 60; done
+
+  _failures=0 NOT_BEFORE=0 _told='' _looked=''
+  while :; do
+    renew
+    flush_outbox
+    if ! due; then
+      _failures=0 NOT_BEFORE=0
+      if [ "$_told" != "$_slot" ]; then
+        _told=$_slot
+        say "Next backup: $(when $((_slot + 86400)))."
+      fi
+      # Once a day, and not in front of a backup: read files nobody has read yet, then clear up.
+      if [ "$_looked" != "$_slot" ] && job _look_after; then _looked=$_slot; fi
+    elif [ "$(ticks)" -ge "$NOT_BEFORE" ]; then
+      job make_backup nightly
+      case $? in
+        0) ;;
+        3)
+          [ "$_told" = empty ] || say 'The app has not set up its database yet. The first backup follows as soon as it has.'
+          _told=empty
+          ;;
+        *)
+          _failures=$((_failures + 1))
+          pause_after "$_failures"
+          if _name=$(newest_good) && ours "$_name" && _e=$(epoch_of "$STAMP"); then
+            say "The last good backup is from $(when "$_e") ($(ago "$_e"))."
+          fi
+          say "Trying again in $((PAUSE / 60)) minutes."
+          ;;
+      esac
+    fi
+    job sleep 30
+  done
+}
+
+# ---- Telling people ----
+
+# list: one line per backup.
+list() {
+  for _l in $(files); do
+    ours "$_l"
+    _e=$(epoch_of "$STAMP") || continue
+    _what=$(note "$_l" kind)
+    case $_what in '' | unknown) _what='-' ;; esac
+    if is_good "$_l"; then
+      _in=''
+      [ -z "$(note "$_l" accounts)" ] || _in="$(many "$(note "$_l" accounts)" account), $(many "$(note "$_l" projects)" project)"
+    elif is_whole "$_l"; then _in='cannot be put live: tables are missing in it'
+    elif [ "$(note "$_l" good)" = no ]; then _in='cannot be read completely'
+    else _in='not checked yet'; fi
+    printf '  backups/%s  %-22s  %8s  %-14s  %s\n' "$_l" "$(when "$_e")" "$(size "$(bytes_of "$BACKUP_DIR/$_l")")" "$_what" "$_in"
+  done
+}
+
+# status: "name: value" for people; a line that needs their attention starts with "!". COPIES is set by
+# ./writers-room status if there is a second place (copy.sh).
+status() {
+  _count=0 _bytes=0 _unread=0 _bad='' _any='' _useless=''
+  for _l in $(files); do
+    if [ "$(note "$_l" good)" = no ]; then _bad="$_bad $_l"; continue; fi
+    if is_whole "$_l" && ! is_good "$_l"; then _useless=${_useless:-$_l}; continue; fi
+    _any=${_any:-$_l} _count=$((_count + 1)) _bytes=$((_bytes + $(bytes_of "$BACKUP_DIR/$_l")))
+    is_good "$_l" || _unread=$((_unread + 1))
+  done
+  _newest=$(newest_good) || _newest=$_any
+  if [ -n "$_newest" ] && ours "$_newest" && _e=$(epoch_of "$STAMP"); then
+    if is_good "$_newest"; then _remark=''; else _remark=', not checked yet'; fi
+    say "Last backup: $(when "$_e") ($(ago "$_e")), $(size "$(bytes_of "$BACKUP_DIR/$_newest")")$_remark"
+    if [ "$_unread" = 0 ]; then _remark=''; else _remark=" ($_unread of them not checked yet)"; fi
+    say "Backups: $_count on this server, together $(size "$_bytes")$_remark"
+    [ $(($(now) - _e)) -lt 93600 ] || say '!The last good backup is more than a day old. Make one now with: ./writers-room backup'
+  else
+    say 'Last backup: none'
+    say '!There is no good backup on this server yet. Make one now with: ./writers-room backup'
+  fi
+  for _l in $_bad; do say "!The file backups/$_l cannot be read completely and does not count as a backup."; done
+  if [ -n "$_useless" ] && [ "$(printf '%s\n%s\n' "$_useless" "$_newest" | sort | tail -n 1)" = "$_useless" ]; then
+    say "!The newest file, backups/$_useless, cannot be put live: when it was made, tables were missing in the database that the app cannot work without."
+  fi
+  _last_failure "$NOTES/last-failure"
+  [ -z "${COPIES:-}" ] || _status_copies
+}
+# newest [nightly]: for the other commands, when the site has lost its data. Of files that came from elsewhere nothing is
+# known but that they can be read.
+newest() {
+  for _n in $(files | not_ahead); do
+    is_good "$_n" && [ "$(note "$_n" projects)" != 0 ] || continue
+    case ${1:-}:$(note "$_n" kind) in nightly:before-*) continue ;; esac
+    ours "$_n" && _e=$(epoch_of "$STAMP") || continue
+    tell file "$_n"
+    tell made "$(when "$_e")"
+    [ -z "$(note "$_n" projects)" ] || tell contents "$(many "$(note "$_n" accounts)" account), $(many "$(note "$_n" projects)" project)"
+    return 0
+  done
+  return 1
+}
+_last_failure() {
+  [ ! -s "$1" ] || say "!$(when "$(head -n 1 "$1")"): $(sed 1d "$1")"
+}
+_status_copies() {
+  if [ -s "$NOTES/copy/last-good" ]; then
+    _copied=$(sed -n 1p "$NOTES/copy/last-good") _e=$(sed -n 2p "$NOTES/copy/last-good")
+    say "Last copy: $(when "$_e") ($(ago "$_e")), in the second place"
+    # A copy follows its backup within minutes.
+    if ours "$_copied" && [ -n "$_newest" ] && [ "$_newest" != "$_copied" ]; then
+      ours "$_newest" && _e=$(epoch_of "$STAMP")
+      [ $(($(now) - _e)) -lt 7200 ] || say '!The newest backup is not in the second place yet.'
+    fi
+  else
+    say 'Last copy: none'
+    say '!There is no copy in the second place yet.'
+  fi
+  _last_failure "$NOTES/copy/last-failure"
+}
+
+main() {
+  read_backup_settings
+  case ${1:-} in
+    '') serve ;;
+    now)
+      case ${2:-manual} in
+        manual | nightly | before-update | before-restore) ;;
+        *) say "There is no kind of backup called \"$2\"."; exit 2 ;;
+      esac
+      make_backup "${2:-manual}"
+      _result=$?
+      case $_result in
+        0) tell file "$NAME" ;;
+        3) tell problem 'There is nothing to back up yet: the app has not set up its database.' ;;
+        *) tell problem "$REASON" ;;
+      esac
+      exit "$_result"
+      ;;
+    room) room || { tell problem "$REASON"; exit 1; } ;;
+    list) first_look && list ;;
+    status) first_look && status ;;
+    newest) first_look && newest "${2:-}" ;;
+    clear-up) first_look && take_lock 1800 && read_unknown && clear_up ;;
+    *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  esac
+}
+main "$@"
+exit $?

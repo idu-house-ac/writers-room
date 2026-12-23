@@ -1,4 +1,43 @@
+# The web server in front of the app: HTTPS for DOMAIN, and every request passed on to the app.
+#
+# {$NAME:default} is filled in when this file is read. APP_ADDRESS is never set in normal operation:
+# ./writers-room sets it to an address where nobody answers while the app is being updated or
+# restored, so that visitors see away.html and nothing new is typed in the meantime. WEB_FILES is
+# the folder of these two files; it is another one only if there is a mistake in them (see the
+# service caddy in docker-compose.prod.yml).
+{
+	servers {
+		# HTTP/3 needs a UDP port that this setup does not open, so it is not offered.
+		protocols h1 h2
+	}
+}
+
 {$DOMAIN} {
 	encode zstd gzip
-	reverse_proxy app:3000
+	reverse_proxy {$APP_ADDRESS:app:3000}
+
+	# The app does not answer: it is starting, being updated, or has a problem.
+	handle_errors 502 503 504 {
+		@page {
+			method GET HEAD
+			header Accept *text/html*
+			not path /api /api/* /collab /collab/*
+		}
+		handle @page {
+			root * {$WEB_FILES:/etc/caddy}
+			rewrite * /away.html
+			header Cache-Control no-store
+			header Retry-After 10
+			file_server {
+				status 503
+			}
+		}
+		handle /api/* {
+			header Content-Type application/json
+			respond `{"error":{"code":"away","message":"Writers Room is restarting. Please try again in a moment."}}` 503
+		}
+		handle {
+			respond 503
+		}
+	}
 }

@@ -120,26 +120,27 @@ function OpenProject(props: {
 
   useEffect(() => script.onNotice(tell), [script, tell]);
 
-  useEffect(
-    () =>
-      script.onLive((message) => {
-        if (message.type !== 'role') return;
-        const { role } = message;
-        // What was still on its way when that was decided is not in the script.
-        const lost = !can(role, 'edit') && script.unsaved;
-        const words = lost ? script.unsent() : '';
-        onNotices((list) => list.filter(({ until }) => until !== 'other role' && !(until === 'editing' && can(role, 'edit'))));
-        onProject((p) => ({ ...p, myRole: role }));
-        loadProject(project.id).then((p) => onProject(() => p), console.error);
-        tell({ text: roleText(role), until: 'other role' });
-        if (lost) tell({ text: `Your last changes may not be in the script.${words && ' Copy these words if you want to keep them.'}`, words });
-        // The page must not go on showing what nobody else has.
-        if (lost) void script.forget().then(() => reopen.current());
-        // Now the words can go in that this browser had to hold back.
-        else if (can(role, 'edit') && script.holdsBack) reopen.current();
-      }),
-    [script, project.id, onProject, onNotices, tell],
-  );
+  useEffect(() => {
+    const onRole = (role: Role) => {
+      // What was still on its way when that was decided is not in the script.
+      const lost = !can(role, 'edit') && script.unsaved;
+      onNotices((list) => list.filter(({ until }) => until !== 'other role' && !(until === 'editing' && can(role, 'edit'))));
+      onProject((p) => ({ ...p, myRole: role }));
+      loadProject(project.id).then((p) => onProject(() => p), console.error);
+      tell({ text: roleText(role), until: 'other role' });
+      if (lost && !script.getState().kept) {
+        const words = script.unsent();
+        tell({ text: `Your last changes may not be in the script.${words && ' Copy these words if you want to keep them.'}`, words });
+      }
+      // The page must not go on showing what nobody else has. Opened anew, it says what this browser holds back,
+      // and that goes in as soon as this person may edit again.
+      if (lost || (can(role, 'edit') && script.withoutCopy)) reopen.current();
+    };
+    const stop = script.onLive((message) => message.type === 'role' && onRole(message.role));
+    // The server may have said it before anybody listened.
+    if (script.role !== project.myRole) onRole(script.role);
+    return stop;
+  }, [script, project.id, onProject, onNotices, tell]);
 
   useEffect(() => {
     if (refusal !== 'other-edition') return;

@@ -36,20 +36,41 @@ const within = <T>(ms: number, promise: Promise<T>) =>
 /** Opens a database that is there already; null when it is not. */
 async function existing(name: string): Promise<IDBDatabase | null> {
   const request = indexedDB.open(name);
-  let made = false;
-  request.onupgradeneeded = () => (made = true);
-  const db = await within(OPEN_MS, answer(request));
-  if (!made) return db;
-  db.close();
-  indexedDB.deleteDatabase(name);
-  return null;
+  let missing = false;
+  request.onupgradeneeded = () => {
+    missing = true;
+    // An empty one must not come into being: a page that opens the script at this moment would take it for a copy.
+    request.transaction!.abort();
+  };
+  return within(OPEN_MS, answer(request)).catch((error) => {
+    if (missing) return null;
+    throw error;
+  });
 }
 
+/** Shows the other pages in this browser that this one is still open, until the function that comes back is called. */
+function hold(name: string): () => void {
+  let release = () => {};
+  const released = new Promise<void>((done) => (release = done));
+  void navigator.locks?.request(name, () => released).catch(() => undefined);
+  return release;
+}
+
+async function heldNames(): Promise<Set<string | undefined>> {
+  const locks = await within(OPEN_MS, (async () => navigator.locks.query())()).catch(() => null);
+  return new Set(locks?.held?.map(({ name }) => name));
+}
+
+/** All tabs with the same script share its copy, so no page may take anything away that another one still needs. */
 export class BrowserCopy {
   /** Something could not be written, so this copy is not complete any more, and nothing is added to it. */
   broken = false;
-  /** The notes that earlier pages have left about words which the server may not have. */
+  /** When this page was opened, there were words in here which the server may not have. */
+  hadPending = false;
+  /** The notes about them from pages that were closed by then. Their words are all in this page now. */
   private earlier: string[] = [];
+  /** Not null as long as there is a note of this page. */
+  private release: (() => void) | null = null;
 
   private constructor(
     private readonly store: IndexeddbPersistence,
@@ -60,6 +81,8 @@ export class BrowserCopy {
     // and nothing would be sent.
     store.doc.off('update', store._storeUpdate);
     store.doc.on('update', this.write);
+    // It would stop in the middle of everything, see `close`.
+    store.doc.off('destroy', store.destroy);
   }
 
   private readonly write = (update: Uint8Array, origin: unknown): void => {
@@ -82,33 +105,41 @@ export class BrowserCopy {
     try {
       // The library does not say when it cannot store anything, so try that first.
       (await within(OPEN_MS, answer(indexedDB.open('wr-check')))).close();
+      const open = await heldNames();
       const copy = new BrowserCopy(new IndexeddbPersistence(nameOf(projectId, edition), doc), `${UNSENT}${doc.clientID}`, onBroken);
-      await copy.load();
+      await copy.load(open);
       return copy;
     } catch {
       return null;
     }
   }
 
-  private async load(): Promise<void> {
+  /** `open`: the pages that were open before. */
+  private async load(open: Awaited<ReturnType<typeof heldNames>>): Promise<void> {
     const { store } = this;
     await within(OPEN_MS, store.whenSynced);
     const db = store.db!;
     // The last of these comes when somebody wants to delete all this: another tab, or whoever clears the browser.
     for (const event of ['error', 'abort', 'close', 'versionchange']) db.addEventListener(event, this.fail);
     const keys = await within(OPEN_MS, answer(db.transaction('custom').objectStore('custom').getAllKeys()));
-    this.earlier = keys.map(String).filter((key) => key.startsWith(UNSENT));
-  }
-
-  get hadPending(): boolean {
-    return this.earlier.length > 0;
+    const notes = keys.map(String).filter((key) => key.startsWith(UNSENT));
+    this.hadPending = notes.length > 0;
+    if (!notes.length) return;
+    // A page that is still open can write more in here, and this one would not know of it.
+    const stillOpen = await heldNames();
+    this.earlier = notes.filter((name) => !open.has(name) && !stillOpen.has(name));
   }
 
   /** Remember that there are words in here that the server has not stored yet, or that it has them all. */
   async setUnsent(unsent: Unsent | null): Promise<void> {
-    if (unsent) return this.note(this.tab, JSON.stringify(unsent));
+    if (unsent) {
+      this.release ??= hold(this.tab);
+      return this.note(this.tab, JSON.stringify(unsent));
+    }
+    this.release?.();
+    this.release = null;
     // What earlier pages had left in here was sent with this one.
-    for (const name of [this.tab, ...this.earlier]) await this.note(name, null);
+    for (const name of [this.tab, ...this.earlier.splice(0)]) await this.note(name, null);
   }
 
   /** A note that survives a reload. */
@@ -122,14 +153,22 @@ export class BrowserCopy {
   }
 
   async close(): Promise<void> {
-    this.store.doc.off('update', this.write);
-    await this.store.destroy().catch(() => undefined);
+    const { store } = this;
+    this.release?.();
+    store.doc.off('update', this.write);
+    clearTimeout(store._storeTimeoutId);
+    // Now and then the library puts all changes together into one. If it was stopped while it does that, it would
+    // delete what another tab has added without having read it. This waits until it is done.
+    await within(OPEN_MS, (async () => answer(store.db!.transaction('updates', 'readwrite').objectStore('updates').count()))()).catch(() => undefined);
+    await store.destroy().catch(() => undefined);
   }
 
-  /** Remove the copy from this browser. */
+  /** Remove the copy from this browser, unless it has words of another page that the server may not have. */
   async clear(): Promise<void> {
-    this.store.doc.off('update', this.write);
-    await this.store.clearData().catch(() => undefined);
+    await this.note(this.tab, null);
+    const others = await (async () => unsentIn(this.store.db!))().catch(() => null);
+    await this.close();
+    if (others?.length === 0) indexedDB.deleteDatabase(this.store.name);
   }
 }
 

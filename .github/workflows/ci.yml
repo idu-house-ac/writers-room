@@ -1,14 +1,47 @@
-# Typecheck, test and build on every push and pull request. A red check here means the production
-# Docker build on the server would fail too, so do not deploy until it is green.
+# Checks every version that is pushed, on every branch. The jobs run side by side, so one look shows
+# everything that is wrong. What fails here would fail on the server as well, so do not update the
+# server to a version with a red mark.
+#
+# In a private repository GitHub includes a limited amount of time a month (12 dollars, which is about
+# 2,000 minutes, in December 2026: https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+# When that is used up, the checks stop until the next month, or cost money if a card is on file. So a
+# newer version ends the checks of an older one, a pull request does not run everything a second time,
+# and the longest tests are in server.yml, which runs only when something they cover has changed.
 name: CI
+
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: ['**']
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
-  check:
+  code:
+    name: Types and web build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm's version comes from "packageManager" in package.json. Do not name one here as well: the
+      # action stops when it is told two versions.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm --filter @writers-room/web build
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16-alpine
@@ -23,17 +56,77 @@ jobs:
           --health-timeout 3s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
       - run: pnpm test
         env:
           TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5433/writers_room_test
-      - run: pnpm --filter @writers-room/web build
+
+  image:
+    name: Server image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --pull --file deploy/Dockerfile --tag writers-room-app .
+      # Are the Compose files and the example settings in order?
+      - run: docker compose --env-file .env.example --file docker-compose.prod.yml config --quiet
+      - run: docker compose --env-file .env.example --file docker-compose.yml config --quiet
+      # Can the scripts for the server be read to their end? The server would refuse a version in which they cannot.
+      - run: for file in writers-room deploy/lib/*.sh deploy/test/*.sh; do bash -n "$file"; done
+      - run: for file in deploy/backup/*.sh; do sh -n "$file"; done
+
+  # Two people in real browsers, against the app the way it runs on a server.
+  browser:
+    name: Tests in a real browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @writers-room/e2e exec playwright install --with-deps chromium
+      - name: Start the app
+        run: |
+          sed -e 's/^DOMAIN=.*/DOMAIN=localhost/' \
+              -e "s/^SESSION_SECRET=.*/SESSION_SECRET=$(openssl rand -hex 32)/" \
+              -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" \
+              -e 's/^BOOTSTRAP_OWNER_PASSWORD=.*/BOOTSTRAP_OWNER_PASSWORD=only-for-this-test/' .env.example > .env
+          docker compose --file docker-compose.prod.yml up --detach --build --wait
+      - run: pnpm test:browser
+        env:
+          E2E_URL: https://localhost
+          E2E_OWNER_PASSWORD: only-for-this-test
+      - name: What the server said
+        if: failure()
+        run: docker compose --file docker-compose.prod.yml logs --no-color app
+      # Pictures and recordings of what went wrong.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-tests
+          path: |
+            e2e/results
+            e2e/playwright-report
+
+  # Turns red when a serious problem becomes known in a package we use, even if nothing changed here.
+  audit:
+    name: Known problems in packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: pnpm audit --audit-level high

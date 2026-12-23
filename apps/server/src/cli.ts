@@ -2,10 +2,13 @@
 //   pnpm cli create-user --email a@b.c --name "Ada" --password secret123
 //   pnpm cli set-password --email a@b.c --password newsecret
 //   pnpm cli list-users
+//   pnpm cli check-mail                    does the mail server let us in?
+//   pnpm cli check-mail --email a@b.c      send a test email
 import { parseArgs } from 'node:util';
 import { hashPassword, MIN_PASSWORD_LENGTH } from './auth/password';
-import { loadConfig } from './config';
+import { loadConfig, type Config } from './config';
 import { createDb, migrate, type Db } from './db';
+import { MailError, SmtpMailer, testEmail } from './mail';
 import { createUser, findUserByEmail, normaliseEmail } from './users';
 
 /** Something that the person who typed the command can put right. */
@@ -38,8 +41,20 @@ async function run(db: Db, command: string | undefined, { email, name, password 
       return rows.map((r) => `${r.email}\t${r.name}\t${r.created_at.toISOString()}`).join('\n') || 'There are no accounts yet.';
     }
     default:
-      throw new Refusal('Commands: create-user, set-password, list-users.');
+      throw new Refusal('Commands: create-user, set-password, list-users, check-mail.');
   }
+}
+
+async function checkMail(config: Config, email?: string): Promise<string> {
+  if (config.mailTransport !== 'smtp') throw new Refusal('No mail server is set (SMTP_HOST), so no emails are sent.');
+  const mailer = new SmtpMailer(config);
+  const server = `The mail server ${config.SMTP_HOST}:${config.SMTP_PORT}`;
+  if (!email) {
+    await mailer.check();
+    return `${server} ${config.SMTP_USER ? 'accepts SMTP_USER and SMTP_PASS' : 'answers'}.`;
+  }
+  await mailer.send(testEmail(email));
+  return `${server} has taken a test email for ${email}. If it is not there in a few minutes, look into the folder for spam.`;
 }
 
 let db: Db | undefined;
@@ -48,12 +63,16 @@ try {
     allowPositionals: true,
     options: { email: { type: 'string' }, name: { type: 'string' }, password: { type: 'string' } },
   });
-  db = createDb(loadConfig().DATABASE_URL);
-  await migrate(db);
-  console.log(await run(db, positionals[0], values));
+  const config = loadConfig();
+  if (positionals[0] === 'check-mail') console.log(await checkMail(config, values.email));
+  else {
+    db = createDb(config.DATABASE_URL);
+    await migrate(db);
+    console.log(await run(db, positionals[0], values));
+  }
 } catch (err) {
   // An option that does not exist, or one without its value.
-  const typed = err instanceof Refusal || (err as { code?: string }).code?.startsWith('ERR_PARSE_ARGS');
+  const typed = err instanceof Refusal || err instanceof MailError || (err as { code?: string }).code?.startsWith('ERR_PARSE_ARGS');
   console.error(typed ? (err as Error).message : err);
   process.exitCode = 1;
 } finally {

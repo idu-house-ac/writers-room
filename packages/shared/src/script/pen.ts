@@ -286,15 +286,23 @@ export class Pen {
 
   /**
    * A line that was joined and then taken out, and does not stand below that line any more, stops
-   * being joined. This has to come before lines are taken out or moved, because that could otherwise
-   * make an old "joined to the line above" count again.
+   * being joined, unless both have been taken out together: then they also come back together. This
+   * has to come before lines are taken out or moved, because that could otherwise make an old "joined
+   * to the line above" count again.
    */
   private looseLines(): void {
     const { script } = this;
     settleLines(script);
-    const hidden = script.layout().segments.filter((segment) => !segment.line && segment.ids.length && segment.group?.head === segment && joinsTo(segment));
+    const hidden = script.layout().segments.filter((segment) => !segment.line && segment.ids.length && segment.group?.head === segment && joinsTo(segment) && !this.wentTogether(segment));
     for (const { item } of hidden) this.switchOff(item, null);
     if (hidden.length) script.forget();
+  }
+
+  /** Whether a segment and the one that it is joined to were taken out with the same line, and neither has come back. */
+  private wentTogether(segment: Segment): boolean {
+    const { goneWith } = segment;
+    const target = this.script.segmentOf(joinsTo(segment)!);
+    return Boolean(goneWith && target && !target.line && tookOut(goneWith, segment) && (target === goneWith || tookOut(goneWith, target)));
   }
 
   setElement(line: string, element: ElementType): void {

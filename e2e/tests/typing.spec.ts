@@ -73,6 +73,27 @@ test('a script opens where one wants to begin', async ({ room }) => {
   }
 });
 
+test('a script is shown in its own typeface from the start', async ({ room }) => {
+  const { project, ben } = await room({ script: SCRIPT });
+  const { page } = ben;
+  const PRIME = /courier-prime.*\.woff2/;
+  const isThere = () => page.evaluate(() => document.fonts.check('12pt "Courier Prime"'));
+  // In another one the rows can end elsewhere, and everything would move when the right one arrives.
+  await page.route(PRIME, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await route.continue();
+  });
+  await page.goto(`/projects/${project.id}`);
+  await ben.lines.last().waitFor();
+  expect(await isThere()).toBe(true);
+
+  // If it does not come, the script is shown all the same.
+  await page.route(PRIME, () => undefined);
+  await ben.open(project);
+  expect(await isThere()).toBe(false);
+  await ben.reads(SCRIPT);
+});
+
 test('Undo and Redo also work while the keyboard is on a button', async ({ room }) => {
   const { olive, ben } = await room();
   const { page } = olive;

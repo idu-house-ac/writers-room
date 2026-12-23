@@ -9,6 +9,7 @@ import { strayCopies } from '../editor/browserCopy';
 import { OpenScript, unsentWords, type Notice } from '../editor/collab';
 import { EditorScreen } from '../editor/EditorScreen';
 import { Words } from '../editor/Notices';
+import { typeface } from '../editor/typeface';
 
 const loadProject = (id: string) => api<{ project: ProjectDetail }>(`/projects/${id}`).then((r) => r.project);
 
@@ -58,9 +59,10 @@ export function ProjectPage() {
     setLost([]);
     void (async () => {
       try {
+        const ready = typeface();
         const project = await loadProject(id);
         if (!current || !me.current) return;
-        script = await OpenScript.open(project, me.current);
+        [script] = await Promise.all([OpenScript.open(project, me.current), ready]);
         if (!current) return script.destroy();
         setOpened({ project, script });
         if (import.meta.env.DEV) (window as unknown as { __wrScript?: OpenScript }).__wrScript = script;

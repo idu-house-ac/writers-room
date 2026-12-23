@@ -446,8 +446,20 @@ wait_for_db() {
   done
 }
 
-# has_tables: has the app set up its tables yet? On a brand new server it has not.
-has_tables() { [ "$(sql -c "select to_regclass('public.schema_migrations') is not null")" = t ]; }
+# has_tables: has the app set up its tables yet? On a brand new server it has not (1). 2 = that cannot be found out, and REASON
+# says why; it must never be taken for a "no". (-P reads the list of tables without its indexes, so a damaged index cannot
+# hide a table.)
+has_tables() {
+  _found=$(export PGOPTIONS=-P && sql -c "select to_regclass('public.schema_migrations') is not null" 2>"$WORK/errors") || {
+    cannot_say
+    return 2
+  }
+  [ "$_found" = t ]
+}
+cannot_say() {
+  REASON='The database cannot be read.' FAULT=server
+  explain "$WORK/errors"
+}
 
 # Two questions that are asked in the same way of the live database and of a loaded backup.
 # COUNTS: "table=rows" for every table.   FACTS: what a person wants to know about the contents. Tables
@@ -513,6 +525,8 @@ load() {
   elif PGOPTIONS='-c synchronous_commit=off' step timeout -k 60 "${LIMIT:-7200}" \
     pg_restore --single-transaction --no-owner --no-privileges -d "$2" "$1" 2>"$_errors"; then
     return 0
+  elif [ "$_code" -ge 124 ]; then # ended by force
+    REASON='Loading the file was cut off, or took too long.'
   else
     REASON='The file cannot be read completely.' FAULT=file
   fi
@@ -520,9 +534,14 @@ load() {
   return 1
 }
 
-# is_writers_room <database>: are the tables there without which the app cannot start?
+# is_writers_room <database>: are the tables there without which the app cannot start? 1 = no, 2 = that cannot be found out,
+# and REASON says why.
 is_writers_room() {
-  [ "$(sql -d "$1" -c "select count(*) from pg_tables where schemaname = 'public' and tablename in ('users', 'projects', 'schema_migrations')")" = 3 ]
+  _found=$(sql -d "$1" -c "select count(*) from pg_tables where schemaname = 'public' and tablename in ('users', 'projects', 'schema_migrations')" 2>"$WORK/errors") || {
+    cannot_say
+    return 2
+  }
+  [ "$_found" = 3 ]
 }
 
 # explain <file with error messages>: for the usual causes a better REASON; everything goes to the log.
@@ -532,8 +551,11 @@ explain() {
     *'No space left on device'*) REASON='The disk of the server is full.' FAULT=server ;;
     *'server closed the connection'* | *'could not connect'* | *'onnection refused'* | *'terminating connection'* | *'shutting down'* | *'starting up'* | *'in recovery mode'*)
       REASON='The database was stopped or restarted in the middle of it.' FAULT=server ;;
+    *'connection to server'*' failed'* | *'could not translate host name'* | *'out of '*memory* | *'annot allocate memory'*)
+      REASON='The database could not do it at the moment.' FAULT=server ;;
     *'lock timeout'*) REASON='The database was busy with something else for too long.' FAULT=server ;;
-    *'invalid page'* | *'could not read block'* | *'missing chunk number'* | *'invalid memory alloc request'* | *'data is corrupt'*)
+    *'invalid page'* | *'could not read block'* | *'missing chunk number'* | *'invalid memory alloc request'* | *'data is corrupt'* | \
+      *'corrupted page'* | *'unexpected zero page'* | *'could not access status of transaction'* | *'could not open file "base/'*)
       REASON='A part of the database is damaged on the disk and cannot be read.' FAULT=server ;;
     *'unsupported version'*) REASON='The file was made by a newer version of Postgres than the one on this server.' FAULT=file ;;
     *'does not appear to be a valid archive'* | *'input file is too short'*) REASON='This is not a backup file, or only a small piece of one.' FAULT=file ;;

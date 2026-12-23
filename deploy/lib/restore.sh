@@ -31,17 +31,17 @@ restore_is_live() {
 }
 
 # restore_go_live <database> <its number> [unless-written | only-copy]: exchanges the databases. 0 = it is live, and
-# RESTORE_KEPT is the name of the one that was live before; RESTORE_USABLE is empty if that one could not be put live again.
-# 1 = everything is as it was, and RESTORE_PROBLEM says why. If it is because of unless-written, RESTORE_WRITTEN is "yes", or
-# "unknown" if that could not be found out; see restore.sh in deploy/backup.
-RESTORE_KEPT='' RESTORE_USABLE='' RESTORE_PROBLEM='' RESTORE_WRITTEN=''
+# RESTORE_KEPT is the name of the one that was live before; RESTORE_USABLE is "yes" if that one could be put live again, "no"
+# if tables are missing in it, or "damaged". 1 = everything is as it was, and RESTORE_PROBLEM says why. RESTORE_REFUSED is set
+# if it is no use to try again: "written" or "unknown" because of unless-written (see restore.sh in deploy/backup), or "file"
+# if the file is gone or damaged.
+RESTORE_KEPT='' RESTORE_USABLE='' RESTORE_PROBLEM='' RESTORE_REFUSED=''
 restore_go_live() {
-  RESTORE_KEPT='' RESTORE_USABLE=yes RESTORE_WRITTEN=''
+  RESTORE_KEPT='' RESTORE_USABLE=yes RESTORE_REFUSED=''
   if backup_tool note restore.sh go-live "$1" ${3:+"$3"}; then
-    RESTORE_KEPT=${TOLD[kept]}
-    [ "${TOLD[usable]:-}" != no ] || RESTORE_USABLE=''
+    RESTORE_KEPT=${TOLD[kept]} RESTORE_USABLE=${TOLD[usable]:-yes}
   else
-    RESTORE_PROBLEM=${TOLD[problem]} RESTORE_WRITTEN=${TOLD[written]:-}
+    RESTORE_PROBLEM=${TOLD[problem]} RESTORE_REFUSED=${TOLD[refused]:-}
     restore_is_live "$2" || return 1
     RESTORE_KEPT=$(ask_database postgres "select max(datname) from pg_database where datname like 'writers\\_room\\_before\\_%'")
   fi
@@ -57,14 +57,19 @@ restore_carry_over() {
 
 # restore_swap_in <full path> [unless-written]: puts a backup live while the app is stopped, without questions. 0 = done, and
 # RESTORE_KEPT is the name of the database that was live before; 1 = not done, everything is as it was, and
-# RESTORE_PROBLEM says why.
+# RESTORE_PROBLEM and RESTORE_REFUSED say why.
 restore_swap_in() {
   local database
-  RESTORE_KEPT='' RESTORE_PROBLEM='' RESTORE_WRITTEN=''
-  if [ ! -f "$1" ]; then RESTORE_PROBLEM="The backup $1 is not there."; return 1; fi
+  RESTORE_KEPT='' RESTORE_PROBLEM='' RESTORE_REFUSED=''
+  if [ ! -f "$1" ]; then RESTORE_PROBLEM="The file $1 is not there." RESTORE_REFUSED=file; return 1; fi
   backup_locate "$1"
   TOOL_OPTIONS=("${FILE_OPTIONS[@]}")
-  backup_tool note restore.sh prepare "$FILE_ARGUMENT" keep-sessions || { TOOL_OPTIONS=(); RESTORE_PROBLEM=${TOLD[problem]}; return 1; }
+  if ! backup_tool note restore.sh prepare "$FILE_ARGUMENT" keep-sessions; then
+    TOOL_OPTIONS=()
+    RESTORE_PROBLEM=${TOLD[problem]}
+    [ "${TOLD[fault]:-}" != file ] || RESTORE_REFUSED=file
+    return 1
+  fi
   TOOL_OPTIONS=()
   database=${TOLD[database]}
   if restore_go_live "$database" "${TOLD[number]}" "${2:-}"; then restore_carry_over; return 0; fi
@@ -153,8 +158,10 @@ restore_now() {
   fi
   say 'Exchanging the databases.'
   if ! restore_go_live "$RESTORE_DATABASE" "$RESTORE_NUMBER" "$only_copy"; then restore_unchanged "$RESTORE_PROBLEM"; return 1; fi
-  if [ -n "$RESTORE_USABLE" ]; then
-    if [ -n "$BACKUP_FILE" ]; then way_back="./writers-room restore backups/${BACKUP_FILE##*/}"; else way_back="./writers-room restore $RESTORE_KEPT"; fi
+  if [ -n "$BACKUP_FILE" ] && [ "$RESTORE_USABLE" != no ]; then
+    way_back="./writers-room restore backups/${BACKUP_FILE##*/}"
+  elif [ "$RESTORE_USABLE" = yes ]; then
+    way_back="./writers-room restore $RESTORE_KEPT"
   fi
   restore_note back "$way_back"
   say 'Starting the site. If the backup comes from an older version, the app now brings it up to date.'
@@ -166,8 +173,12 @@ restore_now() {
     say '' "Done. The site is running with the backup from $RESTORE_MADE."
     restore_words
     if [ -z "$way_back" ]; then
-      say '' 'What was there before cannot be put back with these commands: tables were missing in it that the app cannot work' \
-        "without. It is still on this server, in the database $RESTORE_KEPT${BACKUP_FILE:+ and in backups/${BACKUP_FILE##*/}}."
+      problem='tables were missing in it that the app cannot work without'
+      [ "$RESTORE_USABLE" = no ] || problem='a part of it is damaged on the disk'
+      say '' 'What was there before cannot be put back with these commands:' \
+        "$problem. It is still on this server, in the database $RESTORE_KEPT${BACKUP_FILE:+ and in backups/${BACKUP_FILE##*/}}."
+      [ -z "$only_copy" ] || say 'There is no backup file of it, so it stays there until somebody removes it. Somebody who knows Postgres may be' \
+        'able to read more out of it.'
     elif [ -n "$only_copy" ]; then
       say '' 'There is no backup file of what was there before. It stays on this server, in a database of its own, until somebody' \
         'removes that (docs/runbooks/backups.md says how). If this was a mistake, this puts it back:' '' "  $way_back"
@@ -310,7 +321,7 @@ cmd_restore() {
   if journal_load; then
     case "${JOURNAL[phase]}" in
       open) ;;
-      stopping | gone-back) [ -z "${JOURNAL[old_app]}" ] || quiet docker tag "${JOURNAL[old_app]}" "$PROJECT-app:latest" ;; # the data is in order
+      stopping | gone-back) version_from_before ;; # the data is in order
       *) fail 'The last update was cut off before it was finished. Nothing was changed.' 'Finish it first with: ./writers-room update' ;;
     esac
   fi
@@ -344,7 +355,7 @@ cmd_restore() {
   restore_note when "$(date '+%F %T %z')" file "$1" made "$RESTORE_MADE" log "$LOG" number "$RESTORE_NUMBER" result cut-off back ''
   run_protected restore_now "$without"
   result=$?
-  if [ "$result" = 3 ] && [ -t 0 ]; then
+  if [ "$result" = 3 ]; then
     say '' 'The restore can be done without that backup. The present data then stays on this server in a database' \
       'of its own, but there is no file of it.'
     if ask_yes 'Restore without a backup of the present state?'; then

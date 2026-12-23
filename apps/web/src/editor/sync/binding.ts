@@ -113,8 +113,10 @@ export class ScriptBinding {
   /** Everything that changed since the last look was done here, by something other than typing. */
   private byUndo = false;
   private lastTyped = -Infinity;
-  /** Where the caret was when its line was taken away, in case the line comes back. */
-  private lost: SavedSelection | null = null;
+  /** The character behind which this person has put the caret, once somebody has taken it out. The caret goes back when it returns. */
+  private home: CharId | null = null;
+  /** Where the caret was when its line was taken out, in case only the line returns. */
+  private lost: Point | null = null;
   /** The whole lines this person cut or copied last, as they were then. */
   private clipboard: ReadonlyMap<string, { node: PmNode; ids: readonly IdRun[] }> = new Map();
   /** How far everybody had written then. */
@@ -261,7 +263,7 @@ export class ScriptBinding {
       pos += doc.child(i).nodeSize;
     }
     const target = lines.slice(start, lines.length - end);
-    if (!old.length && !target.length && !top.length && !bottom.length && !this.wanted && !this.lost && this.synced) return null;
+    if (!old.length && !target.length && !top.length && !bottom.length && !this.wanted && !this.home && this.synced) return null;
 
     const { tr } = state;
     const before = this.saveSelection(state);
@@ -286,7 +288,7 @@ export class ScriptBinding {
       this.shown.clear();
       return;
     }
-    if (placeholder && this.filled && this.host!.hasFocus() && state.selection.$head.index(0) === placeholder.index) target.push(null);
+    if (placeholder && this.filled && !this.wayBack() && this.host!.hasFocus() && state.selection.$head.index(0) === placeholder.index) target.push(null);
 
     const places = new Map(target.map((line, i) => [line?.id ?? null, i]));
     const both = old.filter((l) => places.has(l.id));
@@ -385,7 +387,7 @@ export class ScriptBinding {
     const own = !incoming && (state.doc !== previous.doc || !state.selection.eq(previous.selection));
     const edited = state.doc !== this.synced && state.doc !== sync.from;
     this.synced = state.doc;
-    if (own) this.lost = null;
+    if (own) this.home = this.lost = null;
     if (edited) {
       this.lastTyped = this.now();
       this.outgoing(sync, state, previous);
@@ -532,9 +534,12 @@ export class ScriptBinding {
     this.wanted = selection;
   }
 
-  /** Whether the line that the caret was in has been taken out, so that the caret goes back if it returns. */
-  get caretWaits(): boolean {
-    return this.lost !== null;
+  /** Where the caret goes back to, because the character on its left is there again, or at least the line that it was in. */
+  private wayBack(): TextPlace | null {
+    const home = this.home && findPlace(this.script, this.home, 'after');
+    if (home?.state === 'here') return home;
+    const line = this.lost && this.locate(this.lost, 'caret');
+    return line?.state === 'removed' ? null : line;
   }
 
   /**
@@ -599,17 +604,19 @@ export class ScriptBinding {
     const chosen = wanted?.chosen ? { ...wanted.chosen, at: this.written() } : null;
     const again = wanted && this.placeOf(tr.doc, wanted, chosen);
     if (again) {
-      this.lost = null;
+      this.home = this.lost = null;
       this.chosen = again.anchor === again.head ? null : chosen;
       set(again);
       // What Undo has changed can be far away.
       tr.scrollIntoView();
       return;
     }
-    const lost = this.lost && this.placeOf(tr.doc, this.lost, null);
-    if (lost && !lost.removed) {
+    const back = this.wayBack();
+    const pos = back && positionOf(tr.doc, back);
+    if (pos !== null) {
       this.lost = null;
-      return set(lost);
+      if (this.isThere(this.home)) this.home = null;
+      return set({ anchor: pos, head: pos });
     }
 
     // Everything stays everything.
@@ -622,10 +629,16 @@ export class ScriptBinding {
     }
     const { empty } = state.selection;
     const now = this.placeOf(tr.doc, before, empty ? null : this.chosen);
-    if (!now) return;
-    // Its line has been taken out. Go back when it returns, unless the writer has gone elsewhere by then.
-    if (now.removed && empty) this.lost ??= before;
-    set(now);
+    // Go back when what has been taken out returns, unless the writer has gone elsewhere by then.
+    if (!now || now.anchor === now.head) {
+      if (!this.isThere(before.head.left)) this.home ??= before.head.left;
+      if (!now || now.removed) this.lost ??= before.head;
+    }
+    if (now) set(now);
+  }
+
+  private isThere(id: CharId | null): boolean {
+    return id !== null && findPlace(this.script, id, 'after')?.state === 'here';
   }
 
   /**

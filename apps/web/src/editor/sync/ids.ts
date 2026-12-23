@@ -29,8 +29,10 @@ export interface IdChanges {
  * line above it one. A joined line has the id of the first line that still has text in it. A pasted
  * line only keeps its id if it had been cut here: then it is the same line in another place. For that
  * reason the empty line that stays behind when a whole line is cut (`cut`) is a new one.
+ *
+ * `placeholder`: the caret was in the empty line that only this page has. What is done there makes it a real one.
  */
-export function assignIds(before: PmNode, after: PmNode, maps: readonly StepMap[], cutState: CutState, cut = false): IdChanges {
+export function assignIds(before: PmNode, after: PmNode, maps: readonly StepMap[], cutState: CutState, { cut = false, placeholder = false } = {}): IdChanges {
   const changes: IdChanges = { set: [], remove: [], pasted: [] };
   const window = changedWindow(before, after);
   /** Lines that had text before they were cut. */
@@ -75,8 +77,8 @@ export function assignIds(before: PmNode, after: PmNode, maps: readonly StepMap[
     used.add(id);
     if (id !== line.id) changes.set.push({ pos: line.pos, id });
   });
-  // Enter in the empty line that only this page has makes two lines of it, and both are real now.
-  if (!window.before.length && window.after.length) {
+  // Enter makes two lines of it, and both are real now.
+  if (placeholder && !window.before.length && window.after.length) {
     const { index, pos, node } = window.after[window.after.length - 1]!;
     const [above, below] = [after.maybeChild(first - 1), after.maybeChild(index + 1)];
     if (above && !above.attrs.id) changes.set.push({ pos: window.after[0]!.pos - above.nodeSize, id: newLineId() });
@@ -91,6 +93,21 @@ export const lineIdsKey = new PluginKey('line-ids');
 export function lineIdsPlugin(cutState: CutState): Plugin {
   return new Plugin({
     key: lineIdsKey,
+    props: {
+      handleDOMEvents: {
+        // The browser composes a letter in the text itself. If the line got its id only with that letter, it would be
+        // drawn anew underneath, and the letter would come twice. So the empty line that only this page has gets it now.
+        compositionstart(view) {
+          const { doc, selection, tr } = view.state;
+          doc.nodesBetween(selection.from, selection.to, (line, pos) => {
+            if (!line.attrs.id) tr.setNodeAttribute(pos, 'id', newLineId());
+            return false;
+          });
+          if (view.editable && tr.docChanged) view.dispatch(tr);
+          return false;
+        },
+      },
+    },
     appendTransaction(transactions, oldState, newState) {
       // Skip what came from the shared script, also when another plugin added an edit of its own to it.
       let last = -1;
@@ -99,9 +116,12 @@ export function lineIdsPlugin(cutState: CutState): Plugin {
       });
       const local = transactions.slice(last + 1);
       if (!local.some((tr) => tr.docChanged)) return null;
-      const before = last < 0 ? oldState.doc : transactions[last]!.doc;
-      const cut = local.some((tr) => tr.getMeta('uiEvent') === 'cut');
-      const { set, remove, pasted } = assignIds(before, newState.doc, local.flatMap((tr) => tr.mapping.maps), cutState, cut);
+      const before = last < 0 ? oldState : transactions[last]!;
+      const { $head } = before.selection;
+      const { set, remove, pasted } = assignIds(before.doc, newState.doc, local.flatMap((tr) => tr.mapping.maps), cutState, {
+        cut: local.some((tr) => tr.getMeta('uiEvent') === 'cut'),
+        placeholder: $head.depth > 0 && !$head.parent.attrs.id,
+      });
       if (!set.length && !remove.length && !pasted.length) return null;
       const tr: Transaction = newState.tr;
       if (pasted.length) tr.setMeta(lineIdsKey, pasted);

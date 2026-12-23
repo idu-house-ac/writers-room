@@ -699,15 +699,25 @@ export class Pen {
     this.countAlong(shown);
   }
 
-  /** Bring back the lines that this erased text was in, where nothing was in them any more when somebody took them out. */
+  /**
+   * Bring back the lines that this erased text was in, where nothing was in them any more when somebody took them out,
+   * or only what going back to a version had put there.
+   */
   private bringEmptied(ids: readonly IdRun[]): void {
     const { script } = this;
     script.forget();
+    const copies = script.copies();
+    const isEmpty = (gone: readonly IdRun[]) => {
+      const text = gone.filter(([client, clock]) => !isStart(script.item([client, clock])!));
+      // What was imported has been put there in the same way, but nothing of it is text that was put back.
+      return !text.length || (text.every(([client]) => isKind('placed', client)) && notIn(copies.first(text), new IdSet(text)).length > 0);
+    };
     const lines = new Set<Segment>();
-    eachPiece(script, script.copies().now(ids), (item, from) => {
+    eachPiece(script, copies.now(ids), (item, from) => {
       const segment = item.deleted ? script.segmentOf([item.id.client, from]) : undefined;
       const head = segment?.group?.head;
-      if (!head || head.line || !goneIn(head)?.every(([client, clock]) => isStart(script.item([client, clock])!))) return;
+      const gone = head && !head.line && goneIn(head);
+      if (!gone || !isEmpty(gone)) return;
       // It can also stand behind a line start that was put in and taken out in front of it since.
       if (!this.besideOf(item, from, new Map())) lines.add(head);
     });

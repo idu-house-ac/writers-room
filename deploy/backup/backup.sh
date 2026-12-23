@@ -33,7 +33,14 @@ make_backup() {
     return 1
   fi
   first_look # now the database can be asked
-  if ! has_tables; then return 3; fi
+  has_tables
+  case $? in
+    1) return 3 ;;
+    2)
+      _failed
+      return 1
+      ;;
+  esac
   drop_leftovers
   rm -f "${BACKUP_DIR:?}/${PREFIX:?}"-*.dump.part
   _make
@@ -142,7 +149,12 @@ SQL
     detail "$(diff "$WORK/counts" "$WORK/loaded")"
     return 1
   fi
-  if is_writers_room "$SCRATCH"; then _usable=yes; else _usable=no; fi
+  is_writers_room "$SCRATCH"
+  case $? in
+    0) _usable=yes ;;
+    1) _usable=no ;;
+    *) REASON="The new backup was thrown away, because it could not be checked. $REASON" && return 1 ;;
+  esac
   drop_own "$SCRATCH" && SCRATCH=''
 
   # The note comes first: a file without one would later look as if somebody had brought it here.

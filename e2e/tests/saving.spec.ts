@@ -1,4 +1,4 @@
-import { BEN } from './people';
+import { BEN, archive } from './people';
 import { SCRIPT, expect, test, withLines } from './script';
 
 test('"Saved" means that the words can be read from the server', async ({ room, arrive }) => {
@@ -106,18 +106,24 @@ test('words written offline are still there after the browser was closed', async
 });
 
 test('a script that a backup does not have becomes a project again, out of the browser of somebody who had it open', async ({ room }) => {
-  const { project, ben } = await room();
+  const { project, olive, ben } = await room();
   const { page } = ben;
-  // This is what a server says after a backup was put back from before the project.
+  const { project: archived } = await room();
+  await ben.open(archived);
+  await ben.reads(SCRIPT);
+  await archive(olive.page.request, archived.id);
+  // This is what a server says after a backup was put back from before the project. All scripts are other editions then.
   await page.route(`**/api/projects/${project.id}`, (route) => route.fulfill({ status: 404, json: { error: { code: 'not_found', message: 'Project not found.' } } }));
-  await page.route(`**/api/projects/${project.id}/editions/*`, (route) => route.fulfill({ json: { current: false } }));
-  await page.route('**/api/projects', async (route) => {
+  await page.route('**/api/projects/*/editions/*', (route) => route.fulfill({ json: { current: false } }));
+  await page.route(/\/api\/projects(\?.*)?$/, async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     const { projects } = (await (await route.fetch()).json()) as { projects: { id: string }[] };
     await route.fulfill({ json: { projects: projects.filter(({ id }) => id !== project.id) } });
   });
   await page.goto('/');
+  // Both have the same name, but the other one is only archived.
   const missing = page.getByText(`${project.title} is missing here`);
+  await expect(missing).toHaveCount(1);
   await missing.getByRole('link', { name: 'Look at it' }).click();
   await expect(page.getByLabel('The script in this browser')).toHaveValue(/^INT\. LAUNDROMAT - NIGHT\nTwelve machines/);
   await page.getByRole('button', { name: 'Make a new project with it' }).click();

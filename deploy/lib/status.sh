@@ -3,7 +3,7 @@
 # Sourced by ./writers-room.
 
 cmd_status() {
-  local service name state says times free well=1 last
+  local service name state says times free enough well=1 last
   [ $# -eq 0 ] || fail './writers-room status does not take anything after it.' 'Just: ./writers-room status'
   need_docker
   settings_or_stop
@@ -52,7 +52,10 @@ TEXT
     for last in "${ROOM_ADVICE[@]}"; do row '' "$last"; done
   else
     row 'Disk' "$((free / 1000)) GB free, $(df --output=pcent / | tail -n 1 | tr -d ' ') used"
-    if [ "$free" -lt 3000 ]; then row '' 'That is little. Old backups can be copied to another computer and deleted here'; fi
+    # What an update asks for at least: 1 GB, and what a backup leaves free (_room_on in deploy/backup/lib.sh).
+    enough=$(($(df --output=size -B 1000000 / | tail -n 1) / 20))
+    enough=$((1000 + (enough < 1000 ? 1000 : enough > 5000 ? 5000 : enough)))
+    if [ "$free" -lt "$enough" ]; then row '' 'That is little; an update may ask for more. Old backups can be copied to another computer and deleted here'; fi
   fi
   say ''
   backup_status # also when the database does not work: that is when somebody needs to know
@@ -65,7 +68,10 @@ TEXT
       say '' "./writers-room $(at_work) is waiting for an answer in another window. $(cut -d ' ' -f 3- "$STATE/lock.waits" 2>/dev/null)"
       return 0
     fi
-    say '' "At work right now: $(at_work). The last thing it said:" "  $(grep -v '^[[:space:]]*$' "$STATE/said" 2>/dev/null | tail -n 1)"
+    # Only what runs protected can be heard here (run_protected). Until then the file still has the words of the command before.
+    last=''
+    if kill -0 "$(cat "$STATE/worker" 2>/dev/null)" 2>/dev/null; then last=$(grep -v '^[[:space:]]*$' "$STATE/said" 2>/dev/null | tail -n 1); fi
+    say '' "At work right now: $(at_work).${last:+ The last thing it said:}" ${last:+"  $last"}
     [ "$(at_work)" != update ] || say 'To watch it: ./writers-room update'
     return 0
   fi
@@ -87,7 +93,7 @@ TEXT
     unsteady) last='was carried out, but the app has stopped by itself after it' ;;
     not-built) last='was not carried out, because the new version could not be built' ;;
     no-backup) last='was not carried out, because no backup could be made' ;;
-    not-started) last='did not end well: not everything could be started' ;;
+    not-started) [ "$well" = 1 ] && last='' || last='did not end well: not everything could be started' ;; # over, if all is well now
     *) last='' ;;
   esac
   [ -z "$last" ] || say '' "The update of $(human_date "$(last_update when)") $last. Its log:" "  $(last_update log)"

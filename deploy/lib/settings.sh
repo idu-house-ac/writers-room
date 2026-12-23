@@ -120,12 +120,13 @@ check_settings() {
     name=problem
     [ "$host" != "$(given "$(container_of caddy)" DOMAIN)" ] || name=remark
     $name DOMAIN "\"$host\" is more than an address: leave out https://, slashes, ports and spaces." "DOMAIN=$value"
+    case "$value" in '<'*) host='' ;; *) host=$value ;; esac # what is said about APP_ORIGIN goes with the corrected line
   elif [ "$host" = localhost ]; then
     remark DOMAIN 'It is localhost, so the site can only be opened on this very computer.' 'DOMAIN=<the address people open, without https://>'
   elif [[ $host =~ ^[0-9.]+$ ]]; then
     remark DOMAIN "\"$host\" is a number, not a name. Browsers only trust a site with a name." 'DOMAIN=<the address people open, without https://>'
   fi
-  expected="https://$host"
+  expected="https://${host:-<the address people open>}"
   [ "$port" = 443 ] || expected="$expected:$port"
   origin=$(setting APP_ORIGIN)
   value=$(printf '%s' "${origin%/}" | tr '[:upper:]' '[:lower:]')
@@ -135,7 +136,7 @@ check_settings() {
     fi
   elif [ "$origin" != "${origin%/}" ] && [ "$value" = "$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')" ]; then
     remark APP_ORIGIN 'It ends with a slash. That does no harm, but the line is not needed: the address follows from DOMAIN. You can delete it.'
-  elif [[ ! $origin =~ ^https?://[^/[:space:]]+(/[^[:space:]]*)?$ ]]; then
+  elif [[ ! $origin =~ ^https?://([^][/:[:space:]]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?(/[^[:space:]]*)?$ ]]; then
     problem APP_ORIGIN "\"$origin\" is not a web address." "APP_ORIGIN=$expected   (or delete the line: the address then follows from DOMAIN)"
   elif [[ $value =~ ^https?://(localhost|127\.) ]] && [ "$host" != localhost ]; then
     $new APP_ORIGIN "It is $origin, so the links in invitations do not work for anybody else. Delete the line: the address then follows from DOMAIN."
@@ -289,7 +290,7 @@ cmd_settings() {
   find_installation
   if journal_load; then
     # Only with the data in order and the version that belongs to it in its place.
-    if [ "${JOURNAL[phase]}" != open ] && { [ "${JOURNAL[phase]}" != gone-back ] || ! quiet docker tag "${JOURNAL[old_app]}" "$PROJECT-app:latest"; }; then
+    if [ "${JOURNAL[phase]}" != open ] && { [ "${JOURNAL[phase]}" != gone-back ] || ! version_from_before; }; then
       fail 'The last update stopped half way. Go on with it first: ./writers-room update' '(It uses the settings as well.)'
     fi
   fi

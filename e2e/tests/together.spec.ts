@@ -183,15 +183,6 @@ test('clicks, arrow keys and the mouse do what they should while a colleague is 
 
 test('letters that take several keys stay whole while a colleague types in the same line', async ({ room }) => {
   const { olive, ben } = await room();
-  const input = await ben.page.context().newCDPSession(ben.page);
-  /** What the browser shows key by key, and what comes out in the end. */
-  const compose = async (steps: string[], result: string) => {
-    for (const text of steps) {
-      await input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
-      await ben.page.waitForTimeout(90);
-    }
-    await input.send('Input.insertText', { text: result });
-  };
   const words = 'Rain. Tomas drags a chair under the awning.';
   await olive.click(words, 'start');
   await ben.click(words);
@@ -207,10 +198,10 @@ test('letters that take several keys stay whole while a colleague types in the s
   const times = 4;
   for (let i = 0; i < times; i++) {
     await ben.type(' A caf');
-    await compose(['´'], 'é');
+    await ben.compose(['´'], 'é');
     await ben.type(', ');
     // A Japanese word is chosen from what its sound can mean, and on phones every word grows like this.
-    await compose(['k', 'こ', 'こn', 'こん', 'こんb', 'こんば', 'こんばん'], '今晩');
+    await ben.compose(['k', 'こ', 'こn', 'こん', 'こんb', 'こんば', 'こんばん'], '今晩');
     await ben.type('.');
   }
   typing = false;
@@ -218,6 +209,35 @@ test('letters that take several keys stay whole while a colleague types in the s
   const expected = SCRIPT.map((line) => (line.endsWith(words) ? line + ' A café, 今晩.'.repeat(times) : line));
   await ben.reads(expected);
   await olive.reads(expected);
+});
+
+test('a new script can begin with a letter that takes several keys', async ({ room }) => {
+  const { olive, ben } = await room({ script: [] });
+  await ben.paper.click();
+  await ben.compose(['´'], 'É');
+  await ben.type('tude in rain.');
+  // The empty line below is only there for the one whose caret is in it.
+  await olive.paper.click();
+  await olive.compose(['k', 'か', 'かz', 'かぜ'], '風');
+  await olive.type(' all night.');
+  for (const page of [olive, ben]) await page.reads(['action: Étude in rain.', 'action: 風 all night.']);
+});
+
+test('what somebody writes at the top stays there when a colleague puts lines in front', async ({ room }) => {
+  const { olive, ben } = await room({ script: [] });
+  await olive.paper.click();
+  await ben.paper.click();
+  await ben.type('Rosa stands at the window.');
+  await olive.shows('Rosa stands at the window.');
+  await olive.type('The ferry leaves.');
+  for (const page of [olive, ben]) await page.reads(['action: Rosa stands at the window.', 'action: The ferry leaves.']);
+  await olive.click('Rosa stands', 'start');
+  await ben.click('Rosa stands', 'start');
+  // Up to the beginning of the next line, so nothing goes into hers.
+  await ben.paste(['sceneHeading: EXT. PIER - DAY', 'action: Gulls.', 'action: ']);
+  await olive.shows('Gulls.');
+  await olive.type('Old ');
+  for (const page of [olive, ben]) await page.reads(['sceneHeading: EXT. PIER - DAY', 'action: Gulls.', 'action: Old Rosa stands at the window.', 'action: The ferry leaves.']);
 });
 
 test('the first line on the screen stays where it is while a colleague writes further up', async ({ room }) => {

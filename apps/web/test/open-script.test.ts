@@ -876,6 +876,7 @@ describe('the copy in this browser', () => {
   it.each([['is still open', false], ['was closed only then', true]])('goes on saying that a tab which %s has such words, when another one has sent all of its own', async (_how, closed) => {
     const far = await farAway('Written far away.');
     const page = await openPage();
+    await until(() => page.status() === 'saved'); // while it connects it would take the next words along
     far.write(' And more.', 0);
     await pause(30);
     if (closed) await leave(far);

@@ -1,5 +1,5 @@
 // A script the way a person at the screen meets it, and the fixtures that open one for several people.
-import { test as base, expect, type BrowserContext, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
+import { test as base, expect, type BrowserContext, type CDPSession, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
 import { BEN, OLIVE, PASSWORD, archive, connect, cookiesOf, invite, join, keep, newProject, type Project } from './people';
 
 /** Lines are written down as "element: text". */
@@ -34,6 +34,7 @@ export class ScriptPage {
   readonly scenes: Locator;
   private readonly connections = new Set<WebSocketRoute>();
   private away = false;
+  private input: CDPSession | undefined;
 
   constructor(readonly page: Page) {
     this.paper = page.locator('.paper');
@@ -123,6 +124,16 @@ export class ScriptPage {
   /** Types at the speed of a quick writer. */
   async type(text: string): Promise<void> {
     await this.page.keyboard.type(text, { delay: 35 });
+  }
+
+  /** Writes something as it is done with several keys: what the browser shows key by key, and what comes out in the end. */
+  async compose(steps: string[], result: string): Promise<void> {
+    this.input ??= await this.page.context().newCDPSession(this.page);
+    for (const text of steps) {
+      await this.input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+      await this.page.waitForTimeout(90);
+    }
+    await this.input.send('Input.insertText', { text: result });
   }
 
   /** Pastes lines as if they had been copied from another script. */

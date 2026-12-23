@@ -45,6 +45,8 @@ function useLost(projects: ProjectSummary[] | null): readonly KeptScript[] {
     const look = async () => {
       const others = new Map((await keptScripts()).map((kept) => [kept.id, kept]));
       for (const { id } of projects) others.delete(id);
+      // One that is only archived is not missing.
+      if (others.size) for (const { id } of (await api<{ projects: ProjectSummary[] }>('/projects?archived=1')).projects) others.delete(id);
       const found: KeptScript[] = [];
       for (const kept of others.values()) if ((await lostScripts(kept.id, email)).length) found.push(kept);
       if (current) setLost(found);

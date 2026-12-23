@@ -376,7 +376,7 @@ BACKUP_COPY_KEEP_MONTHLY=12
 
 What was on the site before a restore stays on the server as well, complete, in a database of its own: the newest one always, older ones for 30 days. After a later restore you are asked whether the older ones can go at once.
 
-If the disk was so full that no backup of the present state could be made first, the restore says `There is no backup file of what was there before.` Then that database is the only copy, and it is never removed by itself. When nobody needs it any more, this shows the names:
+If no backup of the present state could be made first, for example because the disk was full or a part of the database is damaged, the restore says that there is no backup file of what was there before. Then that database is the only copy, and it is never removed by itself. When nobody needs it any more, this shows the names:
 
 ```bash
 docker compose exec db psql -U writers_room -d postgres -Atc "select datname from pg_database where datname like '%before%' order by 1"
@@ -393,6 +393,7 @@ docker compose exec db dropdb -U writers_room THE-NAME
 The messages say what is wrong. The most frequent ones:
 
 - `There is not enough free space on the server's disk`: a part of the disk always stays free for the database. See [The disk is nearly full](deploy.md#the-disk-is-nearly-full).
+- `A part of the database is damaged on the disk and cannot be read.`: this is rare, for example after a power failure or when the disk itself is failing. No new backup can be made then, and the older ones stay. Ask the person who looks after the program first, if you can: what was written after the last backup is only in that database. Otherwise [put the newest backup in](#bringing-back-everything). The restore asks whether it may go on without a backup of the present state; type `yes`. The damaged database stays on the server under another name.
 - `The database does not accept the password POSTGRES_PASSWORD`: somebody has changed that line in the settings file. Run `./writers-room settings`; it says where you find the old value. Put that one back.
 - `The second place does not accept the user name ...` or `... does not accept BACKUP_COPY_KEY and BACKUP_COPY_SECRET`: type or copy these values once more, and put them in single quotes.
 - `The second place does not answer`: for a Storage Box, look whether SSH Support and External Reachability are on, and whether the address ends in `:23/writers-room`.

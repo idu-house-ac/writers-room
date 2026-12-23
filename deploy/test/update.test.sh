@@ -58,6 +58,7 @@ container() { docker ps -aq --filter "label=com.docker.compose.project=$PROJECT"
 started() { docker inspect --format '{{.State.StartedAt}}' "$(container "$1")"; }
 image() { docker image inspect --format '{{.Id}}' "$1"; }
 running_image() { docker inspect --format '{{.Image}}' "$(container app)"; }
+version() { docker inspect --format '{{index .Config.Labels "test"}}' "$(container app)"; }
 result() { sed -n 's/^result=//p' "$SERVER/.writers-room/last-update"; }
 commit() { git -C "$SERVER" rev-parse HEAD; }
 sql() { docker exec "$(container db)" psql -U writers_room -d writers_room -qXtAc "$1"; }
@@ -98,13 +99,14 @@ cut_off() {
   docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=True | xargs -r docker rm -fv >/dev/null
   [ -n "$there" ]
 }
-# power_is_back: the server has restarted, and everything that was running starts by itself.
+# power_is_back [<how often to look>]: the server has restarted, and everything that was running starts by itself. Does the
+# site work then?
 power_is_back() {
   local all
   all=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=False)
   # shellcheck disable=SC2086
   docker kill $all >/dev/null && docker start $all >/dev/null
-  for _ in $(seq 1 150); do ! site_works >/dev/null 2>&1 || return 0; sleep 0.2; done
+  for _ in $(seq 1 "${1:-150}"); do ! site_works >/dev/null 2>&1 || return 0; sleep 0.2; done
   return 1
 }
 # a script that no version can convert: the app runs, but is not well.
@@ -160,8 +162,9 @@ services:
   caddy: { image: "$OFFLINE/caddy:2", ports: !override ["$HTTP:80", "$HTTPS:443"] }
 EOF
 
-# A Docker that has bad days: again and again two questions in a row get no answer, in different words, and while the file
-# "full" is there, starting the app fails once.
+# A Docker that has bad days: again and again two questions in a row get no answer, in different words. While the file "full"
+# is there, starting the app fails once. And the process that is named in the file "victim" is killed as soon as the web server
+# has let visitors in.
 mkdir "$WORK/bin"
 cat >"$WORK/bin/docker" <<EOF
 #!/bin/sh
@@ -174,7 +177,10 @@ case "\$1 \$2" in
       11 | 12) echo 'failed to connect to the docker API at unix:///var/run/docker.sock: connect: no such file or directory' >&2; exit 1 ;;
     esac ;;
 esac
-case "\$*" in *' up '*' app'*) [ ! -e "$WORK/full" ] || { rm "$WORK/full"; echo 'Error response from daemon: write /var/lib/docker/x: no space left on device' >&2; exit 1; } ;; esac
+case "\$*" in
+  *' up '*' app'*) [ ! -e "$WORK/full" ] || { rm "$WORK/full"; echo 'Error response from daemon: write /var/lib/docker/x: no space left on device' >&2; exit 1; } ;;
+  *'caddy reload'*) [ ! -e "$WORK/victim" ] || { "$(command -v docker)" "\$@"; victim=\$(cat "$WORK/victim"); rm "$WORK/victim"; exec kill -9 "\$victim"; } ;;
+esac
 exec "$(command -v docker)" "\$@"
 EOF
 chmod +x "$WORK/bin/docker"
@@ -196,7 +202,8 @@ find "$GITHUB" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
 sed -i "s/^name: .*/name: $PROJECT-2/" "$GITHUB/docker-compose.prod.yml" # nothing here may ever touch a real site
 cat >"$GITHUB/apps/server/src/broken.ts" <<'EOF'
 // Stands for a version that converts the scripts and then cannot work: it stops again and again
-// ("stops"), it runs and keeps reporting a problem ("ill"), or it stops as soon as a visitor comes ("later").
+// ("stops"), it runs and keeps reporting a problem ("ill"), it stops as soon as a visitor comes ("later"),
+// or it calls itself well and gives nobody a page ("blank").
 import { createServer } from 'node:http';
 import { loadConfig } from './config';
 import { createDb, migrate } from './db';
@@ -205,6 +212,9 @@ await migrate(db);
 process.on('SIGTERM', () => process.exit(0));
 if (process.argv[2] === 'later') {
   createServer((req, res) => (req.headers['x-forwarded-for'] ? process.exit(1) : res.end('{"ok":true}'))).listen(3000);
+} else if (process.argv[2] === 'blank') {
+  await db.query('create table if not exists of_the_new_version ()');
+  createServer((req, res) => res.writeHead(req.url === '/api/health' ? 200 : 500).end('{"ok":true}')).listen(3000);
 } else {
   await db.query(`update projects set title = 'spoiled by the new version'`);
   console.error('Something unforeseen has happened');
@@ -447,7 +457,7 @@ check 'with everything' is "$(titles)" 'First Draft; Second Draft'
 part 'The power fails when the new version runs; people write in it, and then it cannot work any more'
 publish 'a better version' "$(good 6)"
 check 'the plug was pulled' cut_off switched healthy
-check 'everything comes back by itself, with the new version' eval 'power_is_back && is "$(docker inspect --format "{{index .Config.Labels \"test\"}}" "$(container app)")" 6'
+check 'everything comes back by itself, with the new version' eval 'power_is_back && is "$(version)" 6'
 check 'something is written' write_something 'Third Draft'
 spoil_a_script
 wr update
@@ -479,12 +489,67 @@ check 'everything comes back by itself' power_is_back
 spoil_a_script
 wr update
 check 'nothing goes back any more, whatever the new version reports' eval 'said "The new version is in its place." && quietly "Going back"'
-check 'and it runs' is "$(docker inspect --format '{{index .Config.Labels "test"}}' "$(container app)")" 9
+check 'and it runs' is "$(version)" 9
 sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
 wr update
 check 'the next update finds everything in order' eval 'is "$STATUS" 0 && said "There was nothing to do." && site_works'
 
+part 'The same, but then somebody changes a setting instead'
+publish 'a better version' "$(good 10)"
+check 'the plug was pulled' cut_off open healthy
+power_is_back
+wr settings
+check 'the new version stays' is "$STATUS $(version)" '0 10'
+check 'the site works, with everything' eval 'site_works && is "$(titles)" "First Draft; Second Draft; Third Draft"'
+
+part 'A version that calls itself well and gives nobody a page, and the power fails before that is found out'
+RUNNING=$(running_image)
+publish 'nobody gets a page' "$(broken 5 blank)"
+check 'the plug was pulled' cut_off switched healthy
+power_is_back 10
+wr update
+check 'nobody says that the site has come back' quietly 'It has come back by itself since.'
+check 'it goes back to the version from before' eval 'is "$STATUS" 1 && said "The update was taken back."'
+check 'which runs, with the data from before' is "$(running_image) $(sql "select to_regclass('public.of_the_new_version') is null")" "$RUNNING t"
+check 'the site works, with everything' eval 'site_works && is "$(titles)" "First Draft; Second Draft; Third Draft"'
+
+part 'The same, but the backup from before the update is gone'
+publish 'nobody gets a page' "$(broken 6 blank)"
+check 'the plug was pulled' cut_off switched healthy
+FILE=$(sed -n 's/^backup=.*\///p' "$SERVER/.writers-room/journal")
+docker run --rm --network none -v "$SERVER/backups:/backups" "$OFFLINE/caddy:2" mv "/backups/$FILE" /backups/set-aside
+power_is_back 10
+wr update
+check 'it says why nothing is put back' said 'the backup from before the update cannot be used any more.'
+check 'and that the new version does not work' eval 'is "$STATUS" 1 && quietly "It works now" && said "It starts, but does not give a browser what it asks for"'
+publish 'a corrected version' "$(good 11)"
+wr update
+check 'a newer version is the way out' is "$STATUS $(version)" '0 11'
+check 'the site works, with everything' eval 'site_works && is "$(titles)" "First Draft; Second Draft; Third Draft"'
+
+part 'Only the update is killed, and the next one as well, just when it has let the visitors in'
+publish 'a better version' "$(good 12)"
+check 'it was killed' cut_off switched healthy
+(cd "$SERVER" && echo "$BASHPID" >"$WORK/victim" && PATH=$WORK/bin:$PATH exec ./writers-room update) >"$WORK/out" 2>&1 </dev/null &
+wait "$!" 2>/dev/null
+check 'and the next one' test ! -e "$WORK/victim"
+check 'something is written' write_something 'Fourth Draft'
+spoil_a_script
+wr update
+check 'nothing is put back over it' eval 'quietly "Going back" && is "$(titles)" "First Draft; Fourth Draft; Second Draft; Third Draft"'
+check 'the new version stays' is "$(version)" 12
+sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
+
 # ---- Settings ----
+
+part 'Another command has only just begun'
+echo 'the last words of the command before' >"$SERVER/.writers-room/said"
+echo settings >"$SERVER/.writers-room/lock.what"
+exec 8>>"$SERVER/.writers-room/lock"
+flock 8
+wr status
+exec 8>&-
+check 'status does not take the last words of the one before for its own' eval 'said "At work right now: settings." && quietly "the last words"'
 
 part 'Settings with mistakes'
 BEFORE=$(started app)$(started db)$(started caddy)
@@ -494,12 +559,14 @@ cp -p "$SERVER/.env" "$WORK/env"
 set_line SESSION_SECRET ''
 set_line POSTGRES_PASSWORD 'another one'
 set_line DOMAIN https://writers.example.com/
+set_line APP_ORIGIN https://old.example.com
 printf '%s\n' 'SMTP_PASS=pa$word' 'SMTP_HSOT=smtp.example.com' >>"$SERVER/.env"
 wr settings
 check 'it ends with an error' is "$STATUS" 1
 check 'a missing value is named' said 'SESSION_SECRET: It is missing.'
 check 'a changed database password is explained' said 'The database keeps the password it was created with'
 check 'an address with https:// is corrected' said 'DOMAIN=writers.example.com'
+check 'also where the other line is compared with it' eval 'said "APP_ORIGIN=https://writers.example.com:$HTTPS" && quietly "https://https://"'
 check 'a $ without quotes is noticed' said "SMTP_PASS='<the same value>'"
 check 'a typing mistake in a name is noticed' said 'SMTP_HSOT: No setting has this name'
 check 'no value of a secret is shown' eval 'quietly "another one" && quietly "pa\$word"'

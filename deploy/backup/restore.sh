@@ -52,12 +52,16 @@ in_folder() { [ "$FILE" = "$BACKUP_DIR/${FILE##*/}" ] && ours "${FILE##*/}"; }
 # does not count as a backup any more.
 measure() {
   TEXT_BYTES=$({ pg_restore --file=- "$FILE" 2>"$WORK/errors"; echo $? >"$WORK/status"; } | wc -c)
-  if [ "$(cat "$WORK/status")" != 0 ]; then
-    REASON='The file is damaged or its end is missing; it cannot be read completely.' FAULT=file
-    explain "$WORK/errors"
-    if [ "$FAULT" = file ] && in_folder; then change_note "${FILE##*/}" good no; fi
-    return 1
-  fi
+  case $(cat "$WORK/status") in
+    0) ;;
+    1)
+      REASON='The file is damaged or its end is missing; it cannot be read completely.' FAULT=file
+      explain "$WORK/errors"
+      if [ "$FAULT" = file ] && in_folder; then change_note "${FILE##*/}" good no; fi
+      return 1
+      ;;
+    *) REASON='Reading the file was cut off.' && return 1 ;; # ended by force, which says nothing about the file
+  esac
   MADE=$(date -u -d "$(pg_restore --list "$FILE" | sed -n 's/^; *Archive created at \([-0-9]* [:0-9]*\).*/\1/p')" +%s 2>/dev/null) ||
     MADE=$(date -u -r "$FILE" +%s)
   # Somebody may have put a good file in the place of a damaged one, or it was looked at while it was still arriving.
@@ -95,11 +99,15 @@ _line() {
 # brings an older database up to date when it starts, but it cannot go back. KNOWN_MIGRATIONS lists the
 # files in apps/server/migrations of the installed app.
 is_usable() {
-  if ! is_writers_room "$1"; then
-    REASON='This is a database backup, but not a complete one of Writers Room: tables are missing that the app cannot work without.' FAULT=file
-    if in_folder; then change_note "${FILE##*/}" usable no; fi
-    return 1
-  fi
+  is_writers_room "$1"
+  case $? in
+    1)
+      REASON='This is a database backup, but not a complete one of Writers Room: tables are missing that the app cannot work without.' FAULT=file
+      if in_folder; then change_note "${FILE##*/}" usable no; fi
+      return 1
+      ;;
+    2) return 1 ;;
+  esac
   if in_folder && [ "$(note "${FILE##*/}" usable)" = no ]; then change_note "${FILE##*/}" usable yes; fi
   [ -n "${KNOWN_MIGRATIONS:-}" ] || return 0
   for _m in $(sql -d "$1" -c 'select name from public.schema_migrations order by name'); do
@@ -140,7 +148,7 @@ SQL
 }
 
 # written_since <loaded database>: is there anything in the live database that people have made, changed or removed since that
-# backup? Sets WRITTEN to yes, no, or unknown. What an update does to a database by itself is not looked at: it converts the
+# backup? Sets WRITTEN to written, no, or unknown. What an update does to a database by itself is not looked at: it converts the
 # scripts, and adds tables and columns. (Every change of a script changes updated_at of its project.)
 written_since() {
   WRITTEN=unknown
@@ -163,7 +171,7 @@ SQL
     fi
   done
   if cmp -s "$WORK/signs-$LIVE" "$WORK/signs-$1"; then WRITTEN=no; return; fi
-  WRITTEN=yes
+  WRITTEN=written
   detail "written since that backup: $(sort "$WORK/signs-$LIVE" "$WORK/signs-$1" | uniq -u | cut -d '|' -f 1 | uniq -c | tr -s '\n ' ' ')"
 }
 
@@ -300,9 +308,10 @@ go_live() {
   first_look && take_lock 60 || detail "$REASON"
   if [ "${2:-}" = unless-written ]; then
     written_since "$1"
-    if [ "$WRITTEN" != no ]; then tell written "$WRITTEN" && give_up 'Something may have been written since that backup was made.'; fi
+    if [ "$WRITTEN" != no ]; then tell refused "$WRITTEN" && give_up 'Something may have been written since that backup was made.'; fi
   fi
-  is_writers_room "$LIVE" || tell usable no # what goes now could not be put live again
+  is_writers_room "$LIVE"
+  case $? in 1) tell usable no ;; 2) tell usable damaged ;; esac # what goes now could not be put live again
   _kept=${LIVE}_before_$(date -u +%Y%m%d_%H%M%S)
   swap "$_kept" "$1" "${2:-}" || give_up 'The databases could not be exchanged. Everything is as it was before.'
   tell kept "$_kept"
@@ -319,7 +328,7 @@ go_back() {
 }
 
 # carry_over: the list of backups describes this server, not the scripts, so it does not go back in time with
-# them. Without it the app would show an old date as the last good backup.
+# them, and it is not replaced by the one of another server that the backup may come from. The app shows what is in it.
 # And when a browser still has words that a restored script does not have, it hands them in as a version of the history, "Own
 # copy of ...". If that restore is taken back, those versions have to come along: the browser does not have the words any more.
 carry_over() {
@@ -330,8 +339,8 @@ carry_over() {
   _columns='finished_at, ok, kind, file, bytes, message'
   sql -d "$1" -c "copy (select $_columns from public.backup_runs order by id) to stdout" |
     sql -1 -c "create temp table kept as select $_columns from public.backup_runs limit 0" -c 'copy kept from stdin' \
-      -c "insert into public.backup_runs ($_columns) select $_columns from kept k where not exists
-            (select from public.backup_runs b where b.finished_at = k.finished_at and b.kind = k.kind) order by finished_at"
+      -c 'delete from public.backup_runs where exists (select from kept)' \
+      -c "insert into public.backup_runs ($_columns) select $_columns from kept order by finished_at"
   # The same columns on both sides: only between databases that have the same changes behind them.
   _known='select string_agg(name, chr(32) order by name) from public.schema_migrations'
   [ "$(sql -d "$1" -c "$_known")" = "$(sql -c "$_known")" ] || return 0

@@ -40,6 +40,8 @@ export interface SimulationOptions {
   weights?: Partial<Weights>;
   /** Only whole-scene moves and typing: every word must stay under its heading. */
   scenes?: boolean;
+  /** The last person puts the caret somewhere now and then, and otherwise only looks at what the others do. */
+  quiet?: boolean;
 }
 
 /** One thing one person does. `dice` are the random numbers it uses. */
@@ -71,6 +73,7 @@ export const MIXES: Record<string, Omit<SimulationOptions, 'seed'>> = {
   select: { weights: { select: 8, press: 6, copy: 3, bold: 3, enter: 6, join: 4, undo: 3 } },
   bold: { weights: { bold: 8, select: 8, undo: 5, erase: 3, copy: 2 } },
   goingBack: { weights: { restore: 2, undo: 3, cut: 3, join: 4, enter: 6, erase: 3, offline: 1.5 } },
+  quiet: { quiet: true, people: 3, weights: { undo: 8, erase: 5, enter: 6, join: 5, cut: 3 } },
 };
 
 const DEFAULTS: Weights = { type: 30, caret: 8, enter: 5, join: 3, erase: 2, element: 2, drag: 1.5, cut: 1, undo: 1, offline: 0.6, network: 45, select: 1.5, press: 1.5, bold: 0.7, copy: 0.5, restore: 0.1, crash: 0.3, store: 4 };
@@ -106,7 +109,9 @@ export function plan(options: SimulationOptions): Plan {
   const total = kinds.reduce((sum, k) => sum + w[k], 0);
   const ops = Array.from({ length: options.steps ?? 300 }, (): Op => {
     let at = next() * total;
-    return { kind: kinds.find((k) => (at -= w[k]) < 0) ?? 'network', who: Math.floor(next() * crowd), dice: Array.from({ length: 6 }, next) };
+    const op: Op = { kind: kinds.find((k) => (at -= w[k]) < 0) ?? 'network', who: Math.floor(next() * crowd), dice: Array.from({ length: 6 }, next) };
+    if (options.quiet && op.who === crowd - 1 && (op.kind !== 'caret' || op.dice[5]! > 0.3)) op.kind = 'network';
+    return op;
   });
   return { people, ops, scenes: options.scenes ?? false };
 }
@@ -213,6 +218,13 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
     const { id, offset } = p.caret;
     if (p.lines.map((l) => l.text).join('\n') !== expected) problems.push(`${p.name} typed ${text} and got ${show(p.lines, p.caret)}`);
     else claim(p.script.line(id!)!, offset - text.length, offset, w);
+  };
+  /** The letter behind which somebody has put the caret, by whatever they did last. */
+  const behind = new Map<Person, CharId | null>();
+  const letterBefore = (p: Person): CharId | null => {
+    const { id, offset } = p.caret;
+    const line = p.state.selection.empty && offset ? p.script.line(id ?? '') : undefined;
+    return line ? idAt(line.ids, offset - 1) : null;
   };
   const clipboard = new Map<Person, PmNode[]>();
   const pasted: { by: Person; node: PmNode }[] = [];
@@ -447,21 +459,15 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
         if (p.send()) say(`${p.name} → server: ${shared()}`);
         return;
       }
-      // The letter right before the caret must still be right before it afterwards.
-      const beside = () => {
-        const { id, offset } = p.caret;
-        const line = p.script.line(id ?? '');
-        return line && offset ? idAt(line.ids, offset - 1) : null;
-      };
-      // A caret whose line was taken out goes back to that line when it returns.
-      const letter = p.state.selection.empty && !p.binding.caretWaits ? beside() : null;
       const before = picture(p);
       if (!p.receive()) return;
       say(`server → ${p.name}: ${picture(p)}`);
       stillSelected(p);
-      // It can have been erased and put back meanwhile, by a server that went back to a version: then it has a new number.
-      const now = letter && p.script.living(letter);
-      if (now && p.script.segmentOf(now)?.line && beside()?.join() !== now.join()) problems.push(`${p.name}'s caret left its letter: ${before}  →  ${picture(p)}`);
+      // The caret stays behind that letter, and goes back there when somebody has taken it out and it returns. After a server went back
+      // to a version it can have a new number.
+      const letter = behind.get(p);
+      const now = letter && p.state.selection.empty && p.script.living(letter);
+      if (now && p.script.segmentOf(now)?.line && letterBefore(p)?.join() !== now.join()) problems.push(`${p.name}'s caret left its letter: ${before}  →  ${picture(p)}`);
     },
     type: (p) => {
       let now = typing.get(p);
@@ -616,6 +622,7 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
     dice = [...op.dice];
     const p = people[op.who % people.length]!;
     p.clock += 200;
+    const { doc, selection } = p.state;
     const was = screen(p);
     const before = read(p);
     const steps = log.length;
@@ -631,6 +638,8 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       problems.push(`${p.name} ${op.kind} threw ${(error as Error).stack}`);
       say(`${p.name} was left with ${picture(p)}`);
     }
+    // A click where the caret is already is nothing new.
+    if (!['network', 'offline', 'crash'].includes(op.kind) && !(p.state.doc === doc && p.state.selection.eq(selection))) behind.set(p, letterBefore(p));
     same(p, `after ${op.kind}`);
     look?.(room, log[log.length - 1] ?? '');
   }

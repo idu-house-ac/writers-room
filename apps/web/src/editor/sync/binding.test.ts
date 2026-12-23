@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { FEATURE_PROFILE } from '@writers-room/shared';
 import { Pen, ScriptDoc } from '@writers-room/shared/script';
+import { enterCommand, tabCommand } from '../commands';
 import { baseExtensions } from '../elements';
 import { EditorPlugins } from '../extensions';
 import { ScriptBinding } from './binding';
@@ -59,6 +60,32 @@ describe('an editor on a page', () => {
     expect(text(editor)).toBe('Hers / ');
     editor.commands.insertContent('Mine');
     expect(read(script)).toBe('Hers / Mine');
+  });
+
+  it.each([
+    ['Enter', 'action: Hers / action: '],
+    ['Tab', 'action: Hers / character: '],
+  ] as const)('leaves that line out of the script when %s is pressed in the line above it', async (key, expected) => {
+    const { edit, script } = open();
+    const editor = edit();
+    await Promise.resolve();
+    editor.view.focus();
+    script.doc.transact(() => new Pen(script).rewrite([{ id: 'c', element: 'action', runs: [{ text: 'Hers' }] }]));
+    expect(text(editor)).toBe('Hers / ');
+    editor.commands.setTextSelection(5);
+    editor.commands.command(({ state, dispatch }) => (key === 'Enter' ? enterCommand : tabCommand)(FEATURE_PROFILE)(state, dispatch));
+    expect(script.lines.map((line) => `${line.element}: ${line.runs.map((run) => run.text).join('')}`).join(' / ')).toBe(expected);
+    expect(editor.state.doc.childCount).toBe(2);
+  });
+
+  it('makes two lines of it when Enter is pressed in it', async () => {
+    const { edit, script } = open();
+    const editor = edit();
+    await Promise.resolve();
+    editor.view.focus();
+    editor.commands.command(({ state, dispatch }) => enterCommand(FEATURE_PROFILE)(state, dispatch));
+    expect(script.lines).toHaveLength(2);
+    expect(editor.state.doc.childCount).toBe(2);
   });
 
   it('stays in step when its plugins are put together again, as React does', async () => {

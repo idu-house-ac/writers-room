@@ -332,11 +332,13 @@ check 'the app runs, and visitors reach it' eval 'app_is_up && said "The site is
 
 part 'A backup with a script that the installed version cannot convert'
 BEFORE=$(titles)
-other_backup unconverted.dump 'update project_docs set format = 1'
+other_backup unconverted.dump "update project_docs set format = 1; delete from backup_runs;
+  insert into backup_runs (finished_at, ok, kind, message) values (now(), false, 'check', 'on another server')"
 wr RESTORE restore "$WORK/unconverted.dump"
 check 'is live all the same' eval 'is "$STATUS $(titles)" "0 $BEFORE" && app_is_up'
 check 'and says which one cannot be opened' eval 'said "could not be converted to the version that is installed" && said "  First script"'
 check 'but not in the log, which is made to be sent to somebody' eval '! grep -rq "First script" "$SERVER/logs"'
+check 'what was checked on another server does not come along' is "$(sql "select count(*) > 0 and bool_and(coalesce(message, '') <> 'on another server') from backup_runs")" t
 
 part 'No room for a backup of the present state'
 sed -i 's/^_is_room() {$/&\n  REASON="The disk is nearly full." \&\& return 1/' "$SERVER/deploy/backup/backup.sh"
@@ -359,6 +361,22 @@ echo yes >&8
 wait "$!"
 exec 8>&-
 check 'the only copy is not among what goes' is "$(psql_in postgres -c "select string_agg(datname, ' ') from pg_database where datname like 'writers_room_before_202601%'")" writers_room_before_20260101_000000
+
+part 'A damaged spot on the disk, of all places in the list of the tables'
+GOOD=$(newest)
+write 'In no backup'
+INDEX=$(sql "select pg_relation_filepath('pg_class_relname_nsp_index')")
+sql checkpoint
+docker exec -u root "$(container db)" sh -c "for page in 1 2 3; do dd if=/dev/urandom of=\"\$PGDATA/$INDEX\" bs=8192 seek=\$page count=1 conv=notrunc; done; sync" 2>/dev/null
+docker restart "$(container db)" >/dev/null
+soon 60 psql_in postgres -c 'select 1' >/dev/null
+wr '' backup
+check 'no backup can be made, and the reason is the true one' eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
+wr $'RESTORE\nyes' restore "$GOOD"
+check 'a restore asks whether to go on without one' said 'Restore without a backup of the present state?'
+check 'and brings the site back' eval 'is "$STATUS" 0 && app_is_up'
+check 'it says where the damaged data are, and that there is no file of them' eval 'said "a part of it is damaged on the disk" && said "There is no backup file of it"'
+check 'they are never cleared away' is "$(psql_in postgres -c "select shobj_description(oid, 'pg_database') from pg_database where datname = '$(kept)'")" 'There is no backup file of this one.'
 
 part 'Every night one, whatever the clock does'
 cat >"$WORK/shim/date" <<'EOF'

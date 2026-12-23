@@ -146,7 +146,7 @@ Something has happened:
 
 - `The update was taken back.` The new version did not start. The site is running with the version from before, and nothing is lost. If the lines above it name something that you can put right, such as a full disk, do that and start the update again. If not, [send the file](#sending-a-file-from-the-server) that is named there, and wait for a corrected version.
 - `The newest version is running, but the app has stopped by itself and was started again.` The site is open, and what was written is stored, but it can stop again at any time. [Send the file](#sending-a-file-from-the-server) that is named there.
-- `somebody has already written something in the new version`: the last update was cut off, for example because the server restarted, and the site was open again in the meantime. Going back would lose what was written since, so the new version stays. If the lines after that say `It works now, with everything that was written.`, all is well. If not, do what stands there.
+- `somebody has already written something in the new version`: the last update was cut off, for example because the server restarted, and the site was open again in the meantime. Going back would lose what was written since, so the new version stays. It also stays if you read `the backup from before the update cannot be used any more`: then there is nothing to go back to. If the lines after that say `It works now, with everything that was written.`, all is well. If not, do what stands there.
 - `The site opens, but something is wrong with it:` What it is stands behind that. If you cannot put it right yourself, [send the file](#sending-a-file-from-the-server) that is named there.
 - `The site is not running at the moment.` Do what stands under it. If that does not help, go on with [The site does not work](#the-site-does-not-work).
 
@@ -397,7 +397,7 @@ Wait a minute and load the page again. If the warning stays, the ports 80 and 44
 
 ### The disk is nearly full
 
-The app tells its Owners when more than 80% of the disk is in use, and `./writers-room status` shows how much is free. An update needs about 2 GB, and more if the database is large; it looks first and says how much.
+The app tells its Owners when more than 80% of the disk is in use, and `./writers-room status` shows how much is free. An update needs about 3 GB on a server with a disk of 40 GB, and more on a larger one (a twentieth of the disk always stays free) or if the database is large; it looks first and says how much.
 
 1. Remove what Docker has left behind. Nothing that is in use is touched.
 

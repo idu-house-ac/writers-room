@@ -1,6 +1,6 @@
 // The page changes while somebody is working in it, because colleagues write. This keeps the place that
 // is being looked at where it is on the screen, and the caret where this person has just put it.
-import { Plugin } from '@tiptap/pm/state';
+import { Plugin, type EditorState } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { allLines, findLine } from './sync/lines';
 
@@ -17,6 +17,9 @@ export function hearCaret(view: EditorView): void {
 /** What somebody does that the editor answers from the caret or the selection that it knows. */
 const ACTIONS = ['mousedown', 'keydown', 'beforeinput', 'copy', 'cut', 'paste', 'dragstart'] as const;
 
+/** Whether the caret is at the start of the first line. */
+const isAtTop = ({ selection: { empty, head } }: EditorState) => empty && head === 1;
+
 /**
  * The same goes for what this person does next. When the page is busy for a moment, an arrow key and a
  * letter arrive together. Without this the letter would replace the lines that were selected before.
@@ -31,7 +34,20 @@ export function hearCaretPlugin(): Plugin {
       };
       // On the document, before anything else: the buttons next to the text go by the selection as well.
       for (const action of ACTIONS) ownerDocument.addEventListener(action, hear, true);
-      return { destroy: () => ACTIONS.forEach((action) => ownerDocument.removeEventListener(action, hear, true)) };
+      return {
+        /**
+         * When lines come in front of the first one, while the mouse has put the caret at its start, Chrome (159)
+         * says that the caret is still in its line, but types in the one that is the first now. The editor sees
+         * nothing to do then. Putting the caret where it says that it is makes both the same.
+         */
+        update(_view, before) {
+          const { $head, empty } = view.state.selection;
+          if (!isAtTop(before) || !empty || $head.parentOffset || !$head.index(0) || view.composing || !view.hasFocus()) return;
+          const caret = ownerDocument.getSelection();
+          if (caret?.anchorNode) caret.collapse(caret.anchorNode, caret.anchorOffset);
+        },
+        destroy: () => ACTIONS.forEach((action) => ownerDocument.removeEventListener(action, hear, true)),
+      };
     },
   });
 }

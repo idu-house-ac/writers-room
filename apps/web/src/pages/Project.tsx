@@ -4,6 +4,7 @@ import { can, ROLE_LABELS, type ProjectDetail, type Role } from '@writers-room/s
 import { api, ApiError, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { LostScript, isOnServer, lostScripts, type Lost } from '../components/LostScript';
 import { strayCopies } from '../editor/browserCopy';
 import { OpenScript, unsentWords, type Notice } from '../editor/collab';
 import { EditorScreen } from '../editor/EditorScreen';
@@ -18,11 +19,13 @@ interface LeftWords {
 
 /**
  * Whoever may not open a project does not keep a copy of its script in this browser, apart from words
- * of their own that the server never got. Those can be copied first.
+ * of their own that the server never got. Those can be copied first. When the server has another script
+ * now, because a backup was put back, nobody knows whether it is the last copy. Then it stays.
  */
 async function clearCopies(projectId: string, by: string): Promise<LeftWords | null> {
   const mine: { words: string; remove: () => void }[] = [];
   for (const copy of await strayCopies(projectId, '')) {
+    if (!copy.old && !(await isOnServer(projectId, copy.edition))) continue;
     const words = unsentWords(copy, by);
     if (words) mine.push({ words, remove: copy.remove });
     // What somebody else has written here, or an earlier version of Writers Room had stored, is not lost without a word.
@@ -39,6 +42,7 @@ export function ProjectPage() {
   const [opened, setOpened] = useState<{ project: ProjectDetail; script: OpenScript } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [left, setLeft] = useState<LeftWords | null>(null);
+  const [lost, setLost] = useState<Lost[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   /** Goes up when the script has to be opened anew. */
   const [round, setRound] = useState(0);
@@ -51,6 +55,7 @@ export function ProjectPage() {
     let script: OpenScript | null = null;
     setError(null);
     setLeft(null);
+    setLost([]);
     void (async () => {
       try {
         const project = await loadProject(id);
@@ -65,7 +70,9 @@ export function ProjectPage() {
         else {
           const gone = err instanceof ApiError && err.status === 404;
           setError(gone ? 'This project does not exist or you are not a member of it.' : errorMessage(err));
-          if (gone && me.current) void clearCopies(id, me.current.id).then((words) => current && setLeft(words));
+          if (!gone || !me.current) return;
+          void clearCopies(id, me.current.id).then((words) => current && setLeft(words), console.error);
+          void lostScripts(id, me.current.email).then((found) => current && setLost(found), console.error);
         }
       }
     })();
@@ -81,7 +88,7 @@ export function ProjectPage() {
   if (error) {
     return (
       <main className="page" style={{ maxWidth: 720 }}>
-        <p className="notice notice-error">{error}</p>
+        {lost.length ? lost.map((script, i) => <LostScript {...script} key={i} />) : <p className="notice notice-error">{error}</p>}
         {left && (
           <>
             <p style={{ marginTop: 16 }}>This browser has words of yours that may never have reached the server. Copy them if you want to keep them.</p>
@@ -164,6 +171,16 @@ function OpenProject(props: {
     };
   }, [refusal, script, tell]);
 
+  if (refusal === 'not-in-backup') {
+    return (
+      <main className="page" style={{ maxWidth: 720 }}>
+        <LostScript project={project} lines={script.script.version()} remove={() => script.forget()} />
+        <p style={{ marginTop: 16 }}>
+          <Link to="/">Back to projects</Link>
+        </p>
+      </main>
+    );
+  }
   if (refusal === 'no-access') {
     const words = script.unsent();
     return (

@@ -140,6 +140,8 @@ room_to_go_back() { [ "$(free_mb)" -ge 50 ] || use_spare; }
 # What a program says when Docker goes away while it is at work, and what a step can then find when it is repeated.
 DOCKER_AWAY='onnect to the Docker daemon|onnect to the docker API|error during connect|EOF|connection reset|broken pipe|context canceled|shutting down'
 DOCKER_CONFUSED='has no healthcheck configured|already in use by container|No such container|is not running'
+# A port can stay taken for a moment after the container that had it is gone.
+PORT_TAKEN='address already in use|port is already allocated'
 
 # docker_says <docker command>...: prints what Docker answers. 0 = an answer, 1 = there is no such thing. "No answer" must
 # never be taken for "there is none", or an existing site would be treated like a new one. So as long as Docker does not
@@ -173,7 +175,7 @@ listen_for_silence() {
 docker_is_back() { docker_says version --format '{{.Server.Version}}' >/dev/null; }
 
 # steady <command>...: like quiet, for steps that can simply be done again. If Docker went away in the middle of it, for
-# example because Ubuntu has just renewed it, wait until it is back and repeat the step.
+# example because Ubuntu has just renewed it, wait until it is back and repeat the step. Also if a port is taken.
 steady() {
   local result
   for _ in 1 2 3; do
@@ -181,8 +183,8 @@ steady() {
     quiet "$@"
     result=$?
     [ "$result" != 0 ] || return 0
-    [[ $(log_since) =~ $DOCKER_AWAY|$DOCKER_CONFUSED ]] || return "$result"
-    note 'Docker was interrupted in this step. Once more.'
+    [[ $(log_since) =~ $DOCKER_AWAY|$DOCKER_CONFUSED|$PORT_TAKEN ]] || return "$result"
+    note 'Docker could not finish this step. Once more.'
     docker_is_back
     sleep 2 # what was running comes back by itself
     clear_half_made

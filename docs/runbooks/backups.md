@@ -160,7 +160,7 @@ This puts the whole site back to the moment of the backup, for everybody. What w
 
 5. You see `Done. The site is running with the backup from` and the date.
 
-6. Look whether something new is missing. A project that did not exist yet when the backup was made is not there any more. It is in the backup that was made just before the restore, and only there.
+6. Look whether something new is missing. A project that did not exist yet when the backup was made is not there any more. It is in the backup that was made just before the restore. The browsers of the people who had it open still have its script, too: their list of projects says so, and there they can make a new project with it. Somebody who joined a project after the backup was made has to be invited again.
 
 7. Look at who has access. Everybody signs in again, with the password they had at that time. Accounts and members that you have removed since then are there again: open each project, click **Share**, and remove them once more.
 
@@ -228,7 +228,7 @@ For the case that the server is lost. You need one backup file: on your Mac, or 
    ./writers-room restore backups/FILE
    ```
 
-4. Type `RESTORE`, wait for `Done.`, and open the site. Everybody signs in with the address and password from before, you too. The line `BOOTSTRAP_OWNER_PASSWORD` in the settings file is not used any more; delete it.
+4. Type `RESTORE`, wait for `Done.`, and open the site. Everybody signs in with the address and password from before, you too. What was written after the backup may still be in people's browsers, if the site has the same web address as before: ask everybody to open the scripts they worked on last, on the computer they used. What is newer there is then in the History of the script. If a whole project is missing, their list of projects offers to make a new one with its script. The line `BOOTSTRAP_OWNER_PASSWORD` in the settings file is not used any more; delete it.
 
 5. Make the first backup of the new server. If you have a second place, it is copied there by itself. The copies of the old server stay there as well, marked "from another server" in the list.
 

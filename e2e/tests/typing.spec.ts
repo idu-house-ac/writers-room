@@ -60,6 +60,43 @@ test('Undo and Redo also work while the keyboard is on a button', async ({ room 
   await ben.reads(written);
 });
 
+test('Undo in a field never goes on into the script', async ({ room }) => {
+  const { olive, ben } = await room();
+  const { page } = olive;
+  const { keyboard } = page;
+  await olive.click('Rain. Tomas drags');
+  const words = [' He waits.', ' Nobody comes.', ' He sits down.'];
+  for (const step of words) {
+    await olive.type(step);
+    await page.waitForTimeout(700);
+  }
+  const written = SCRIPT.map((line) => (line.startsWith('action: Rain.') ? line + words.join('') : line));
+  await ben.reads(written);
+
+  const comment = page.getByPlaceholder('Comment on this selection.');
+  const find = page.getByRole('textbox', { name: 'Find' });
+  await olive.select('awning', 'Rain.');
+  await keyboard.press('ControlOrMeta+Alt+m');
+  for (const field of [comment, find]) {
+    if (field === find) await keyboard.press('ControlOrMeta+f');
+    await expect(field).toBeFocused();
+    await olive.type('chair');
+    // Far more often than there is something to take back in here.
+    for (let i = 0; i < 12; i++) await keyboard.press('ControlOrMeta+z');
+    await expect(field).toHaveValue('');
+    for (let i = 0; i < 12; i++) await keyboard.press('ControlOrMeta+Shift+z');
+    await expect(field).toHaveValue('chair');
+    await expect(field).toBeFocused();
+    await page.waitForTimeout(300);
+    await ben.reads(written);
+  }
+
+  // In the script it takes back what was written there.
+  await olive.click('Rain. Tomas drags');
+  await keyboard.press('ControlOrMeta+z');
+  await ben.reads(written.map((line) => line.replace(' He sits down.', '')));
+});
+
 test('a key that follows an arrow key or a click at once does not touch what was selected before', async ({ room }) => {
   const { olive, ben } = await room();
   const { page } = olive;

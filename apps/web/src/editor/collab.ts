@@ -2,12 +2,13 @@
 // in this browser. It knows what can be said about them: "Saved" only when the server has stored
 // everything that was written here.
 import * as Y from 'yjs';
-import { HocuspocusProvider } from '@hocuspocus/provider';
+import type { HocuspocusProvider } from '@hocuspocus/provider';
 import type { EditorView } from '@tiptap/pm/view';
 import { can, getProfile, shownText, type CurrentUser, type FormatProfileId, type LiveHello, type LiveMark, type LiveMessage, type LiveRefusal, type ProjectDetail, type Role } from '@writers-room/shared';
 import { SCRIPT_FORMAT, ScriptDoc, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { api } from '../api';
 import { BrowserCopy, strayCopies, type StrayCopy } from './browserCopy';
+import { PatientProvider } from './patience';
 import type { Presence } from './presence';
 import { hearCaret, keepSteady } from './steady';
 import { ScriptBinding } from './sync/binding';
@@ -59,8 +60,10 @@ const CONNECT_AGAIN = { maxDelay: TRY_AGAIN_MS };
 const SILENT_MS = 30_000;
 /** While somebody is typing, the server is told this often how far they are. */
 const MARK_MS = 400;
+/** After this long, a page that is being closed is gone, and what was written in it is in this browser. */
+const CLOSING_MS = 1_000;
 
-const REFUSALS: Record<LiveRefusal, true> = { 'update-required': true, 'other-edition': true, 'not-converted': true, 'signed-out': true, 'no-access': true };
+const REFUSALS: Record<LiveRefusal, true> = { 'update-required': true, 'other-edition': true, 'not-in-backup': true, 'not-converted': true, 'signed-out': true, 'no-access': true };
 
 const collabUrl = (): string => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`;
 
@@ -88,13 +91,19 @@ function linesWith(script: ScriptDoc, format: FormatProfileId, letters: (client:
     .join('\n');
 }
 
-/** The lines in a copy with words of this person that the server may not have. */
-export function unsentWords({ update, unsent }: StrayCopy, by: string): string {
-  const stored = new Map(unsent.flatMap((note) => (note.by === by ? note.stored : [])));
-  if (!stored.size) return '';
+function scriptIn({ update }: StrayCopy): ScriptDoc {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, update);
-  return linesWith(new ScriptDoc(doc), 'feature', (client, end) => end > (stored.get(client) ?? Infinity));
+  return new ScriptDoc(doc);
+}
+
+/** The whole script of a copy. */
+export const linesIn = (copy: StrayCopy): ScriptLine[] => scriptIn(copy).version();
+
+/** The lines in a copy with words of this person that the server may not have. */
+export function unsentWords(copy: StrayCopy, by: string): string {
+  const stored = new Map(copy.unsent.flatMap((note) => (note.by === by ? note.stored : [])));
+  return stored.size ? linesWith(scriptIn(copy), 'feature', (client, end) => end > (stored.get(client) ?? Infinity)) : '';
 }
 
 interface Away {
@@ -171,31 +180,35 @@ export class OpenScript {
     // Until the server answers, this page does not know what others have written since.
     if (this.inCopy) this.away ??= { since: Date.now(), base: this.script.version() };
     const hello: LiveHello = { v: SCRIPT_FORMAT, edition: project.edition };
-    this.provider = new HocuspocusProvider({
-      url: collabUrl(),
-      ...CONNECT_AGAIN,
-      name: project.id,
-      document: doc,
-      // Who this is, the server knows from the session cookie.
-      token: JSON.stringify(hello),
-      onStatus: ({ status }) => {
-        if (status !== 'connected') this.expectWord(status === 'connecting');
-        this.onStatus(status === 'connected');
+    this.provider = new PatientProvider(
+      {
+        url: collabUrl(),
+        ...CONNECT_AGAIN,
+        name: project.id,
+        document: doc,
+        // Who this is, the server knows from the session cookie.
+        token: JSON.stringify(hello),
+        onStatus: ({ status }) => {
+          if (status !== 'connected') this.expectWord(status === 'connecting');
+          this.onStatus(status === 'connected');
+        },
+        onMessage: () => {
+          this.heard = Date.now();
+          this.expectWord(false);
+        },
+        onSynced: () => this.onSynced(),
+        onClose: () => this.onDropped(),
+        onAuthenticationFailed: ({ reason }) => this.onRefused(reason),
+        onStateless: ({ payload }) => this.onMessage(payload),
       },
-      onMessage: () => {
-        this.heard = Date.now();
-        this.expectWord(false);
-      },
-      onSynced: () => this.onSynced(),
-      onClose: () => this.onDropped(),
-      onAuthenticationFailed: ({ reason }) => this.onRefused(reason),
-      onStateless: ({ payload }) => this.onMessage(payload),
-    });
+      () => this.binding.composing,
+    );
     this.introduce();
     doc.on('update', this.onUpdate);
     window.addEventListener('online', this.refresh);
     window.addEventListener('offline', this.refresh);
     window.addEventListener('pageshow', this.introduce);
+    window.addEventListener('focus', this.onReturn);
     window.addEventListener('beforeunload', this.onLeave);
     this.later(SLOW_MS, () => {
       this.slow = !this.everSynced;
@@ -208,6 +221,7 @@ export class OpenScript {
     let doc = new Y.Doc();
     let open: OpenScript | null = null;
     let copy = await BrowserCopy.open(project.id, project.edition, doc, () => open?.refresh());
+    void copy?.belongsTo(project, user.email);
     let held: OpenScript['held'] = null;
     if (copy?.hadPending && !can(project.myRole, 'edit')) {
       held = { copy, doc };
@@ -310,6 +324,7 @@ export class OpenScript {
     this.marks = [];
     this.mark();
     this.refresh();
+    void this.takeOver();
     void this.compare();
     void this.sendStrays();
     void this.lookIntoHeld();
@@ -451,6 +466,20 @@ export class OpenScript {
     return linesWith(script, this.project.formatProfile, (client, end) => script.isOwn(client) && end > (sent.get(client) ?? 0));
   }
 
+  /** What another page in this browser had not sent when it was closed goes in with what is written here. */
+  private async takeOver(): Promise<void> {
+    if (!can(this.role, 'edit') || !(await this.copy?.takeOver().catch(() => false))) return;
+    // With a number of their own: when the server answers to it, it has them. Then the note of that page goes away, too.
+    this.inherited = true;
+    this.noted = null;
+    this.changes++;
+    this.mark();
+    this.refresh();
+  }
+
+  /** Somebody comes back to this page, perhaps because they have closed another one. That takes a moment. */
+  private readonly onReturn = (): void => this.later(CLOSING_MS, () => this.synced && void this.takeOver());
+
   /** Keep a version of what this person had, for everybody to look up in History. */
   private async keep(lines: readonly ScriptLine[]): Promise<boolean> {
     return (await api<{ kept: boolean }>(`/projects/${this.project.id}/snapshots/own`, { method: 'POST', body: { lines } })).kept;
@@ -497,15 +526,14 @@ export class OpenScript {
     if (this.lookedForStrays || !can(this.role, 'edit')) return;
     this.lookedForStrays = true;
     const kept = new Set<string>();
-    for (const { old, update, remove } of await strayCopies(this.project.id, this.project.edition)) {
+    for (const copy of await strayCopies(this.project.id, this.project.edition)) {
+      const { old, update, remove } = copy;
       try {
         if (old) {
           const answer = await api<{ kept: boolean }>(`/projects/${this.project.id}/snapshots/old-copy`, { method: 'POST', body: { update: base64(update) } });
           if (answer.kept) kept.add('This browser had words that never reached the server. They are in History as a version of their own.');
         } else if (!Y.snapshotContainsUpdate(Y.snapshot(this.doc), update)) {
-          const doc = new Y.Doc();
-          Y.applyUpdate(doc, update);
-          if (await this.keep(new ScriptDoc(doc).version())) kept.add('This script was put back from a backup. What this browser had of it is in History as a version of its own.');
+          if (await this.keep(linesIn(copy))) kept.add('This script was put back from a backup. What this browser had of it is in History as a version of its own.');
         }
         remove();
       } catch (error) {
@@ -554,6 +582,7 @@ export class OpenScript {
   /** The script has been left. What the server does not have yet is still sent, however long that takes. */
   destroy(): void {
     this.listeners.clear();
+    window.removeEventListener('focus', this.onReturn);
     if (!this.sending) return this.close();
     window.removeEventListener('pageshow', this.introduce);
     this.provider.awareness!.setLocalState(null);

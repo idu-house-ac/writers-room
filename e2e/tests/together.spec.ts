@@ -160,6 +160,45 @@ test('clicks, arrow keys and the mouse do what they should while a colleague is 
   await ben.reads(expected);
 });
 
+test('letters that take several keys stay whole while a colleague types in the same line', async ({ room }) => {
+  const { olive, ben } = await room();
+  const input = await ben.page.context().newCDPSession(ben.page);
+  /** What the browser shows key by key, and what comes out in the end. */
+  const compose = async (steps: string[], result: string) => {
+    for (const text of steps) {
+      await input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+      await ben.page.waitForTimeout(90);
+    }
+    await input.send('Input.insertText', { text: result });
+  };
+  const words = 'Rain. Tomas drags a chair under the awning.';
+  await olive.click(words, 'start');
+  await ben.click(words);
+  let typing = true;
+  // She writes the words in front of his anew, letter by letter.
+  const colleague = (async () => {
+    for (let at = 0; typing; at = (at + 1) % words.length) {
+      if (!at) await olive.page.keyboard.press('Home');
+      await olive.page.keyboard.press('Delete', { delay: 20 });
+      await olive.type(words[at]!);
+    }
+  })();
+  const times = 4;
+  for (let i = 0; i < times; i++) {
+    await ben.type(' A caf');
+    await compose(['´'], 'é');
+    await ben.type(', ');
+    // A Japanese word is chosen from what its sound can mean, and on phones every word grows like this.
+    await compose(['k', 'こ', 'こn', 'こん', 'こんb', 'こんば', 'こんばん'], '今晩');
+    await ben.type('.');
+  }
+  typing = false;
+  await colleague;
+  const expected = SCRIPT.map((line) => (line.endsWith(words) ? line + ' A café, 今晩.'.repeat(times) : line));
+  await ben.reads(expected);
+  await olive.reads(expected);
+});
+
 test('the first line on the screen stays where it is while a colleague writes further up', async ({ room }) => {
   const long = Array.from({ length: 12 }, (_, i) => [...SCRIPT, `action: Part ${i + 1} ends here.`]).flat();
   const { olive, ben } = await room({ script: long });

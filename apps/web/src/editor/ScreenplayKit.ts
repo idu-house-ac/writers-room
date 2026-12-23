@@ -67,12 +67,13 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
       new Plugin({
         props: {
           handleDOMEvents: {
-            // Undo in the browser's own menu, or by shaking a phone.
+            // Undo in the browser's own menu, or by shaking a phone. It also comes when somebody has taken back
+            // everything in a text field and goes on: some browsers have one list of steps for the whole page.
             beforeinput(view, event) {
               const back = event.inputType === 'historyUndo';
               if (!back && event.inputType !== 'historyRedo') return false;
               event.preventDefault();
-              if (view.editable) undo[back ? 'undo' : 'redo'](view.state);
+              if (view.editable && view.hasFocus()) undo[back ? 'undo' : 'redo'](view.state);
               return true;
             },
           },

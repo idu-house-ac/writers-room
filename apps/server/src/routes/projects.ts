@@ -23,6 +23,7 @@ import { requireUser } from '../plugins/auth';
 import { getRole, requireAction } from '../permissions';
 import { findUserByEmail, normaliseEmail } from '../users';
 import { notify } from './comments';
+import { LARGE, linesSchema } from './snapshots';
 
 const INVITE_DAYS = 7;
 
@@ -190,16 +191,26 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     return { projects: rows.map(toSummary) };
   });
 
-  app.post('/projects', async (request, reply) => {
+  // With a script that somebody still has in their browser and a backup that was put back does not have.
+  app.post('/projects', LARGE, async (request, reply) => {
     const user = requireUser(request);
-    const body = parseBody(z.object({ title: titleSchema, formatProfile: z.enum(FORMAT_PROFILES) }), request.body);
+    const { lines, ...project } = parseBody(z.object({ title: titleSchema, formatProfile: z.enum(FORMAT_PROFILES), lines: linesSchema.optional() }), request.body);
     reply.code(201);
-    return { project: await createProject(ctx, user.id, body) };
+    return { project: await createProject(ctx, user.id, project, lines) };
   });
 
   app.get<IdParams>('/projects/:id', async (request) => {
     const user = requireUser(request);
     return { project: await loadProject(ctx.db, request.params.id, user.id) };
+  });
+
+  // For a browser that has a copy of a script and hears that there is no such project: was somebody removed, or was
+  // a backup put back that does not have it? Only members ever learn an edition, so this gives nothing away.
+  app.get<{ Params: { id: string; editionId: string } }>('/projects/:id/editions/:editionId', async (request) => {
+    requireUser(request);
+    const { id, editionId } = request.params;
+    const { rowCount } = await ctx.db.query('select from project_docs where project_id = $1 and edition = $2', [id, editionId]);
+    return { current: Boolean(rowCount) };
   });
 
   app.patch<IdParams>('/projects/:id', async (request) => {

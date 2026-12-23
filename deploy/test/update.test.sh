@@ -452,6 +452,19 @@ check 'the port in the way is named' said "Another program on this server uses p
 check 'and has gone back by itself' said 'The site is running again, with the settings from before your change.'
 check 'which is true' site_works
 
+part 'The same, but that program is in the way only for a moment'
+touch "$WORK/now"
+# in_vain: the log of this change, once the port was asked for in vain.
+in_vain() { find "$SERVER/logs" -name 'settings-*' -newer "$WORK/now" -exec grep -lE 'address already in use|port is already allocated' {} +; }
+(for _ in $(seq 1 3000); do [ -z "$(in_vain)" ] || break; sleep 0.1; done; docker rm -f "$PROJECT-busy") >/dev/null 2>&1 &
+wr settings
+wait "$!"
+check 'the program was in the way' [ -n "$(in_vain)" ]
+check 'it ends well all the same' is "$STATUS" 0
+check 'nobody hears of the port' quietly 'Another program'
+check 'the site works' site_works
+check 'also at that port' eval 'curl -s -o /dev/null -w "%{redirect_url}" "http://localhost:$BUSY/" | grep -q "^https://localhost"'
+
 part 'The app runs, but cannot store anything, and nobody has changed a setting'
 cp -p "$SERVER/.writers-room/last-good.env" "$SERVER/.env"
 broken 4 ill | docker build -q -t "$PROJECT-app:latest" --label "org.opencontainers.image.revision=$(commit)" -f - "$GITHUB" >/dev/null

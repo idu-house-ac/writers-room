@@ -38,6 +38,15 @@ describe('projects dashboard', () => {
     expect((await patch(`/api/projects/${projectId}`, stranger.cookie, { title: 'x' })).statusCode).toBe(404);
   });
 
+  it('tells whoever knows the edition of a script whether it is still that one, and nobody anything else', async () => {
+    const { edition } = (await get(`/api/projects/${projectId}`, owner.cookie)).json().project;
+    const current = async (id: string, edition: string) => (await get(`/api/projects/${id}/editions/${edition}`, stranger.cookie)).json();
+    expect(await current(projectId, edition)).toEqual({ current: true });
+    expect(await current(projectId, crypto.randomUUID())).toEqual({ current: false });
+    expect(await current(crypto.randomUUID(), edition)).toEqual({ current: false });
+    expect((await get(`/api/projects/${projectId}/editions/${edition}`, '')).statusCode).toBe(401);
+  });
+
   it('validates new projects', async () => {
     expect((await post('/api/projects', owner.cookie, { title: '', formatProfile: 'feature' })).statusCode).toBe(400);
     expect((await post('/api/projects', owner.cookie, { title: 'x', formatProfile: 'stage_play' })).statusCode).toBe(400);
@@ -218,6 +227,20 @@ describe('scripts of projects', () => {
     const project = await createProject(ctx, owner.cookie, 'Fresh');
     expect(project).toMatchObject({ pageCount: 0, invites: [], edition: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(await storedText(ctx, project.id)).toBe('');
+  });
+
+  it('can come from a browser that still has one after a backup was put back', async () => {
+    const lines = [
+      { id: 'one', element: 'sceneHeading', runs: [{ text: 'int. kitchen - day' }] },
+      { id: 'two', element: 'action', runs: [{ text: 'It ' }, { text: 'rains.', marks: ['bold'] }], ids: [[5, 0, 9]] },
+      { id: 'two', element: 'action', runs: [] },
+    ];
+    const made = await post('/api/projects', stranger.cookie, { title: 'Night Shift', formatProfile: 'feature', lines });
+    expect([made.statusCode, made.json().project.pageCount]).toEqual([201, 1]);
+    expect((await ctx.live.read(made.json().project.id)).lines).toMatchObject([lines[0], { id: 'two', element: 'action', runs: lines[1]!.runs }]);
+    for (const wrong of [[{ id: 'one', element: 'song', runs: [] }], [{ element: 'action' }], 'text']) {
+      expect((await post('/api/projects', stranger.cookie, { title: 'Night Shift', formatProfile: 'feature', lines: wrong })).statusCode).toBe(400);
+    }
   });
 
   it('are copied as they read right now, without their history', async () => {

@@ -20,9 +20,10 @@ const lineSchema = z.object({
   runs: z.array(z.object({ text: z.string().min(1), marks: z.array(z.enum(MARKS)).optional() })),
   ids: z.array(z.tuple([count, count, count])).optional(),
 }) satisfies z.ZodType<ScriptLine>;
+export const linesSchema = z.array(lineSchema).max(100_000);
 
 /** What a browser had without a connection can be a whole script: about 1 MB for a feature. */
-const LARGE = { bodyLimit: 16 * 1024 * 1024 };
+export const LARGE = { bodyLimit: 16 * 1024 * 1024 };
 
 export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Keep what somebody had written as a version of its own. Says whether it is not the script as it is now anyway. */
@@ -64,7 +65,7 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post<P>('/projects/:id/snapshots/own', LARGE, async (request) => {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'edit');
-    const { lines } = parseBody(z.object({ lines: z.array(lineSchema).max(100_000) }), request.body);
+    const { lines } = parseBody(z.object({ lines: linesSchema }), request.body);
     return { kept: await keepOwn(request.params.id, user.id, lines) };
   });
 

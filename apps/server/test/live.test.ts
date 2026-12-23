@@ -43,13 +43,18 @@ describe('who is let in', () => {
   it('nobody without a session, without a role in the project, or for a project that is not there', async () => {
     expect((await open(null)).refused).toBe('signed-out');
     expect((await open(stranger)).refused).toBe('no-access');
-    expect((await open(owner, { name: crypto.randomUUID() })).refused).toBe('no-access');
-    expect((await open(owner, { name: 'something' })).refused).toBe('no-access');
+    expect((await open(owner, { name: 'something' })).refused).toBe('not-in-backup');
+  });
+
+  it('nobody is told that they were removed when a backup was put back that does not have them, or the project', async () => {
+    const before = { v: SCRIPT_FORMAT, edition: crypto.randomUUID() };
+    expect((await open(stranger, { hello: before })).refused).toBe('not-in-backup');
+    expect((await open(owner, { name: crypto.randomUUID() })).refused).toBe('not-in-backup');
   });
 
   it('the same id in capitals is not a second script', async () => {
     const page = await open(owner, { name: project.id.toUpperCase() });
-    expect(page.refused).toBe('no-access');
+    expect(page.refused).toBe('not-in-backup');
     expect(page.synced).toBe(0);
   });
 
@@ -290,6 +295,22 @@ describe('ending somebody’s access', () => {
     await until('the page hears it', () => page.heard('ended').length);
     expect(page.heard('ended')).toEqual([{ type: 'ended', reason: 'no-access' }]);
     await until('the connection is closed', () => page.closed.length);
+    await addMember(ctx, project.id, writer.id, 'writer');
+  });
+
+  it('a page hears it when the project is gone, or this person, because a backup was put back', async () => {
+    const lost = await createProject(ctx, owner.cookie, 'Newer than the backup');
+    const [here, there] = [await openPage(ctx, owner.cookie, lost), await open(writer)];
+    pages.push(here);
+    await ctx.db.query('delete from projects where id = $1', [lost.id]);
+    await ctx.db.query('delete from project_members where user_id = $1', [writer.id]);
+    await ctx.db.query('update project_docs set edition = gen_random_uuid() where project_id = $1', [project.id]);
+    await ctx.live.recheck();
+    for (const page of [here, there]) {
+      await until('the page hears it', () => page.heard('ended').length);
+      expect(page.heard('ended')).toEqual([{ type: 'ended', reason: 'not-in-backup' }]);
+    }
+    await ctx.db.query('update project_docs set edition = $2 where project_id = $1', [project.id, project.edition]);
     await addMember(ctx, project.id, writer.id, 'writer');
   });
 

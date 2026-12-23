@@ -46,6 +46,8 @@ import { allLines, changedWindow, findLine, lineAt, nodeRuns, positionOf, textNo
 /** What the binding needs of an editor; ProseMirror's EditorView has all of it. */
 export interface Host {
   readonly state: EditorState;
+  /** The browser is in the middle of a letter, see `PatientProvider`. */
+  readonly composing?: boolean;
   dispatch(tr: Transaction): void;
   hasFocus(): boolean;
 }
@@ -136,6 +138,10 @@ export class ScriptBinding {
 
   now(): number {
     return (this.options.now ?? Date.now)();
+  }
+
+  get composing(): boolean {
+    return Boolean(this.host?.composing);
   }
 
   /** Fill an editor and keep it up to date. The one before it, if there was one, is let go. */

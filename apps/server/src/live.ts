@@ -116,6 +116,12 @@ function readJson<T>(schema: z.ZodType<T>, text: string): T | null {
   }
 }
 
+/**
+ * Why somebody who is not in a project does not get in. Only members learn the edition of a script. So when a
+ * page knows another one, a backup was put back, and nobody has removed this person.
+ */
+const notHere = (known: string, edition: string | null): LiveRefusal => (known === edition ? 'no-access' : 'not-in-backup');
+
 /** The page finds the reason in the refusal of its connection. */
 const refuse = (reason: LiveRefusal): Error => Object.assign(new Error(), { reason });
 
@@ -204,14 +210,14 @@ export class LiveScripts {
       `select u.id, u.name, u.email, u.avatar_url as "avatarUrl", u.colour, m.role, d.format, d.edition
          from sessions s join users u on u.id = s.user_id
          left join project_members m on m.user_id = u.id and m.project_id = $2
-         left join project_docs d on d.project_id = m.project_id
+         left join project_docs d on d.project_id = $2
         where s.id = $1 and s.expires_at > now()`,
       // The name of the shared document. The same id written in another way would be another document.
       [sessionId, isId(projectId) ? projectId : null],
     );
     if (!rows[0]) throw refuse('signed-out');
     const { role, edition, format, ...user } = rows[0];
-    if (!role) throw refuse('no-access');
+    if (!role) throw refuse(notHere(hello.edition, edition));
     if (edition !== hello.edition) throw refuse('other-edition');
     if (format !== SCRIPT_FORMAT) throw refuse('not-converted');
     const room = this.room(projectId);
@@ -252,18 +258,19 @@ export class LiveScripts {
         page.document.name === (which.projectId ?? page.document.name),
     );
     if (!pages.length) return;
-    const { rows } = await this.db.query<{ signed_in: boolean; role: Role | null }>(
-      `select s.id is not null as signed_in, m.role
+    const { rows } = await this.db.query<{ signed_in: boolean; role: Role | null; edition: string | null }>(
+      `select s.id is not null as signed_in, m.role, d.edition
          from unnest($1::text[], $2::uuid[]) with ordinality as page(session_id, project_id, n)
          left join sessions s on s.id = page.session_id and s.expires_at > now()
          left join project_members m on m.user_id = s.user_id and m.project_id = page.project_id
+         left join project_docs d on d.project_id = page.project_id
         order by page.n`,
       [pages.map((page) => page.context.sessionId), pages.map((page) => page.document.name)],
     );
-    rows.forEach(({ signed_in, role }, i) => {
+    rows.forEach(({ signed_in, role, edition }, i) => {
       const page = pages[i]!;
       if (!signed_in) this.end(page, 'signed-out');
-      else if (!role) this.end(page, 'no-access');
+      else if (!role) this.end(page, notHere(page.context.edition, edition));
       else if (role !== page.context.role) {
         page.context.role = role;
         page.readOnly = !can(role, 'edit');

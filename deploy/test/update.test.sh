@@ -4,7 +4,7 @@
 # then updated again and again, with the accidents that happen on a real server in between. A second
 # folder plays GitHub. Nothing is fetched from the internet once the images are here.
 #
-#   deploy/test/update.test.sh             about twenty minutes, plus the time to build two images
+#   deploy/test/update.test.sh             about half an hour, plus the time to build two images
 #   KEEP=1 deploy/test/update.test.sh      leaves folder and containers behind for a look
 #
 # TEST_PROJECT, TEST_HTTP_PORT and TEST_HTTPS_PORT change names and ports, so that it can run next to
@@ -109,6 +109,14 @@ power_is_back() {
   for _ in $(seq 1 "${1:-150}"); do ! site_works >/dev/null 2>&1 || return 0; sleep 0.2; done
   return 1
 }
+# damage_the_database: a file without which it does not start is empty now.
+damage_the_database() {
+  docker stop "$(container db)" >/dev/null
+  docker run --rm --network none --volumes-from "$(container db)" "$OFFLINE/caddy:2" sh -c ': >/var/lib/postgresql/data/global/pg_control'
+  docker start "$(container db)" >/dev/null
+}
+# restore <file>: with somebody who types the word.
+restore() { (cd "$SERVER" && echo RESTORE | ./writers-room restore "backups/$1") >"$WORK/out" 2>&1; STATUS=$?; }
 # a script that no version can convert: the app runs, but is not well.
 spoil_a_script() { sql "update project_docs set format = 1, state = '\\x01020304' where project_id = (select id from projects order by created_at limit 1)"; }
 
@@ -127,6 +135,29 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+
+# ---- What Docker says ----
+
+part 'A port that is taken, in the words of Docker 25 to 29'
+# in_plain_words <what Docker says>: what a person is told then.
+in_plain_words() {
+  printf '%s\n' 'Container web-1  Starting' "$1" >"$WORK/words"
+  # shellcheck disable=SC2016,SC1091
+  ROOT=$REPO bash -c '. "$ROOT/deploy/lib/common.sh"; SETTINGS[HTTP_PORT]=8080 LOG=$1; start_problem' - "$WORK/words"
+}
+while IFS= read -r line; do
+  check "$line" eval 'in_plain_words "$line" | grep -qF "uses port 18099 already."'
+done <<'TEXT'
+Bind for 0.0.0.0:18099 failed: port is already allocated
+Bind for :::18099 failed: port is already allocated
+failed to bind host port 0.0.0.0:18099/tcp: address already in use
+failed to bind host port [::]:18099/tcp: address already in use
+failed to bind host port for 0.0.0.0:18099:172.18.0.2:80/tcp: address already in use
+failed to bind host port for [::]:18099:[fd00::2]:80/tcp: address already in use
+Error starting userland proxy: listen tcp4 0.0.0.0:18099: bind: address already in use
+Error starting userland proxy: listen tcp6 [::]:18099: bind: address already in use
+TEXT
+check 'without a number: the ports from the settings' eval 'in_plain_words "failed to listen on tcp socket: address already in use" | grep -qF "uses port 8080 or 443 already."'
 
 # ---- Preparing ----
 
@@ -539,6 +570,46 @@ wr update
 check 'nothing is put back over it' eval 'quietly "Going back" && is "$(titles)" "First Draft; Fourth Draft; Second Draft; Third Draft"'
 check 'the new version stays' is "$(version)" 12
 sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
+
+part 'The power fails before the new version is started, and the files of the database are damaged'
+RUNNING=$(running_image)
+publish 'a better version' "$(good 13)"
+check 'the plug was pulled' cut_off switched
+FILE=$(sed -n 's/^backup=.*\///p' "$SERVER/.writers-room/journal")
+damage_the_database
+wr update
+check 'the next update can go neither on nor back, and says what can be done' eval 'is "$STATUS" 1 && said "under \"The database does not start\""'
+restore "$FILE"
+check 'then a backup may go first' eval 'is "$STATUS" 0 && said "in a new database."'
+check 'the site works, with the version from before and with everything' eval 'site_works && is "$(running_image) $(titles)" "$RUNNING First Draft; Fourth Draft; Second Draft; Third Draft"'
+wr update
+check 'and the next update starts from the beginning' eval 'is "$STATUS $(version)" "0 13" && quietly "stopped half way"'
+
+part 'The same, once the new version has been started'
+publish 'a better version' "$(good 14)"
+check 'the plug was pulled' cut_off switched healthy
+FILE=$(sed -n 's/^backup=.*\///p' "$SERVER/.writers-room/journal")
+damage_the_database
+wr update
+check 'the next update can go neither on nor back' eval 'is "$STATUS" 1 && said "under \"The database does not start\""'
+restore "$FILE"
+check 'then a backup may go first' eval 'is "$STATUS" 0 && said "in a new database."'
+check 'the site works, with the new version and with everything' eval 'site_works && is "$(version) $(titles)" "14 First Draft; Fourth Draft; Second Draft; Third Draft"'
+wr update
+check 'and nothing is left to do' eval 'is "$STATUS" 0 && said "There was nothing to do."'
+
+part 'The same, while a version that did not start is being taken back'
+publish 'a broken version' "$(broken 7 ill)"
+check 'the plug was pulled' cut_off going-back
+FILE=$(sed -n 's/^backup=.*\///p' "$SERVER/.writers-room/journal")
+damage_the_database
+wr update
+check 'the next update cannot go on' eval 'is "$STATUS" 1 && said "under \"The database does not start\""'
+restore "$FILE"
+check 'then a backup may go first' eval 'is "$STATUS" 0 && said "in a new database."'
+check 'the site works, with the version from before and with everything' eval 'site_works && is "$(version) $(titles)" "14 First Draft; Fourth Draft; Second Draft; Third Draft"'
+wr update
+check 'the one that did not start is not tried again without asking' eval 'is "$STATUS $(version)" "1 14" && said "nothing newer yet than the version that did not start"'
 
 # ---- Settings ----
 

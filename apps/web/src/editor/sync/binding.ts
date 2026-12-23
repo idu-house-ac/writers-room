@@ -92,8 +92,8 @@ export interface BindingOptions {
   now?: () => number;
   /** Lets the editor know where the caret is by now, before somebody else's changes go in. */
   hear?: (host: Host) => void;
-  /** Runs a change of the page and keeps what somebody is looking at where it is. */
-  steady?: (host: Host, work: () => void) => void;
+  /** Runs a change of the page and keeps what somebody is looking at where it is. With `next`, it may let go of the caret. */
+  steady?: (host: Host, work: () => void, next?: Transaction) => void;
 }
 
 export class ScriptBinding {
@@ -131,7 +131,7 @@ export class ScriptBinding {
   readonly ownOrigins: Set<unknown> = new Set<unknown>([this, KEEP]);
 
   /** Told about every edit made in the editor, and what was selected before it (used by Undo). */
-  onEdit: ((deeds: Deed[], before: SavedChoice) => void) | null = null;
+  onEdit: ((deeds: Deed[], before: SavedChoice, was: PmNode, now: PmNode) => void) | null = null;
 
   constructor(
     readonly script: ScriptDoc,
@@ -207,14 +207,18 @@ export class ScriptBinding {
     // Bold that was chosen for the next words stays chosen while a colleague writes.
     if (!this.byUndo && host.state.storedMarks) tr.setStoredMarks(host.state.storedMarks);
     const bring = () => host.dispatch(tr.setMeta(FROM_SCRIPT, true).setMeta('preventClearDocument', true));
-    if (this.options.steady && !tr.scrolledIntoView) this.options.steady(host, bring);
+    if (this.options.steady && !tr.scrolledIntoView) this.options.steady(host, bring, this.isTyping() ? undefined : tr);
     else bring();
   };
+
+  private isTyping(): boolean {
+    return this.now() - this.lastTyped <= TYPING_MS;
+  }
 
   /** Somebody took out the line that is being written in here: put it back. */
   private keepLine(state: EditorState): void {
     const { $head, empty } = state.selection;
-    if (!empty || !$head.depth || this.now() - this.lastTyped > TYPING_MS) return;
+    if (!empty || !$head.depth || !this.isTyping()) return;
     const { id } = $head.parent.attrs as { id: string | null };
     const { byId, starts } = this.script.layout();
     if (!id || byId.has(id) || starts.get(id)?.line || !starts.has(id)) return;
@@ -387,7 +391,7 @@ export class ScriptBinding {
     const own = !incoming && (state.doc !== previous.doc || !state.selection.eq(previous.selection));
     const edited = state.doc !== this.synced && state.doc !== sync.from;
     this.synced = state.doc;
-    if (own) this.home = this.lost = null;
+    if (own) this.stay();
     if (edited) {
       this.lastTyped = this.now();
       this.outgoing(sync, state, previous);
@@ -506,7 +510,7 @@ export class ScriptBinding {
       }
     }
     for (const id of pasted) this.takenOut.delete(id);
-    if (deeds.length) this.onEdit?.(deeds, before);
+    if (deeds.length) this.onEdit?.(deeds, before, from, state.doc);
   }
 
   // --- The caret and the selection ------------------------------------------------------------
@@ -532,6 +536,11 @@ export class ScriptBinding {
   /** Select this after the next change of the shared script (used by Undo). */
   want(selection: SavedChoice | null): void {
     this.wanted = selection;
+  }
+
+  /** This person has put the caret where it is now, perhaps where it was waiting already. So it does not go back any more. */
+  stay(): void {
+    this.home = this.lost = null;
   }
 
   /** Where the caret goes back to, because the character on its left is there again, or at least the line that it was in. */
@@ -604,7 +613,7 @@ export class ScriptBinding {
     const chosen = wanted?.chosen ? { ...wanted.chosen, at: this.written() } : null;
     const again = wanted && this.placeOf(tr.doc, wanted, chosen);
     if (again) {
-      this.home = this.lost = null;
+      this.stay();
       this.chosen = again.anchor === again.head ? null : chosen;
       set(again);
       // What Undo has changed can be far away.
@@ -751,6 +760,9 @@ export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
         cut: (view) => (binding.clip(view.state), false),
         // What is dragged from one place to another is cut and pasted right now (see clipboard.ts).
         drop: (view) => (view.dragging && binding.clip(view.state), false),
+        // The editor says nothing about a click, or a key, that leaves the caret where it is.
+        mousedown: () => (binding.stay(), false),
+        keydown: (_view, { key }) => (/^(Arrow|Home$|End$|Page)/.test(key) && binding.stay(), false),
       },
     },
     view(view) {

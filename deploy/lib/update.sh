@@ -364,8 +364,7 @@ update_work() {
     app_problems "$started"
     keep_app_log "$started"
     case "$(start_problem)" in *disk*full*) fail "$(as_before)" "${ROOM_ADVICE[@]}" "$AGAIN" ;; esac
-    [ "$(state_of db)" != restarting ] ||
-      fail "$(as_before)" 'What can be done is in docs/runbooks/backups.md, under "The database does not start".' "$SEND_LOG"
+    if [ "$(state_of db)" = restarting ] || data_damaged "$(start_problem)"; then fail "$(as_before)" "$DATA_ADVICE" "$SEND_LOG"; fi
     fail "$(as_before)" './writers-room status shows what is running.' "$SEND_LOG"
   fi
   update_finish 'Done. Everything is up to date and running.'
@@ -493,7 +492,7 @@ update_change_over() {
   local id image before proven=''
   if [ "$(state_of db)" != healthy ] && ! { bring_up db && db_wait 180; }; then # needed for the backup
     fail "The database of this site does not start, so nothing else was tried. ${DB_PROBLEM:-$(APP_PROBLEM='' && start_problem)}" "$(as_before)" \
-      'What can be done is in docs/runbooks/backups.md, under "The database does not start".' "$SEND_LOG"
+      "$DATA_ADVICE" "$SEND_LOG"
   fi
   remember_settings
   if ! app_accepts_settings "$PROJECT-app:new"; then
@@ -507,7 +506,8 @@ update_change_over() {
     if ! backup_tool note backup.sh room; then
       pin_images
       update_result no-backup
-      fail "No backup could be made now, so the update was not done. ${TOLD[problem]}" "$(as_before)" "${ROOM_ADVICE[@]}" "$AGAIN"
+      cure_for "${TOLD[problem]}"
+      fail "No backup could be made now, so the update was not done. ${TOLD[problem]}" "$(as_before)" "${CURE[@]:-$SEND_LOG}" "$AGAIN"
     fi
   fi
   update_web
@@ -618,7 +618,7 @@ update_switch() {
     problem=$(start_problem)
     if [ -n "$(app_refuses "$started")" ]; then
       problem='It does not accept a setting in .env:'
-    elif [ "$(state_of db)" = healthy ] && ! disk_is_full && [[ $problem != *disk*full* ]]; then
+    elif [ "$(data_state)" = open ] && ! disk_is_full && [[ $problem != *disk*full* ]]; then
       verdict=went-back # the version had everything it needs
     fi
   fi
@@ -633,7 +633,8 @@ update_switch() {
 # update_go_back: the database from before, if the new version has touched it, then the version from
 # before. Everything it needs is in the journal.
 update_go_back() {
-  local problem visitors=unless-written
+  local visitors=unless-written
+  JOURNAL[stuck]=''
   # The same web server as when the app was stopped, without a break: it has shown nothing but the waiting page.
   if [ -n "${JOURNAL[web]:-}" ] && [ "${JOURNAL[web]}" = "$(web_mark)" ]; then visitors=''; fi
   say 'Going back to the version from before...'
@@ -643,18 +644,13 @@ update_go_back() {
   [ "$(state_of db)" = healthy ] || { bring_up db && db_wait 60; } # so that the app can store what it still holds
   steady compose stop app
   if [ -n "${JOURNAL[old_db]}" ]; then quiet docker tag "${JOURNAL[old_db]}" "$(image_name db)"; fi
-  if ! { bring_up db && db_wait 180; }; then
-    problem=${DB_PROBLEM:-$(APP_PROBLEM='' && start_problem)}
-    cure_for "$problem"
-    fail "The database does not start. $problem" "$(as_before)" "${CURE[@]}" "$ONCE_MORE" "$SEND_LOG"
-  fi
+  if ! { bring_up db && db_wait 180; }; then update_stuck 'The database does not start.' "${DB_PROBLEM:-$(APP_PROBLEM='' && start_problem)}"; fi
 
   if [ -n "${JOURNAL[backup]}" ] && [ "$(database_number)" != "${JOURNAL[number]}" ]; then
     say '  The new version had already changed the database, so the backup from just before is put back.'
     if ! restore_swap_in "${JOURNAL[backup]}" "$visitors"; then
       if [ -n "$RESTORE_REFUSED" ]; then update_stay; return; fi
-      cure_for "${RESTORE_PROBLEM:-}"
-      fail "The backup could not be put back. ${RESTORE_PROBLEM:-}" "$(as_before)" "Everything is in this file: ${JOURNAL[backup]}" "${CURE[@]}" "$ONCE_MORE" "$SEND_LOG"
+      update_stuck 'The backup could not be put back.' "${RESTORE_PROBLEM:-}" "Everything is in this file: ${JOURNAL[backup]}"
     fi
     note "The database as the new version left it is kept as ${RESTORE_KEPT:-?}."
   fi
@@ -662,7 +658,16 @@ update_go_back() {
   journal phase gone-back # from here on nothing is put back any more
   update_start_before
 }
-ONCE_MORE='Run ./writers-room update once more: it goes on from here. If that does not help:'
+
+# update_stuck <what does not work> <why> [<remark>]: neither on nor back. The next update goes on from here, but from now on
+# the journal also says that ./writers-room restore may go first.
+update_stuck() {
+  local further=("${@:3}" 'Run ./writers-room update once more: it goes on from here. If that does not help:')
+  journal stuck 1
+  cure_for "$2"
+  if data_damaged "$2"; then further+=("$DATA_ADVICE"); else further=("${CURE[@]}" "${further[@]}"); fi
+  fail "$1 $2" "$(as_before)" "${further[@]}" "$SEND_LOG"
+}
 
 # update_stay: people have written something in the new version already, for example because the server was restarted in the
 # middle of the update. The backup from before does not have that. Or that backup is gone. So nothing is put back, and the
@@ -707,7 +712,8 @@ CURE=()
 cure_for() {
   CURE=()
   case "$1" in
-    *'damaged on the disk'*) CURE=('docs/runbooks/backups.md says what to do then, under "When something does not work".' "$SEND_LOG") ;;
+    *'damaged on the disk'* | *'files may be damaged'*) CURE=("$DATA_ADVICE") ;;
+    *'may be failing'*) CURE=('Copy the newest backup to your own computer now, then write to the company that the server is rented from.') ;;
     *disk*) CURE=("${ROOM_ADVICE[@]}") ;;
     *) ! disk_is_full || CURE=('The disk of this server is full. That alone can be the reason.' "${ROOM_ADVICE[@]}") ;;
   esac

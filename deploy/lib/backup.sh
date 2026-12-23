@@ -65,23 +65,22 @@ backup_need_database() {
   esac
   if db_wait 60; then return; fi
   [ "$(state_of db)" = restarting ] || fail "The database does not answer. $DB_PROBLEM" './writers-room status shows how things are.'
-  fail "The database of this site does not work, so nothing can be read or written. $DB_PROBLEM" \
-    'What to do is in docs/runbooks/backups.md, under "The database does not start".'
+  fail "The database of this site does not work, so nothing can be read or written. $DB_PROBLEM" "$DATA_ADVICE"
 }
 
 # folders_in_use [look]: a container holds on to the folders it was started with. If one of them was renamed, deleted or
 # fetched anew since, it gets the one that is there now. "look" changes nothing: 1 = the backups go into another folder
 # than "backups".
 folders_in_use() {
-  local service id from to inside old backups=''
+  local service id from to there old backups=''
   [ -n "${1:-}" ] || mkdir -p "$ROOT/backups" 2>/dev/null
   for service in backup copy caddy; do
     id=$(container_of "$service") old=''
     [ -n "$id" ] && is_running "$id" || continue
     while IFS=$'\t' read -r from to; do
       [ -n "$to" ] && [ ! -f "$from" ] || continue # a single file is a new one after every "git pull"
-      inside=$(docker exec "$id" stat -c %i "$to" 2>/dev/null)
-      if [ -z "$inside" ] || [ "$inside" = "$(stat -c %i "$from" 2>/dev/null)" ]; then continue; fi
+      there=$(inside "$id" stat -c %i "$to")
+      if [ -z "$there" ] || [ "$there" = "$(stat -c %i "$from" 2>/dev/null)" ]; then continue; fi
       old=1
       [ "$to" != /backups ] || backups=1
     done <<<"$(inspect "$id" '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\t"}}{{.Destination}}{{println}}{{end}}{{end}}')"
@@ -115,10 +114,11 @@ backup_locate() {
 }
 
 # backup_known_migrations: the database changes the installed app knows, as docker options. A backup with others
-# comes from a newer version. The list comes out of the app's image, which is what will be started.
+# comes from a newer version. The list comes out of the image of the app that will be started. (After an update that was cut
+# off, the container can be one of another version.)
 backup_known_migrations() {
   local image names=''
-  image=$(app_image)
+  if [ -n "${JOURNAL[phase]:-}" ]; then image=$(image_id "$PROJECT-app:latest"); else image=$(app_image); fi
   [ -z "$image" ] || names=$(docker run --rm --network none --entrypoint ls "$image" /app/apps/server/migrations 2>/dev/null | grep '\.sql$')
   [ -n "$names" ] || names=$(cd "$ROOT/apps/server/migrations" && ls -- *.sql)
   MIGRATION_OPTIONS=(-e "KNOWN_MIGRATIONS=$(printf '%s' "$names" | tr '\n' ' ')")
@@ -291,7 +291,9 @@ cmd_backup() {
       case $? in
         0) ;;
         3) say 'There is nothing to back up yet: the app has not set up its database.'; return 0 ;;
-        *) fail 'There is no new backup. The older ones are still there; see them with: ./writers-room backup list' ;;
+        *)
+          ! data_damaged "${TOLD[problem]}" || fail 'There is no new backup. The older ones are still there.' "$DATA_ADVICE"
+          fail 'There is no new backup. The older ones are still there; see them with: ./writers-room backup list' ;;
       esac
       say 'It is in the folder backups on this server.' ''
       backup_how_to_download "${TOLD[file]}"

@@ -155,7 +155,8 @@ describe('two people in one script', () => {
     ben.cut(1);
     room.settle();
     expect(room.text).toBe('one / three');
-    // It is Ben who has taken the line out, so what Ann takes back is what she did before that: her word in it.
+    // It is Ben who has taken the line out, so that is not Ann's to take back any more. Her word in it is.
+    ann.undo.undo(ann.state);
     ann.undo.undo(ann.state);
     room.settle();
     expect(room.text).toBe('one / three');
@@ -590,6 +591,109 @@ describe('undo', () => {
     expect(ben.picture).toBe('one /  yours|');
   });
 
+  describe('takes back one thing with one press, also when that has been changed since', () => {
+    const start = () => {
+      const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);
+      const told: string[] = [];
+      ann.undo.onNothing = (what) => told.push(what);
+      const rest = () => {
+        room.settle();
+        ann.undo.pause();
+        for (const p of [ann, ben]) p.clock += 10_000;
+      };
+      const press = (what: 'undo' | 'redo') => {
+        ann.undo[what](ann.state);
+        room.settle();
+        return room.text;
+      };
+      // Ann moves the first line to the end. Without the second half of that, it would be gone.
+      const line = ann.cut(0);
+      rest();
+      ann.paste(3, line);
+      rest();
+      expect(room.text).toBe('two / three / four / one');
+      return { room, ann, ben, told, rest, press };
+    };
+
+    it('a line that is back at once, because a colleague is writing in it', () => {
+      const { room, ann, ben, told, press } = start();
+      ben.goTo(1, 5);
+      ben.type('!');
+      room.settle();
+      ann.cut(1);
+      room.settle();
+      expect(room.text).toBe('two / three! / four / one');
+      expect(press('undo')).toBe('two / three! / four / one');
+      expect(told).toEqual(['undo']);
+      expect(press('undo')).toBe('two / three! / four');
+      expect(press('undo')).toBe('one / two / three! / four');
+      expect(told).toEqual(['undo']);
+      room.check();
+    });
+
+    it('a word that a colleague has erased', () => {
+      const { room, ann, ben, told, rest, press } = start();
+      ann.goTo(0, 3);
+      ann.type(' more');
+      rest();
+      ben.goTo(0, 3, 0, 8);
+      ben.backspace();
+      rest();
+      expect(press('undo')).toBe('two / three / four / one');
+      expect(told).toEqual(['undo']);
+      expect(press('undo')).toBe('two / three / four');
+      expect(press('redo')).toBe('two / three / four / one');
+      room.check();
+    });
+
+    it('words in a line that a colleague is moving: only the last ones go', () => {
+      const { room, ann, ben, told, rest, press } = start();
+      for (const word of [' a', ' b', ' c']) {
+        ann.goTo(1, ann.lines[1]!.text.length);
+        ann.type(word);
+        rest();
+      }
+      const moved = ben.cut(1);
+      rest();
+      expect(press('undo')).toBe('two / four / one');
+      expect(told).toEqual(['undo']);
+      ben.paste(0, moved);
+      rest();
+      expect(room.text).toBe('three a b / two / four / one');
+      expect(press('undo')).toBe('three a / two / four / one');
+      expect(press('redo')).toBe('three a b / two / four / one');
+      expect(press('redo')).toBe('three a b c / two / four / one');
+      expect(told).toEqual(['undo']);
+      room.check();
+    });
+
+    it('but does not count what came to nothing by itself', () => {
+      const { ann, told, rest, press } = start();
+      ann.goTo(0, 0, 0, 3);
+      ann.mark('bold');
+      ann.mark('bold');
+      rest();
+      expect(press('undo')).toBe('two / three / four');
+      expect(told).toEqual([]);
+    });
+
+    it('nor two empty scene headings that have changed places', () => {
+      const room = new Room([L('1', 'one'), L('2', '', 'sceneHeading'), L('3', '', 'sceneHeading')]);
+      const ann = room.join('Ann');
+      const told: string[] = [];
+      ann.undo.onNothing = (what) => void told.push(what);
+      ann.goTo(0, 3);
+      ann.type('!');
+      ann.dragScene(2, '1');
+      expect(ann.lines.map((line) => line.id)).toEqual(['1', '3', '2']);
+      ann.undo.undo(ann.state);
+      expect(ann.lines.map((line) => `${line.id} ${line.text}`)).toEqual(['1 one', '2 ', '3 ']);
+      ann.undo.redo(ann.state);
+      expect(ann.lines.map((line) => `${line.id} ${line.text}`)).toEqual(['1 one!', '3 ', '2 ']);
+      expect(told).toEqual([]);
+    });
+  });
+
   it('brings back the only word that kept a line in the script', () => {
     const { room, ann, ben } = two(['1', 'one'], ['2', 'two words'], ['3', 'three']);
     ben.goTo(1, 3);
@@ -780,7 +884,7 @@ describe('undo', () => {
         cat.goTo(1, 3);
         cat.type('?');
         cat.enter();
-        while (cat.undo.undo(cat.state));
+        while (cat.undo.canUndo) cat.undo.undo(cat.state);
         const nodes = ann.cut(1);
         ben.clock = cat.clock = 10_000;
         room.settle();
@@ -1861,6 +1965,7 @@ describe('a caret that nobody has touched since', () => {
 
   it.each([
     ['a click', (ben: Person) => ben.goTo(1, 2), 'one two three / fo|ur'],
+    ['a click right where it is waiting', (ben: Person) => ben.goTo(0, 3), 'one| two three / four'],
     ['a letter', (ben: Person) => ben.type('!'), 'one!| two three / four'],
   ])('stays where it is after %s', (_what, does, expected) => {
     const { room, ann, ben } = two(['1', 'one two three'], ['2', 'four']);
@@ -2264,6 +2369,63 @@ describe('words that Ann has deleted, and then the script goes back to one versi
     expect(room.text).toBe('INT. KITCHEN / ');
     expect(undo()).toBe('INT. KITCHEN / A car passes. / It is quiet. New.');
     room.check();
+  });
+
+  it('all come back with one press, wherever something was written in a line that was joined to another one', () => {
+    for (const place of ['front', 'middle', 'end', null]) for (const first of ['join', 'write']) for (let times = 0; times < 4; times++) {
+      const { room, ann, versions, write, erase, goBack, undo, rest } = start();
+      const join = () => {
+        ann.goTo(2, 0);
+        ann.backspace();
+        rest();
+      };
+      const isJoined = first === 'join';
+      if (isJoined) join();
+      if (place === 'end') write(isJoined ? 1 : 2, ' New.');
+      else if (place) {
+        ann.goTo(1, place === 'front' ? 0 : 'A car passes.'.length);
+        ann.type(' New.');
+        rest();
+      }
+      if (!isJoined) join();
+      erase(1, 0);
+      expect(room.text).toBe('INT. KITCHEN / ');
+      for (let i = 0; i < times; i++) goBack(i % 2 ? versions[versions.length - 1]! : versions[0]!);
+      const text = undo();
+      for (const words of ['A car passes.', 'It is quiet.', ...(place ? ['New.'] : [])]) expect(text.split(words).length, `${words} in ${text}, ${place}, ${first} first, ${times}`).toBe(2);
+      room.check();
+    }
+  });
+
+  it('come back with their line, also when that is two lines in the first version', () => {
+    for (const isJoined of [false, true]) for (const times of [2, 4]) for (const ben of ['nothing', 'writes above it'] as const) {
+      const { room, ann, versions, write, goBack, undo, rest } = start();
+      write(0, ' DAY');
+      if (isJoined) {
+        ann.goTo(2, 0);
+        ann.backspace();
+        rest();
+      }
+      // From the beginning of the line up to the beginning of the next one, or to the end.
+      if (isJoined) ann.cut(1);
+      else ann.cut(1, 2);
+      rest();
+      for (let i = 0; i < times; i++) goBack(i % 2 ? versions[versions.length - 1]! : versions[0]!);
+      const without = room.text;
+      expect(without).not.toMatch('A car passes.');
+      if (ben !== 'nothing') {
+        const other = room.join('Ben');
+        other.goTo(0, 0);
+        other.type('EXT/');
+        rest();
+      }
+      const text = undo();
+      for (const words of ['DAY', 'A car passes.', 'It is quiet.']) expect(text.split(words).length, `${words} in ${text}, ${isJoined}, ${times}, ${ben}`).toBe(2);
+      ann.undo.redo(ann.state);
+      room.settle();
+      expect(room.text).toBe(ben === 'nothing' ? without : `EXT/${without}`);
+      room.check();
+    }
   });
 
   it('come back when the second version is one from before lines had numbers', () => {

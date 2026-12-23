@@ -175,7 +175,7 @@ If it does not work:
 
 ### The database does not start
 
-This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS AGAIN AND AGAIN`, and neither `./writers-room settings` nor a restart of the server (`reboot`) helps. Then its files are most likely damaged, for example after a power failure.
+This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS AGAIN AND AGAIN`, or that it `RUNS, BUT NOBODY GETS TO THE DATA`, and neither `./writers-room settings` nor a restart of the server (`reboot`) helps. Then its files are most likely damaged, for example after a power failure.
 
 1. Look at the line `Disk` in the status. If it says `FULL`, that is the reason, and nothing is damaged: [make room](deploy.md#the-disk-is-nearly-full).
 
@@ -187,11 +187,13 @@ This is rare. `./writers-room status` says that the `Database` `STOPS AND STARTS
    ./writers-room restore backups/FILE
    ```
 
-   It notices that the database does not start, reads the backup completely to see whether it is good, and asks for the word `RESTORE`. Then it keeps a copy of the damaged files, starts a new database and puts the backup into it.
+   It finds out by itself what is still possible, reads the backup completely to see whether it is good, and asks for the word `RESTORE`. If it asks whether to go on without a backup of the present state, type `yes`: there can be none.
+
+   If it says `Finish it first with: ./writers-room update`, do that. If the update cannot go on either, use the command above once more; from then on it may go first.
 
 4. You see `Done.` and the site works again, with everything up to the moment of that backup. Everybody signs in again.
 
-The damaged files stay on the server and take up as much room as the database. The screen has shown their name; it contains the word `damaged`, and `docker volume ls` shows it again. When nobody needs them any more, this removes them:
+The damaged data stay on the server. If they are still in the same database, the last lines on the screen say so, and [What a restore leaves behind](#what-a-restore-leaves-behind) tells how to remove them. If the site got a new database, the damaged files are in a Docker volume and take up as much room as the database. The screen has shown its name; it contains the word `damaged`, and `docker volume ls` shows it again. When nobody needs it any more, this removes it:
 
 ```bash
 docker volume rm THE-NAME
@@ -393,7 +395,9 @@ docker compose exec db dropdb -U writers_room THE-NAME
 The messages say what is wrong. The most frequent ones:
 
 - `There is not enough free space on the server's disk`: a part of the disk always stays free for the database. See [The disk is nearly full](deploy.md#the-disk-is-nearly-full).
-- `A part of the database is damaged on the disk and cannot be read.`: this is rare, for example after a power failure or when the disk itself is failing. No new backup can be made then, and the older ones stay. Ask the person who looks after the program first, if you can: what was written after the last backup is only in that database. Otherwise [put the newest backup in](#bringing-back-everything). The restore asks whether it may go on without a backup of the present state; type `yes`. The damaged database stays on the server under another name.
+- `A part of the database is damaged on the disk and cannot be read.`, or `Most likely a part of the database is damaged on the disk.`: this is rare, for example after a power failure or when the disk itself is failing. No new backup can be made then, and the older ones stay. What to do is under [The database does not start](#the-database-does-not-start), also if the site still seems to work.
+- `The server cannot use its disk properly any more. The disk may be failing.`: [copy the newest backup to your Mac](#copying-a-backup-to-your-mac) now, and then write to the company that the server is rented from. If they give you another server, go on with [A new server from one backup](#a-new-server-from-one-backup).
+- `The database does not answer.`, or `The database was stopped or restarted in the middle of it.`: try once more after a few minutes. If it stays like that, run `./writers-room settings`.
 - `The database does not accept the password POSTGRES_PASSWORD`: somebody has changed that line in the settings file. Run `./writers-room settings`; it says where you find the old value. Put that one back.
 - `The second place does not accept the user name ...` or `... does not accept BACKUP_COPY_KEY and BACKUP_COPY_SECRET`: type or copy these values once more, and put them in single quotes.
 - `The second place does not answer`: for a Storage Box, look whether SSH Support and External Reachability are on, and whether the address ends in `:23/writers-room`.

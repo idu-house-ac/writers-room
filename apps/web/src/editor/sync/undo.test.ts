@@ -22,7 +22,7 @@ describe('one press of Undo', () => {
     p.type('Rain.');
     p.undo();
     p.type('Sun.');
-    expect(p.redo()).toBe(false);
+    p.redo();
     expect(p.reads).toEqual(['action Sun.|']);
     p.undo();
     p.redo();

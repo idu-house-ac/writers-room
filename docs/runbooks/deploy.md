@@ -351,7 +351,7 @@ First look what the browser shows.
    scp 'root@YOUR.SERVER.IP:writers-room/logs/problem.log' ~/Downloads/
    ```
 
-5. Only if nobody can look into it now, and the update has said `The version from before does not start either`: the data themselves may be damaged. Then a backup from a time when all was well is the way back, see [Bringing back everything](backups.md#bringing-back-everything). What is there now is kept, so this can be undone. If it is the database that does not start, see [The database does not start](backups.md#the-database-does-not-start).
+5. Only if nobody can look into it now, and the update has said `The version from before does not start either`: the data themselves may be damaged. Then a backup from a time when all was well is the way back, see [Bringing back everything](backups.md#bringing-back-everything). What is there now is kept, so this can be undone. If the status says that the `Database` does not run, or that nobody gets to the data, see [The database does not start](backups.md#the-database-does-not-start).
 
 Steps 1 to 4 cannot delete a script. A backup is not needed only because the site is down.
 
@@ -760,7 +760,7 @@ After a week or two without surprises, delete the old server in the Hetzner Cons
 
 ## For technicians
 
-The app is one container: API, web files and the collaboration WebSocket (`/collab`) in one Node process on port 3000. It needs Postgres 16. Database migrations run when it starts. On a server `docker-compose.prod.yml` adds Caddy for HTTPS, Postgres, the nightly backup and, if wanted, the copies in a second place; `./writers-room` drives all of it, and its parts are in `deploy/lib`. It needs Docker 25, Compose 2.28 and buildx. Decisions are in [docs/decisions.md](../decisions.md).
+The app is one container: API, web files and the collaboration WebSocket (`/collab`) in one Node process on port 3000. It needs Postgres 16. Database migrations run when it starts. On a server `docker-compose.prod.yml` adds Caddy for HTTPS, Postgres, the nightly backup and, if wanted, the copies in a second place; `./writers-room` drives all of it, and its parts are in `deploy/lib`. It needs Docker 25.0.3, Compose 2.28 and buildx, or newer ones. Decisions are in [docs/decisions.md](../decisions.md).
 
 | Variable | What |
 | --- | --- |

@@ -493,7 +493,10 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
     caret: (p) => {
       if (typing.has(p)) return;
       const to = place(p);
-      if (to) p.goTo(...to);
+      if (!to) return;
+      p.goTo(...to);
+      // Also when it was there already.
+      behind.set(p, letterBefore(p));
     },
     enter: (p) => {
       if (typing.has(p) || !p.state.selection.empty) return;
@@ -638,7 +641,6 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       problems.push(`${p.name} ${op.kind} threw ${(error as Error).stack}`);
       say(`${p.name} was left with ${picture(p)}`);
     }
-    // A click where the caret is already is nothing new.
     if (!['network', 'offline', 'crash'].includes(op.kind) && !(p.state.doc === doc && p.state.selection.eq(selection))) behind.set(p, letterBefore(p));
     same(p, `after ${op.kind}`);
     look?.(room, log[log.length - 1] ?? '');

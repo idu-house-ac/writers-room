@@ -279,8 +279,48 @@ db_wait() {
   return 1
 }
 
+# inside <container> <command>...: what the command prints in there, if it ends well. Docker writes complaints of its own,
+# such as "cannot exec in a stopped container", to the same place.
+inside() {
+  local out
+  out=$(docker exec "$@" 2>/dev/null) && printf '%s\n' "$out"
+}
+
 # ask_database <database> <question>: the answer, or nothing if it cannot be asked.
-ask_database() { docker exec "$(container_of db)" psql -U writers_room -d "$1" -XtAc "$2" 2>/dev/null; }
+ask_database() { inside "$(container_of db)" psql -U writers_room -d "$1" -XtAc "$2"; }
+
+# data_state: Docker calls the database healthy as soon as it listens. With damage in the lists that it needs first, nobody
+# gets to the data of the site all the same. Prints
+#   open     they can be reached
+#   shut     they cannot, but the database can still take in a backup next to them
+#   broken   nobody gets in, or the whole database stops for a moment whenever somebody asks for them
+# or nothing, if the database is not running.
+data_state() {
+  local out
+  for _ in 1 2 3 4 5 6; do
+    [ "$(state_of db)" = healthy ] || return
+    out=$(docker exec "$(container_of db)" psql -U writers_room -d writers_room -XtAc 'select 1' 2>&1) && { printf open; return; }
+    case "$out" in
+      *PANIC:*'critical system index'*) break ;;
+      *'closed the connection'* | *'terminating connection'* | *'in recovery mode'* | *'starting up'* | *'shutting down'*) ;; # the same again?
+      *) [ "$(ask_database postgres 'select 1')" != 1 ] || { printf shut; return; } ;;
+    esac
+    sleep 5
+  done
+  printf broken
+}
+# data_damaged <problem>: does it come from damage in the database? It does if that says so, and also if parts of the database
+# have crashed several times in the last minutes. (Signal 9 is not a crash: the server has run out of memory.)
+data_damaged() {
+  case "$1" in
+    *'damaged on the disk'* | *'files may be damaged'*) ;;
+    *'stopped or restarted in the middle'*)
+      [ "$(docker logs --since 10m "$(container_of db)" 2>&1 | grep -cE 'was terminated by signal (6|7|11)([^0-9]|$)')" -ge 3 ] ;;
+    *) return 1 ;;
+  esac
+}
+DATA_ILL='Most likely a part of the database is damaged on the disk.'
+DATA_ADVICE='What can be done is in docs/runbooks/backups.md, under "The database does not start".'
 
 # need_docker: stop with an explanation if Docker cannot be used.
 need_docker() {
@@ -294,19 +334,18 @@ need_docker() {
   local engine plugin
   engine=$(docker version --format '{{.Server.Version}}' 2>/dev/null)
   plugin=$(docker compose version --short 2>/dev/null)
-  if ! newer_than 25.0 "$engine" || ! newer_than 2.28 "$plugin"; then
-    fail "Docker on this server is too old (Docker $engine, Compose ${plugin#v}). At least 25.0 and 2.28 are needed." \
+  if ! newer_than 25.0.3 "$engine" || ! newer_than 2.28 "$plugin"; then
+    fail "Docker on this server is too old (Docker $engine, Compose ${plugin#v}). At least 25.0.3 and 2.28 are needed." \
       'Bring it up to date with: apt update && apt upgrade' 'The site is away for a moment while Docker restarts. Then try again.'
   fi
   use_running_name
   PROJECT=$(project_name)
 }
 
-# newer_than <major.minor> <version>: true if the version is at least that. An unreadable one passes.
+# newer_than <version> <version found>: true if what was found is at least that. An unreadable one passes.
 newer_than() {
-  local version=${2#v}
-  [[ $version =~ ^([0-9]+)\.([0-9]+) ]] || return 0
-  [ "${BASH_REMATCH[1]}" -gt "${1%.*}" ] || { [ "${BASH_REMATCH[1]}" = "${1%.*}" ] && [ "${BASH_REMATCH[2]}" -ge "${1#*.}" ]; }
+  [[ ${2#v} =~ ^[0-9]+\.[0-9]+ ]] || return 0
+  [ "$(printf '%s\n' "$1" "${2#v}" | sort -V | head -n 1)" = "$1" ]
 }
 
 # read_settings: fills SETTINGS with NAME -> value, exactly as Docker Compose understands .env.
@@ -401,14 +440,19 @@ crashed() {
   [ "${times:-0}" -gt 0 ] && [ $(($(date +%s) - $(date -d "$since" +%s 2>/dev/null || echo 0))) -lt 900 ] && printf '%s' "$times"
 }
 
+# taken_port: which port Docker could not get since the last log_mark. The number follows on the address, which on a server
+# with IPv6 is "::" about every second time. One of Docker's complaints has no number at all.
+taken_port() {
+  local port
+  port=$(log_since | sed -n 's/.*\(Bind for\|bind host port for\|bind host port\|listen tcp[46]\{0,1\}\) \(0\.0\.0\.0\|\[::\]\|::\|\):\([0-9][0-9]*\).*/\3/p' | head -n 1)
+  printf '%s' "${port:-$(setting HTTP_PORT 80) or $(setting HTTPS_PORT 443)}"
+}
+
 # start_problem: why a start since the last log_mark has failed, in one sentence.
 start_problem() {
-  local out port
-  out=$(log_since)
-  case "$out" in
+  case "$(log_since)" in
     *'port is already allocated'* | *'address already in use'*)
-      port=$(printf '%s\n' "$out" | sed -n 's/.*\(Bind for\|bind host port for\|bind host port\|listen tcp4\{0,1\}\) [0-9.]*:\([0-9][0-9]*\).*/\2/p' | head -n 1)
-      printf 'Another program on this server uses port %s already. Stop that one, or set HTTP_PORT and HTTPS_PORT in .env.' "${port:-80 or 443}" ;;
+      printf 'Another program on this server uses port %s already. Stop that one, or set HTTP_PORT and HTTPS_PORT in .env.' "$(taken_port)" ;;
     *'no space left'*) printf 'The disk of this server is full.' ;;
     *) if disk_is_full; then printf 'The disk of this server is full.'; else printf '%s' "${APP_PROBLEM:-Docker could not start every part.}"; fi ;;
   esac
@@ -673,8 +717,8 @@ app_again() {
 
 # app_says: what the running app itself reports as wrong, in its own words. Empty: nothing, or it does not answer.
 app_says() {
-  docker exec "$(container_of app)" node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(9000) })
-    .then(async (r) => r.ok || console.log(((await r.json()).problems || []).join(" "))).catch(() => {})' 2>/dev/null
+  inside "$(container_of app)" node -e 'fetch("http://127.0.0.1:3000/api/health", { signal: AbortSignal.timeout(9000) })
+    .then(async (r) => r.ok || console.log(((await r.json()).problems || []).join(" "))).catch(() => {})'
 }
 
 # app_wait [<seconds>]: wait until the app is healthy. Gives up early when it stops again and again,
@@ -682,6 +726,12 @@ app_says() {
 APP_PROBLEM=''
 WHEN_ILL='' # a function to call as soon as it reports one
 app_wait() {
+  _app_wait "$@" && return 0
+  # Without its data no version of the app can start.
+  case "$(data_state)" in shut | broken) APP_PROBLEM+=" $DATA_ILL" ;; esac
+  return 1
+}
+_app_wait() {
   local limit=${1:-300} started=$SECONDS told=$SECONDS ill='' id status running restarts health last answer watched='' before=0 helped=''
   local patience=$((limit / 3))
   [ "$patience" -le 300 ] || patience=300

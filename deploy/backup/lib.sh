@@ -15,6 +15,7 @@ LIVE=${PGDATABASE:-writers_room}
 PREFIX=writers-room
 REASON=''     # why the last step failed, as one plain sentence
 FAULT=server  # what is to blame for it: the file, or something on the server (a full disk, a database that is away)
+DAMAGED='A part of the database is damaged on the disk and cannot be read.'
 
 # ---- Talking ----
 
@@ -423,11 +424,12 @@ SQL
 # sql <psql options>: plain output, stops at the first error.
 sql() { PGCONNECT_TIMEOUT=10 psql -qXAt -v ON_ERROR_STOP=1 "$@"; }
 
-# wait_for_db <seconds>: after a restart of the server the database needs a moment.
+# wait_for_db <seconds> [postgres]: after a restart of the server the database needs a moment. With "postgres" it does not
+# matter whether the data of the site can be opened: a backup can be loaded next to them if they are damaged.
 wait_for_db() {
   _until=$(($(ticks) + $1)) _said=''
   while :; do
-    _answer=$(sql -c 'select 1' 2>&1) && return 0
+    _answer=$(sql -d "${2:-$LIVE}" -c 'select 1' 2>&1) && return 0
     case $_answer in
       *'password authentication failed'*)
         REASON='The database does not accept the password POSTGRES_PASSWORD from the file .env. It must be the one that was there when the database was first started.'
@@ -436,7 +438,12 @@ wait_for_db() {
         ;;
     esac
     if [ "$(ticks)" -ge "$_until" ]; then
-      REASON='The database does not answer.'
+      REASON='The database does not answer.' _shut=''
+      case $_answer in
+        *'closed the connection'* | *'in recovery mode'* | *'critical system index'*) _shut=1 ;; # it stops as soon as somebody comes
+        *) sql -d postgres -c 'select 1' >/dev/null 2>&1 && _shut=1 ;; # it lets people in, but not to these data
+      esac
+      [ -z "$_shut" ] || REASON='The data of the site cannot be opened. Most likely a part of the database is damaged on the disk.'
       detail "$_answer"
       return 1
     fi
@@ -448,13 +455,19 @@ wait_for_db() {
 
 # has_tables: has the app set up its tables yet? On a brand new server it has not (1). 2 = that cannot be found out, and REASON
 # says why; it must never be taken for a "no". (-P reads the list of tables without its indexes, so a damaged index cannot
-# hide a table.)
+# hide a table. And a page of zeros on the disk reads like a list with nothing in it, without an error. So if that table is
+# missing, nothing else may be there either: what Postgres brings along itself has a number below 16384.)
 has_tables() {
-  _found=$(export PGOPTIONS=-P && sql -c "select to_regclass('public.schema_migrations') is not null" 2>"$WORK/errors") || {
+  _found=$(export PGOPTIONS=-P && sql -c "select case when to_regclass('public.schema_migrations') is not null then 'yes'
+    when exists (select from pg_class where oid >= 16384) then 'damaged' else 'no' end" 2>"$WORK/errors") || {
     cannot_say
     return 2
   }
-  [ "$_found" = t ]
+  if [ "$_found" = damaged ]; then
+    REASON=$DAMAGED FAULT=server
+    return 2
+  fi
+  [ "$_found" = yes ]
 }
 cannot_say() {
   REASON='The database cannot be read.' FAULT=server
@@ -544,19 +557,24 @@ is_writers_room() {
   [ "$_found" = 3 ]
 }
 
-# explain <file with error messages>: for the usual causes a better REASON; everything goes to the log.
+# explain <file with error messages>: for the usual causes a better REASON; everything goes to the log. ("I/O error" is what
+# Alpine, on which the image of Postgres is built, calls an input/output error.)
 explain() {
   detail "$(head -c 4000 "$1")"
   case $(cat "$1") in
     *'No space left on device'*) REASON='The disk of the server is full.' FAULT=server ;;
-    *'server closed the connection'* | *'could not connect'* | *'onnection refused'* | *'terminating connection'* | *'shutting down'* | *'starting up'* | *'in recovery mode'*)
+    *'I/O error'* | *'Input/output error'* | *'Read-only file system'*)
+      REASON='The server cannot use its disk properly any more. The disk may be failing.' FAULT=server ;;
+    *'invalid page'* | *'could not read block'* | *'missing chunk number'* | *'invalid memory alloc request'* | *'data is corrupt'* | \
+      *'corrupted page'* | *'unexpected zero page'* | *'could not access status of transaction'* | *'could not open file "base/'* | \
+      *'could not open critical system index'*) REASON=$DAMAGED FAULT=server ;;
+    *'server closed the connection'* | *'could not connect'* | *'onnection refused'* | *'terminating connection'* | *'shutting down'* | *'starting up'* | *'in recovery mode'* | \
+      *'could not receive data from server'* | *'could not send data to server'*)
       REASON='The database was stopped or restarted in the middle of it.' FAULT=server ;;
-    *'connection to server'*' failed'* | *'could not translate host name'* | *'out of '*memory* | *'annot allocate memory'*)
+    *'connection to server'*' failed'* | *'could not translate host name'* | *'out of '*memory* | *'annot allocate memory'* | *'timed out'* | \
+      *'cache lookup failed'* | *'schema "pg_catalog" does not exist'*)
       REASON='The database could not do it at the moment.' FAULT=server ;;
     *'lock timeout'*) REASON='The database was busy with something else for too long.' FAULT=server ;;
-    *'invalid page'* | *'could not read block'* | *'missing chunk number'* | *'invalid memory alloc request'* | *'data is corrupt'* | \
-      *'corrupted page'* | *'unexpected zero page'* | *'could not access status of transaction'* | *'could not open file "base/'*)
-      REASON='A part of the database is damaged on the disk and cannot be read.' FAULT=server ;;
     *'unsupported version'*) REASON='The file was made by a newer version of Postgres than the one on this server.' FAULT=file ;;
     *'does not appear to be a valid archive'* | *'input file is too short'*) REASON='This is not a backup file, or only a small piece of one.' FAULT=file ;;
   esac

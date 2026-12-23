@@ -1,9 +1,11 @@
 // Undo and redo that only touch the writer's own changes. What somebody did is remembered with the
 // permanent numbers of lines and characters, so it can be taken back wherever those are by then, and
-// whatever colleagues have written around them.
+// whatever colleagues have written around them. One key press takes back one thing.
+import type { Node as PmNode } from '@tiptap/pm/model';
 import type { EditorState } from '@tiptap/pm/state';
 import { Pen, countIds, inBoth, joinIds, notIn, sameRuns, type Deed, type ScriptLine } from '@writers-room/shared/script';
 import type { SavedChoice, ScriptBinding } from './binding';
+import { nodeRuns } from './lines';
 
 /** Origin of changes the writer makes outside the text itself: undo, redo, dragging a scene. */
 export const OWN_ACTION = 'own-action';
@@ -16,6 +18,8 @@ interface Step {
   deeds: Deed[];
   /** What was selected before it, or where the caret was. */
   before: SavedChoice | null;
+  /** It came to nothing by itself, such as bold that was switched on and off again at once. Nobody would count that as something they did. */
+  nothing: boolean;
 }
 
 export class ScriptUndo {
@@ -23,10 +27,14 @@ export class ScriptUndo {
   private readonly undone: Step[] = [];
   private lastEdit = -Infinity;
   private single = false;
+  /** What the editor showed before the last step. */
+  private was: PmNode | null = null;
+  /** Told when a key press shows nothing, because what it was about has been changed by somebody else, or by going back to a version. */
+  onNothing: ((what: 'undo' | 'redo') => void) | null = null;
 
   constructor(private readonly binding: ScriptBinding) {
     binding.ownOrigins.add(OWN_ACTION);
-    binding.onEdit = (deeds, before) => this.remember(deeds, before);
+    binding.onEdit = (deeds, before, was, now) => this.remember(deeds, before, was, now);
   }
 
   get canUndo(): boolean {
@@ -52,61 +60,86 @@ export class ScriptUndo {
   /** Do something outside the text, such as moving a scene, as a step of its own. */
   run(work: (pen: Pen) => void, before: SavedChoice | null = null): void {
     const { binding } = this;
+    const { script } = binding;
     const deeds: Deed[] = [];
-    binding.batch(() => binding.script.doc.transact(() => work(new Pen(binding.script, deeds)), OWN_ACTION));
+    const was = script.read();
+    binding.batch(() => script.doc.transact(() => work(new Pen(script, deeds)), OWN_ACTION));
+    if (deeds.length) this.add({ deeds, before, nothing: readTheSame(was, script.lines) });
     this.pause();
-    this.remember(deeds, before);
-    this.pause();
   }
 
-  undo(state: EditorState): boolean {
-    return this.step(this.done, this.undone, state);
+  undo(state: EditorState): void {
+    this.step('undo', state);
   }
 
-  redo(state: EditorState): boolean {
-    return this.step(this.undone, this.done, state);
+  redo(state: EditorState): void {
+    this.step('redo', state);
   }
 
-  private remember(deeds: Deed[], before: SavedChoice | null): void {
+  private remember(deeds: Deed[], before: SavedChoice | null, was: PmNode, shown: PmNode): void {
     if (!deeds.length) return;
-    this.undone.length = 0;
     const now = this.binding.now();
     const last = this.done[this.done.length - 1];
-    if (last && now - this.lastEdit < STEP_MS) for (const deed of deeds) addDeed(last.deeds, deed);
-    else this.done.push({ deeds, before });
-    if (this.done.length > MAX_STEPS) this.done.shift();
+    if (last && this.was && now - this.lastEdit < STEP_MS) {
+      for (const deed of deeds) addDeed(last.deeds, deed);
+      last.nothing = !last.deeds.length || readsTheSame(this.was, shown);
+      this.undone.length = 0;
+    } else {
+      this.add({ deeds, before, nothing: readsTheSame(was, shown) });
+      this.was = was;
+    }
     this.lastEdit = this.single ? -Infinity : now;
     this.single = false;
   }
 
-  private step(from: Step[], to: Step[], state: EditorState): boolean {
+  private add(step: Step): void {
+    this.undone.length = 0;
+    this.done.push(step);
+    if (this.done.length > MAX_STEPS) this.done.shift();
+  }
+
+  private step(what: 'undo' | 'redo', state: EditorState): void {
     const { binding } = this;
     const { script } = binding;
+    const [from, to] = what === 'undo' ? [this.done, this.undone] : [this.undone, this.done];
     this.pause();
     const before = binding.saveChoice(state);
     const deeds: Deed[] = [];
+    let nothing = true;
     let changed = false;
     binding.batch(() => {
-      // Nobody sees anything of a step that took itself back, or that a colleague has removed since. So the
-      // next one is taken along. What one press of Undo takes back, one press of Redo brings again.
-      for (let step: Step | undefined; !changed && (step = from.pop()); ) {
+      // A step that came to nothing is not worth a key press, so the next one is taken along. One that somebody has
+      // changed since is: going on from there would take back something that nobody has asked for.
+      for (let step: Step | undefined; nothing && (step = from.pop()); ) {
         const { deeds: done, before: wanted } = step;
         const was = script.read();
         const back: Deed[] = [];
         script.doc.transact(() => new Pen(script, back).takeBack(done), OWN_ACTION);
         binding.notCut(back);
+        // What one press of Undo takes back, one press of Redo brings again.
         deeds.push(...back);
+        nothing = step.nothing;
         changed = !readTheSame(was, script.lines);
         if (changed) binding.want(wanted);
       }
     });
-    if (deeds.length) to.push({ deeds, before });
-    return changed;
+    if (deeds.length) to.push({ deeds, before, nothing });
+    if (!nothing && !changed) this.onNothing?.(what);
   }
 }
 
 const readTheSame = (a: readonly ScriptLine[], b: readonly ScriptLine[]) =>
   a.length === b.length && a.every(({ element, runs }, i) => element === b[i]!.element && sameRuns(runs, b[i]!.runs));
+
+/** The same for two states of the editor. */
+function readsTheSame(a: PmNode, b: PmNode): boolean {
+  if (a.childCount !== b.childCount) return false;
+  for (let i = 0; i < a.childCount; i++) {
+    const [one, other] = [a.child(i), b.child(i)];
+    if (one !== other && (one.attrs.element !== other.attrs.element || !sameRuns(nodeRuns(one), nodeRuns(other)))) return false;
+  }
+  return true;
+}
 
 /** Add to a step what was done next, telling neighbouring letters as one deed. */
 function addDeed(deeds: Deed[], next: Deed): void {

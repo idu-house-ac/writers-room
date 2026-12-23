@@ -4,7 +4,7 @@
 # health check (not well as long as a script is stored in the old way), and stores something at the moment it is
 # asked to stop.
 #
-#   deploy/test/backup.test.sh             about seven minutes
+#   deploy/test/backup.test.sh             about ten minutes
 #   KEEP=1 deploy/test/backup.test.sh      leaves folder and containers behind for a look
 #
 # Needs only Docker. On a Mac it runs itself inside a small Linux container, because the commands are made for
@@ -81,9 +81,24 @@ write() { sql "insert into projects (title, format_profile, created_by) select '
 databases() { psql_in postgres -c "select count(*) from pg_database where datname ~ '^writers_room_($1)'"; }
 newest() { find "$SERVER/backups" -maxdepth 1 -name '*.dump' | sort | tail -n 1; }
 kept() { psql_in postgres -c "select max(datname) from pg_database where datname ~ '^writers_room_before_'"; }
+remark() { psql_in postgres -c "select shobj_description(oid, 'pg_database') from pg_database where datname = '$(kept)'"; }
 app_is_up() { [ "$(docker inspect --format '{{.State.Health.Status}}' "$(container app)")" = healthy ]; }
 # box <arguments>...: a container that sees the backups, for files that only root may read.
 box() { docker run --rm --network none -v "$SERVER/backups:/backups" -v "$WORK:/work" "$POSTGRES" "$@"; }
+
+# spoil <zero|urandom> <table or index> <page>...: the disk has lost these pages of it while the server was off.
+spoil() {
+  local with=$1 file
+  file=$(sql "select pg_relation_filepath('$2')")
+  shift 2
+  docker stop "$(container db)" >/dev/null
+  # shellcheck disable=SC2016
+  docker run --rm --network none --user root --volumes-from "$(container db)" "$POSTGRES" sh -c 'with=$1 file=$PGDATA/$2 && shift 2
+    for page; do dd if=/dev/$with of="$file" bs=8192 seek="$page" count=1 conv=notrunc; done' - "$with" "$file" "$@" 2>/dev/null
+  docker start "$(container db)" >/dev/null
+  # shellcheck disable=SC2016
+  soon 60 eval '[ "$(docker inspect --format "{{.State.Health.Status}}" "$(container db)")" = healthy ]'
+}
 
 # remove_containers: everything of this test in Docker, also what a run that was killed has left behind.
 remove_containers() {
@@ -321,6 +336,12 @@ sql "insert into snapshots (project_id, content_hash, name, kind) select id, 'x'
 wr RESTORE restore "$KEPT"
 check 'so does the kept database, without any file' is "$STATUS $(titles)" '0 First script; typed at the last moment; Written later'
 check 'what a browser has handed in since then comes along' eval 'said "words that browsers had handed in since then (1)" && is "$(sql "select name from snapshots")" "Own copy of Person 1"'
+# The services do not wait for the app: one of them has noted something before the list of backups was taken along.
+NOTED=$(sql 'select count(*) from backup_runs')
+sql "insert into backup_runs (finished_at, ok, kind, message) values (now(), true, 'check', 'noted at that moment')"
+with_functions "backup_tool note restore.sh carry-over $(kept)"
+check 'and what has been noted since the exchange stays in the list of backups' \
+  is "$(sql "select count(*) || ' ' || count(*) filter (where message = 'noted at that moment') from backup_runs")" "$((NOTED + 1)) 1"
 
 part 'A backup with which the app does not start'
 BEFORE=$(titles)
@@ -365,18 +386,33 @@ check 'the only copy is not among what goes' is "$(psql_in postgres -c "select s
 part 'A damaged spot on the disk, of all places in the list of the tables'
 GOOD=$(newest)
 write 'In no backup'
-INDEX=$(sql "select pg_relation_filepath('pg_class_relname_nsp_index')")
-sql checkpoint
-docker exec -u root "$(container db)" sh -c "for page in 1 2 3; do dd if=/dev/urandom of=\"\$PGDATA/$INDEX\" bs=8192 seek=\$page count=1 conv=notrunc; done; sync" 2>/dev/null
-docker restart "$(container db)" >/dev/null
-soon 60 psql_in postgres -c 'select 1' >/dev/null
+spoil urandom pg_class_relname_nsp_index 1 2 3
 wr '' backup
 check 'no backup can be made, and the reason is the true one' eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
 wr $'RESTORE\nyes' restore "$GOOD"
 check 'a restore asks whether to go on without one' said 'Restore without a backup of the present state?'
 check 'and brings the site back' eval 'is "$STATUS" 0 && app_is_up'
 check 'it says where the damaged data are, and that there is no file of them' eval 'said "a part of it is damaged on the disk" && said "There is no backup file of it"'
-check 'they are never cleared away' is "$(psql_in postgres -c "select shobj_description(oid, 'pg_database') from pg_database where datname = '$(kept)'")" 'There is no backup file of this one.'
+check 'they are never cleared away' is "$(remark)" 'There is no backup file of this one.'
+
+part 'A damaged spot where the database looks first, so that nobody gets to the data at all'
+spoil urandom pg_attribute_relid_attnum_index 1
+check 'nobody does' eval '! sql "select 1"'
+wr '' status
+check 'status does not call that well' eval 'is "$STATUS" 1 && said "RUNS, BUT NOBODY GETS TO THE DATA" && said "under \"The database does not start\""'
+wr '' backup
+check 'no backup can be made, and it says what to do' eval 'is "$STATUS" 1 && said "a part of the database is damaged on the disk" && said "under \"The database does not start\""'
+wr RESTORE restore "$GOOD"
+check 'a restore brings the site back' eval 'is "$STATUS" 0 && app_is_up && said "There is no backup file of it"'
+check 'the damaged data are never cleared away' is "$(remark)" 'There is no backup file of this one.'
+
+part 'A damaged spot that makes the database look empty'
+spoil zero pg_namespace 0
+wr '' backup
+check 'it is not taken for a new one' eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
+wr $'RESTORE\nyes' restore "$GOOD"
+check 'a restore brings the site back' eval 'is "$STATUS" 0 && app_is_up'
+check 'the damaged data are never cleared away' is "$(remark)" 'There is no backup file of this one.'
 
 part 'Every night one, whatever the clock does'
 cat >"$WORK/shim/date" <<'EOF'
@@ -498,6 +534,12 @@ check 'without the right password nobody gets in' said 'encrypted with another p
 cp -p "$WORK/env" "$SERVER/.env"
 with_functions backup_apply_settings
 check 'when it is switched off, the app does not speak of it any more' is "$(sql "select count(*) from backup_runs where kind in ('copy', 'check')")" 0
+
+part 'A damaged spot that stops the whole database whenever somebody asks for the data'
+spoil zero pg_class "$(sql "select split_part(trim('()' from ctid::text), ',', 1) from pg_class where relname = 'pg_class_oid_index'")"
+wr RESTORE restore "backups/${NEWEST##*/}"
+check 'the backup is put into a new one' eval 'is "$STATUS" 0 && said "in a new database."'
+check 'and the site works, with its contents' eval 'app_is_up && is "$(sql "select count(*) from projects where title = '"'First script'"'")" 1'
 
 part 'A database that does not start any more'
 docker exec "$(container db)" sh -c 'head -c 8192 /dev/zero >/var/lib/postgresql/data/global/pg_control'

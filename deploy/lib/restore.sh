@@ -5,7 +5,8 @@
 # The backup is loaded into a new database next to the live one and checked there while the site is
 # running. Only then the site goes away for a moment: a backup of the present state, the two databases
 # change names, the app starts. The database from before is kept. Nothing is ever emptied or overwritten.
-# Only if the database does not start at all, a new one is made, and the damaged files are kept as a copy.
+# Only if the database is damaged so badly that it cannot take in anything any more, a new one is made, and the damaged
+# files are kept as a copy.
 
 LAST_RESTORE="$STATE/last-restore" # how the last restore went, for "status" and for whoever had to close the window
 
@@ -82,14 +83,50 @@ restore_swap_in() {
 # says why. Visitors are let in again in any case: as long as the app does not answer they see the waiting page.
 restore_start_app() {
   local result
-  if [ -n "${JOURNAL[phase]:-}" ]; then # after an update that was cut off, the container may be the wrong one
-    bring_up db app && app_wait 1800 && app_stays_up 5
-  else
-    app_again 1800 && app_stays_up 5
-  fi
+  case "${JOURNAL[phase]:-}" in
+    '') app_again 1800 && app_stays_up 5 ;;
+    *) # An update was cut off, so the container may be the wrong one. And the data that were there before the restore may belong
+      # to the newer version, which the one that starts now cannot work with.
+      if [[ ${JOURNAL[phase]} == @(switched|going-back) ]] && ! restore_is_live "$RESTORE_NUMBER"; then
+        APP_PROBLEM="$HALF_WAY"
+        return 1
+      fi
+      bring_up db app && app_wait 1800 && app_stays_up 5 ;;
+  esac
   result=$?
   web_back || warn "$NO_WEB"
   return "$result"
+}
+
+HALF_WAY='That is because of the update that was cut off.'
+
+# restore_after_update: an update was cut off, and nothing has gone on with it. May a restore go first, and which version is
+# it that starts with the backup?
+restore_after_update() {
+  case "${JOURNAL[phase]}" in
+    open) return ;; # the new one is in its place
+    stopping | gone-back) version_from_before; return ;; # the data are its own
+  esac
+  # The update has the right backup and puts it back by itself, if it can.
+  if [ -z "${JOURNAL[stuck]:-}" ] && database_usable; then
+    fail 'The last update was cut off before it was finished. Nothing was changed.' 'Finish it first with: ./writers-room update'
+  fi
+  # The new one can read every backup, also one that it has made itself. Unless it is known not to work.
+  if [ "${JOURNAL[result]:-}" = went-back ]; then
+    version_from_before
+  else
+    quiet docker tag "${JOURNAL[new_app]}" "$PROJECT-app:latest"
+    rm -f "$KEPT_ENV"
+  fi
+}
+# restore_ends_update: with that version running, the update has come to its end, too.
+restore_ends_update() {
+  case "${JOURNAL[phase]:-} ${JOURNAL[result]:-}" in
+    'going-back went-back') update_result went-back "${JOURNAL[commit]:-}" ;;
+    going-back* | switched* | open*) update_result updated "${JOURNAL[commit]:-}" ;;
+  esac
+  journal_close
+  rm -f "$OLD_ENV"
 }
 
 # restore_skip: called when the app complains after a restore (WHEN_ILL, see app_wait). A script in the backup that cannot be
@@ -128,7 +165,13 @@ restore_unchanged() {
     restore_note result not-done
     say '' "$@" 'The backup is not live. The site has the data it had before.'
   fi
-  if site_comes_up 20; then say 'The site is running.'; else say "The site is not running at the moment. $problem" 'Start it with: ./writers-room settings'; fi
+  if [ "$problem" = "$HALF_WAY" ]; then
+    say "The site is not running, as before. $problem" 'Go on with: ./writers-room update'
+  elif site_comes_up 20; then
+    say 'The site is running.'
+  else
+    say "The site is not running at the moment. $problem" 'Start it with: ./writers-room settings'
+  fi
   return 1
 }
 
@@ -146,7 +189,8 @@ restore_now() {
     say 'Making a backup of everything as it is now.'
     backup_of_stopped_app before-restore
     case $? in
-      0 | 3) ;;
+      0) ;;
+      3) only_copy=only-copy ;; # nothing in it, it says. Whatever it is: there is no file of it
       *)
         problem=$BACKUP_PROBLEM
         restore_start_app
@@ -168,7 +212,7 @@ restore_now() {
   WHEN_ILL=restore_skip
   if restore_start_app; then
     restore_carry_over
-    journal_close
+    restore_ends_update
     restore_note result done
     say '' "Done. The site is running with the backup from $RESTORE_MADE."
     restore_words
@@ -205,14 +249,34 @@ restore_now() {
   restore_unchanged
 }
 
-# ---- When the database does not start any more ----
+# ---- When the database cannot be used any more ----
+
+# database_usable: can it take in a backup, next to the data that are live now? What was found out once counts for good.
+DATABASE_USABLE=''
+database_usable() {
+  if [ -z "$DATABASE_USABLE" ]; then
+    if _database_usable; then DATABASE_USABLE=yes; else DATABASE_USABLE=no; fi
+  fi
+  [ "$DATABASE_USABLE" = yes ]
+}
+_database_usable() {
+  if [ "$(state_of db)" != healthy ]; then
+    say 'The database is not running. Starting it...'
+    if ! { bring_up db && db_wait 180; }; then return 1; fi
+  fi
+  case "$(data_state)" in open | shut) return 0 ;; esac
+  say 'The database does not let anybody in. Starting it anew...'
+  steady docker restart "$(container_of db)"
+  if ! db_wait 180; then return 1; fi
+  case "$(data_state)" in open | shut) ;; *) return 1 ;; esac
+}
 
 # restore_into_new <file as typed>: sets the damaged files aside and puts the backup into a new, empty database.
 restore_into_new() {
   local size volume="${PROJECT}_db-data"
   case "$DB_PROBLEM" in *disk*full*) fail "The database does not start. $DB_PROBLEM Nothing was changed." "${ROOM_ADVICE[@]}" \
     'Then restart the server (reboot). Everything starts by itself.' ;; esac
-  say 'The database of this site does not start any more; its files seem to be damaged.' \
+  say 'The database of this site cannot be used any more; its files seem to be damaged.' \
     'The backup can be put into a new database. First a look at the backup.'
   case "$1" in writers_room_before_*) fail 'The database with that name is in the same damaged files.' 'Nothing was changed. Name a file: ./writers-room backup list shows them.' ;; esac
   backup_locate "$1"
@@ -234,7 +298,7 @@ restore_into_new() {
 }
 
 restore_new_now() {
-  local volume="${PROJECT}_db-data" helper=(docker run --rm --network none --user root --entrypoint sh)
+  local further=() volume="${PROJECT}_db-data" helper=(docker run --rm --network none --user root --entrypoint sh)
   app_stop
   steady compose stop db
   say '' 'Keeping the damaged files...'
@@ -260,10 +324,11 @@ restore_new_now() {
   say 'Starting the site. If the backup comes from an older version, the app now brings it up to date.'
   if ! { bring_up && app_wait 1800 && web_back; }; then
     web_back
-    fail "The backup is in the new database, but the app does not work with it. $(start_problem)" "$SEND_LOG"
+    [ -z "${JOURNAL[phase]:-}" ] || further=('Go on with: ./writers-room update' 'If that does not help:')
+    fail "The backup is in the new database, but the app does not work with it. $(start_problem)" "${further[@]}" "$SEND_LOG"
   fi
   backup_no_copies
-  journal_close
+  restore_ends_update
   restore_note result done
   say '' "Done. The site is running with the backup from $RESTORE_MADE, in a new database."
   restore_words
@@ -318,26 +383,21 @@ cmd_restore() {
   start_log restore
   take_lock_or_stop restore
   CUT_OFF='The restore was cut off.'
-  if journal_load; then
-    case "${JOURNAL[phase]}" in
-      open) ;;
-      stopping | gone-back) version_from_before ;; # the data is in order
-      *) fail 'The last update was cut off before it was finished. Nothing was changed.' 'Finish it first with: ./writers-room update' ;;
-    esac
-  fi
+  if journal_load; then restore_after_update; fi
   is_installed && [ -n "$(app_image)" ] || fail 'The site has not been started on this server yet.' 'Start it first with: ./writers-room update'
   trap restore_cancel INT TERM HUP
   backup_known_migrations
-  if [ "$(state_of db)" != healthy ]; then
-    say 'The database is not running. Starting it...'
-    if ! { bring_up db && db_wait 180; }; then restore_into_new "$1"; return; fi
-  fi
+  if ! database_usable; then restore_into_new "$1"; return; fi
 
   FILE_ARGUMENT=$1 FILE_OPTIONS=()
   case "$1" in writers_room_before_*) prepare=prepare-kept ;; *) backup_locate "$1" ;; esac
   say 'Loading the backup into a new database, next to the live one, to check it. The site is not touched yet.'
   TOOL_OPTIONS=("${FILE_OPTIONS[@]}" "${MIGRATION_OPTIONS[@]}")
-  backup_tool say restore.sh "$prepare" "$FILE_ARGUMENT" || backup_unusable 'Nothing was changed.'
+  if ! backup_tool say restore.sh "$prepare" "$FILE_ARGUMENT"; then
+    TOOL_OPTIONS=()
+    if data_damaged "${TOLD[problem]}"; then say '' && restore_into_new "$1"; return; fi
+    backup_unusable 'Nothing was changed.'
+  fi
   TOOL_OPTIONS=()
   RESTORE_DATABASE=${TOLD[database]} RESTORE_NUMBER=${TOLD[number]} RESTORE_MADE=${TOLD[made]}
 

@@ -1,5 +1,6 @@
 // The page changes while somebody is working in it, because colleagues write. This keeps the place that
 // is being looked at where it is on the screen, and the caret where this person has just put it.
+import type { Node as PmNode } from '@tiptap/pm/model';
 import { Plugin, type EditorState } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { allLines, findLine } from './sync/lines';
@@ -72,13 +73,55 @@ const lineBox = (view: EditorView, pos: number) => {
   return dom instanceof HTMLElement ? dom.getBoundingClientRect() : null;
 };
 
-/** The caret when it can be seen, otherwise the first line that can be seen. */
-function landmark(view: EditorView, { top, bottom }: DOMRect): Landmark | null {
-  // While the script is empty there is nothing to look at, except for somebody who is about to write.
-  // What comes in now is seen from its beginning.
-  if (view.state.doc.content.size <= 2 && !view.hasFocus()) return null;
-  const caret = caretBox(view);
-  if (caret && caret.top >= top && caret.bottom <= bottom) return { top: caret.top, again: () => caretBox(view)?.top ?? null };
+type LineId = string | null;
+
+const idsOf = (doc: PmNode): LineId[] => allLines(doc).map((line) => line.id);
+
+/** Whether these are the same lines in the same order, whatever is in them. */
+function sameLines(a: PmNode, b: PmNode): boolean {
+  if (a === b) return true;
+  if (a.childCount !== b.childCount) return false;
+  for (let i = 0; i < a.childCount; i++) if (a.child(i) !== b.child(i) && a.child(i).attrs.id !== b.child(i).attrs.id) return false;
+  return true;
+}
+
+/**
+ * What the window stays with when the script changes from `had` to `now`: the caret, or a line. `seen` are the lines in
+ * the window, `caret` is the number of the line that has the caret by then, or null when that cannot be seen. When a
+ * colleague moves the scene of the caret to another place, the window only goes along if that was most of what is in it.
+ */
+export function staysWith(seen: readonly LineId[], had: readonly LineId[], now: readonly LineId[], caret: number | null): 'caret' | { line: LineId } | null {
+  const inWindow = new Set(seen);
+  const before = new Set(had);
+  /** Lines that stand next to each other by then: some that were in the window, new ones, and that of the caret. */
+  interface Group {
+    lines: LineId[];
+    hasCaret: boolean;
+    /** What stands above and below them, out of what was there before. */
+    above?: LineId;
+    below?: LineId;
+  }
+  const groups: Group[] = [{ lines: [], hasCaret: false }];
+  now.forEach((id, i) => {
+    const group = groups[groups.length - 1]!;
+    if (i === caret) group.hasCaret = true;
+    if (inWindow.has(id)) group.lines.push(id);
+    else if (i !== caret && before.has(id)) {
+      group.below = id;
+      if (group.lines.length || group.hasCaret) groups.push({ lines: [], hasCaret: false });
+      groups[groups.length - 1]!.above = id;
+    }
+  });
+  const own = groups.find((group) => group.hasCaret);
+  const most = groups.reduce((a, b) => (b.lines.length > a.lines.length ? b : a));
+  const start = had.indexOf(seen[0] ?? null);
+  const isInPlace = own && (own.above === had[start - 1] || own.below === had[start + seen.length]);
+  if (own && (own === most || isInPlace)) return 'caret';
+  return most.lines.length ? { line: most.lines[0]! } : null;
+}
+
+/** The lines in the window, and how high they are. */
+function linesIn(view: EditorView, { top, bottom }: DOMRect): Map<LineId, number> {
   const lines = allLines(view.state.doc);
   let low = 0;
   let high = lines.length;
@@ -87,31 +130,49 @@ function landmark(view: EditorView, { top, bottom }: DOMRect): Landmark | null {
     if ((lineBox(view, lines[mid]!.pos)?.bottom ?? Infinity) <= top) low = mid + 1;
     else high = mid;
   }
-  const seen: { id: string | null; top: number }[] = [];
+  const seen = new Map<LineId, number>();
   for (const { id, pos } of lines.slice(low)) {
     const box = lineBox(view, pos);
     if (!box || box.top >= bottom) break;
-    seen.push({ id, top: box.top });
+    seen.set(id, box.top);
   }
-  if (!seen.length) return null;
-  return {
-    top: 0,
-    // The first of them can be the one that was taken out.
-    again: () => {
-      for (const { id, top: was } of seen) {
-        const line = findLine(view.state.doc, id);
-        const box = line && lineBox(view, line.pos);
-        if (box) return box.top - was;
-      }
-      return null;
-    },
-  };
+  return seen;
 }
 
-/** Do something that can change the height of the page above the place somebody is looking at. */
-export function keepSteady(view: EditorView, work: () => void): void {
+/** The caret when it can be seen, or else a line, see `staysWith`. */
+function landmark(view: EditorView, window: DOMRect, next: Next): Landmark | null {
+  const { doc } = view.state;
+  // While the script is empty there is nothing to look at, except for somebody who is about to write.
+  // What comes in now is seen from its beginning.
+  if (doc.content.size <= 2 && !view.hasFocus()) return null;
+  const caret = caretBox(view);
+  const canSee = caret && caret.top >= window.top && caret.bottom <= window.bottom;
+  const byCaret = () => ({ top: caret!.top, again: () => caretBox(view)?.top ?? null });
+  if (canSee && sameLines(doc, next.doc)) return byCaret();
+  const seen = linesIn(view, window);
+  const stays = staysWith([...seen.keys()], idsOf(doc), idsOf(next.doc), canSee ? next.selection.$head.index(0) : null);
+  if (stays === 'caret') return byCaret();
+  return (
+    stays && {
+      top: seen.get(stays.line)!,
+      again: () => {
+        const line = findLine(view.state.doc, stays.line);
+        return (line && lineBox(view, line.pos)?.top) ?? null;
+      },
+    }
+  );
+}
+
+/** What the editor is about to show. */
+type Next = Pick<EditorState, 'doc' | 'selection'>;
+
+/**
+ * Do something that can change the height of the page above the place somebody is looking at. When it changes the
+ * script and `next` says so, the window does not follow a line that a colleague has moved to another place.
+ */
+export function keepSteady(view: EditorView, work: () => void, next: Next = view.state): void {
   const area = view.dom.closest<HTMLElement>('.paper-scroll');
-  const mark = area && landmark(view, area.getBoundingClientRect());
+  const mark = area && landmark(view, area.getBoundingClientRect(), next);
   if (!mark) return work();
   // Some browsers do something like it themselves, but only for the line at the very top.
   area.style.overflowAnchor = 'none';

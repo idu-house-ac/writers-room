@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test';
 import { SCRIPT, expect, test, withLines, type ScriptPage } from './script';
 
 test('what two people write at the same time stays where each of them wrote it', async ({ room }) => {
@@ -56,6 +57,28 @@ test('Undo takes back your own words and leaves those of a colleague', async ({ 
   await ben.reads(withLines(SCRIPT, 'action: Rain.', 'action: He waits. The street is empty.'));
   await ben.page.keyboard.press('ControlOrMeta+z');
   await olive.reads(withLines(SCRIPT, 'action: Rain.', 'action: He waits.'));
+});
+
+test('Undo says so when a colleague has already removed what it is about, and does not reach for something older', async ({ room }) => {
+  const { olive, ben } = await room();
+  await ben.click('Unpacked boxes.');
+  await ben.type(' Dust everywhere.');
+  // What follows within half a second goes back together.
+  await ben.page.waitForTimeout(600);
+  await ben.click('Rain. Tomas drags');
+  await ben.type(' Thunder.');
+  await olive.shows('Thunder.');
+  await olive.click('Rain. Tomas drags');
+  for (const _ of ' Thunder.') await olive.page.keyboard.press('Backspace');
+  const left = SCRIPT.map((line) => (line.startsWith('action: Unpacked') ? `${line} Dust everywhere.` : line));
+  await ben.reads(left);
+  await ben.page.keyboard.press('ControlOrMeta+z');
+  await expect(ben.page.getByText('Nothing to undo here')).toBeVisible();
+  await Promise.all([olive.reads(left), ben.reads(left)]);
+  await ben.page.getByRole('button', { name: 'Undo' }).click();
+  await Promise.all([olive.reads(SCRIPT), ben.reads(SCRIPT)]);
+  await expect(ben.page.getByText('Nothing to undo here')).toBeVisible();
+  await expect(ben.page.getByText('Nothing to undo here')).toBeHidden({ timeout: 10_000 });
 });
 
 test('Undo selects the words again that were selected before, and none of a colleague', async ({ room }) => {
@@ -181,6 +204,30 @@ test('clicks, arrow keys and the mouse do what they should while a colleague is 
   await ben.reads(expected);
 });
 
+test('words that come back take along a caret that nobody has touched, and no other', async ({ room }) => {
+  const { olive, ben } = await room();
+  const without = SCRIPT.map((line) => (line.startsWith('action: Rain.') ? 'action: Rain.' : line));
+  for (const [first, behind] of [['nothing', 'Tomas drags'], ['a click', 'Rain.'], ['a key', 'Rain.']] as const) {
+    const his = await ben.placeOf('Tomas drags', 'Rain.');
+    await ben.page.mouse.click(his.right, his.y);
+    // Olive takes out everything behind the first word. So his caret stands behind that.
+    const hers = await olive.placeOf(' Tomas', 'Rain.');
+    await olive.page.mouse.click(hers.left, hers.y);
+    await olive.page.keyboard.press('Shift+End');
+    await olive.page.keyboard.press('Backspace');
+    await ben.reads(without);
+    const there = await ben.placeOf('Rain.', 'Rain.');
+    if (first === 'a click') await ben.page.mouse.click(there.right, there.y);
+    if (first === 'a key') await ben.page.keyboard.press('End');
+    await olive.page.keyboard.press('ControlOrMeta+z');
+    await ben.reads(SCRIPT);
+    await ben.type('!');
+    await olive.reads(SCRIPT.map((line) => line.replace(behind, `${behind}!`)));
+    await ben.page.keyboard.press('Backspace');
+    await olive.reads(SCRIPT);
+  }
+});
+
 test('letters that take several keys stay whole while a colleague types in the same line', async ({ room }) => {
   const { olive, ben } = await room();
   const words = 'Rain. Tomas drags a chair under the awning.';
@@ -283,6 +330,41 @@ test('the line that somebody writes in stays where it is while a colleague adds 
   expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1);
   await ben.type(' And so on.');
   await olive.shows('Part 7 ends here. And so on.');
+});
+
+test('the window does not jump when a colleague moves the scene in it, but follows what one is writing', async ({ room }) => {
+  const names = [...'ABCDEFGHIJKLMN'];
+  const scenes = names.flatMap((name) => [`sceneHeading: INT. ROOM ${name} - DAY`, ...['One', 'Two', 'Three'].map((n) => `action: ${n} in ${name}. Somebody looks out of the window.`)]);
+  const { olive, ben } = await room({ script: scenes });
+  const scroller = ben.page.locator('.paper-scroll');
+  const topOf = async (line: Locator) => (await line.boundingBox())!.y - (await scroller.boundingBox())!.y;
+  /** The scenes in their order, once Ben has them like that and the page breaks have been worked out. */
+  const order = async (expected: string) => {
+    const headings = async () => (await ben.read()).flatMap((line) => /ROOM (.) - DAY/.exec(line)?.[1] ?? []).join('');
+    await expect.poll(headings).toBe(expected);
+    await ben.page.waitForTimeout(500);
+  };
+  const mine = await ben.line('Two in D.');
+  await mine.evaluate((line) => line.scrollIntoView({ block: 'center' }));
+  await ben.click('Two in D.');
+  const above = await ben.line('INT. ROOM C');
+  const before = await topOf(above);
+  await olive.moveScene('ROOM D', 'ROOM L');
+  await order('ABCEFGHIJKDLMN');
+  expect(Math.abs((await topOf(above)) - before)).toBeLessThanOrEqual(1);
+  await expect(mine).not.toBeInViewport();
+  // His caret has gone along, and once he writes, he sees where.
+  await ben.type(' It rains.');
+  await expect(mine).toBeInViewport();
+  await mine.evaluate((line) => line.scrollIntoView({ block: 'center' }));
+  await ben.page.waitForTimeout(300);
+  const there = await topOf(mine);
+  const typing = ben.type(' It has been raining for days, and nobody knows when it will stop.');
+  await olive.moveScene('ROOM D', 'ROOM F');
+  await typing;
+  await order('ABCEDFGHIJKLMN');
+  expect(Math.abs((await topOf(mine)) - there)).toBeLessThanOrEqual(1);
+  await olive.shows('Two in D. Somebody looks out of the window. It rains. It has been raining for days, and nobody knows when it will stop.');
 });
 
 test('lines that are dragged with the mouse take along what a colleague is writing in them', async ({ room }) => {

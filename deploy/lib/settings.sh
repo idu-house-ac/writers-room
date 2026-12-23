@@ -329,7 +329,7 @@ cmd_settings() {
 
 # settings_apply: start what has changed, wait, and go back to the settings from before if that fails.
 settings_apply() {
-  local started problem limit=$((START_LIMIT < 600 ? START_LIMIT : 600)) where='docs/runbooks/deploy.md, under "The site does not work"'
+  local started problem limit=$((START_LIMIT < 600 ? START_LIMIT : 600))
   started=$(date +%s)
   if bring_up && app_wait "$limit" && app_stays_up 5 && web_back; then
     keep_good_settings
@@ -356,8 +356,11 @@ settings_apply() {
       *disk*full*) fail "$(as_before)" "${ROOM_ADVICE[@]}" 'Then restart the server (reboot). Everything starts by itself.' ;;
       *'uses port'*) fail "$(as_before)" 'When the port is free again: ./writers-room settings' ;;
     esac
-    [ "$(state_of db)" != restarting ] || where='docs/runbooks/backups.md, under "The database does not start"'
-    fail 'It has worked with the same settings before, so the reason is another one.' "$(as_before)" "What to do is in $where."
+    if [ "$(state_of db)" = restarting ] || data_damaged "$problem"; then
+      fail 'It has worked with the same settings before, so the reason is another one.' "$(as_before)" "$DATA_ADVICE"
+    fi
+    fail 'It has worked with the same settings before, so the reason is another one.' "$(as_before)" \
+      'What to do is in docs/runbooks/deploy.md, under "The site does not work".'
   fi
   say 'Going back to the settings from before...'
   room_to_go_back
@@ -367,7 +370,8 @@ settings_apply() {
       "Your .env was not touched: correct it (nano .env), $again"
   fi
   web_back
-  fail 'The site does not start with the settings from before either, so the reason is another one.' "$(as_before)" 'Try: ./writers-room update'
+  if data_damaged "$(start_problem)"; then set -- "$DATA_ADVICE"; else set -- 'Try: ./writers-room update'; fi
+  fail 'The site does not start with the settings from before either, so the reason is another one.' "$(as_before)" "$@"
 }
 
 # keep_good_settings: remember the settings the site has just started well with.

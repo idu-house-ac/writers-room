@@ -3,7 +3,7 @@
 # Sourced by ./writers-room.
 
 cmd_status() {
-  local service name state says times free enough well=1 last
+  local service name state says times free enough well=1 last damaged=''
   [ $# -eq 0 ] || fail './writers-room status does not take anything after it.' 'Just: ./writers-room status'
   need_docker
   settings_or_stop
@@ -25,6 +25,10 @@ cmd_status() {
     # The app knows before Docker does, which after a start gives it half an hour, and it can say what is wrong.
     [ "$service" != app ] || says=$(app_says)
     [ -z "$says" ] || state=unhealthy
+    # And Docker calls the database healthy even if nobody gets to the data.
+    if [ "$service $state" = 'db healthy' ]; then
+      case "$(data_state)" in shut | broken) state=shut damaged=1 ;; esac
+    fi
     case "$state" in healthy | running | starting | restarting) times=$(crashed "$service") ;; esac
     [ -z "$times" ] || { [ "$times" -lt 5 ] && state=crashed || state=restarting; }
     case "$state" in
@@ -34,6 +38,7 @@ cmd_status() {
         row "$name" 'RUNS, BUT REPORTS THAT SOMETHING IS WRONG' && well=0
         [ -z "$says" ] || row '' "$says"
         ;;
+      shut) row "$name" 'RUNS, BUT NOBODY GETS TO THE DATA' && row '' "$DATA_ILL" && well=0 ;;
       crashed) row "$name" "HAS STOPPED BY ITSELF and was started again ($([ "$times" = 1 ] && echo once || echo "$times times") so far)" && well=0 ;;
       restarting) row "$name" "STOPS AND STARTS AGAIN AND AGAIN (${times:-many} times so far)" && well=0 ;;
       *) row "$name" 'IS NOT RUNNING' && well=0 ;;
@@ -84,7 +89,12 @@ TEXT
     else
       say 'The last update stopped half way. Go on with it: ./writers-room update'
     fi
-    [ "${JOURNAL[phase]}" != gone-back ] || say 'If that has been tried already, these may help: ./writers-room settings, or a backup: ./writers-room restore'
+    if [ "${JOURNAL[phase]}" = gone-back ]; then
+      say 'If that has been tried already, these may help: ./writers-room settings, or a backup: ./writers-room restore'
+    elif [ -n "$damaged${JOURNAL[stuck]:-}" ]; then
+      say 'If that has been tried already, a backup may help: ./writers-room restore'
+      [ -z "$damaged" ] || say "$DATA_ADVICE"
+    fi
     return 1
   fi
   case "$(last_update result)" in
@@ -99,6 +109,9 @@ TEXT
   [ -z "$last" ] || say '' "The update of $(human_date "$(last_update when)") $last. Its log:" "  $(last_update log)"
   if [ "$free" -lt 1000 ]; then
     say '' 'Make room on the disk first, as it says above. All the steps are in docs/runbooks/deploy.md, under' '"The disk is nearly full".'
+    return 1
+  elif [ -n "$damaged" ]; then
+    say '' "$DATA_ADVICE"
     return 1
   elif [ "$well" = 0 ]; then
     say '' 'If this does not change within a few minutes, try ./writers-room settings, which starts what is not' \

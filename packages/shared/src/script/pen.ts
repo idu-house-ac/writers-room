@@ -714,8 +714,8 @@ export class Pen {
     };
     const lines = new Set<Segment>();
     eachPiece(script, copies.now(ids), (item, from) => {
-      const segment = item.deleted ? script.segmentOf([item.id.client, from]) : undefined;
-      const head = segment?.group?.head;
+      const segment = script.segmentOf([item.id.client, from]);
+      const head = segment?.line ? undefined : segment?.group?.head;
       const gone = head && !head.line && goneIn(head);
       if (!gone || !isEmpty(gone)) return;
       // It can also stand behind a line start that was put in and taken out in front of it since.
@@ -756,6 +756,19 @@ export class Pen {
       const known = states.get(segment);
       if (!known) states.set(segment, { was: deed.was, now: deed.now, hidden: deed.hidden });
       else if (this.isStill(known.was, deed.now)) [known.was, known.hidden] = [deed.was, deed.hidden];
+    }
+    // Going to a version and back again takes out a joined line as the several lines that it is in that version.
+    for (const [segment, state] of [...states]) {
+      const { now } = state;
+      if (!now || !('gone' in now) || segment.line || this.isStill(readOff(segment.map.get('off')), now)) continue;
+      const copies = script.copies();
+      const text = new IdSet(copies.first(now.gone));
+      const joined = now.gone.flatMap(([client, clock]) => (isStart(script.item([client, clock])!) ? (script.segmentOf([client, clock]) ?? []) : []));
+      for (const part of [segment, ...joined]) {
+        const gone = (!part.line && goneIn(part)) || [];
+        if (!gone.length || notIn(copies.first(gone), text).length || (part !== segment && states.has(part))) continue;
+        states.set(part, { ...(part === segment ? state : { was: { on: true }, hidden: false }), now: readOff(part.map.get('off')) });
+      }
     }
     const mine = [...states].filter(([segment, { now }]) => {
       const off = readOff(segment.map.get('off'));
@@ -927,6 +940,8 @@ export class Pen {
         const lost = instead && segment && !there ? segment : null;
         const beside = lost && this.besideOf(item!, from, going);
         const into = lost && !beside ? this.leftFor(lost) : null;
+        // It is in the script again, but in a line that has been taken out since.
+        if (item && !away && !instead && !script.segmentOf([client, from])?.line) all = false;
         if (away && !there && !beside && !into) all = false;
         else if (away) {
           let stretch = beside && 'was' in beside ? beside : stretches[stretches.length - 1];

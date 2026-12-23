@@ -89,7 +89,7 @@ _stop() {
 
 # _is_room: is there space for the next backup, and for the test database?
 _is_room() {
-  _live_bytes=$(sql -c 'select pg_database_size(current_database())') || { REASON='The database does not answer.'; return 1; }
+  _live_bytes=$(sql -c 'select pg_database_size(current_database())' 2>"$WORK/errors") || { cannot_say; return 1; }
   # A backup is compressed and usually much smaller than the database. The last one says how much.
   if _last=$(newest_good); then _guess=$(($(bytes_of "$BACKUP_DIR/$_last") * 3 / 2 + 1000000)); else _guess=$_live_bytes; fi
   enough_room "$_guess" "$_live_bytes"
@@ -98,7 +98,8 @@ _is_room() {
 # room: the same question, before an update or a restore takes the site away. The answer is still right a moment later,
 # because it waits until no other backup is at work. "needs" is what must be free, with the reserve, in MB.
 room() {
-  if ! { first_look && take_lock 1800 && wait_for_db 60; }; then return 1; fi
+  trap _tidy EXIT
+  if ! { first_look && take_lock 1800 && wait_for_db 60 && write_questions; }; then return 1; fi
   _is_room
   _result=$?
   tell needs $(((${NEEDED:-0} + ${RESERVE:-0}) / 1000000))

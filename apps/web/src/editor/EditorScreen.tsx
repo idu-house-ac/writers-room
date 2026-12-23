@@ -53,6 +53,12 @@ function statusText({ status, kept, editable }: ScriptState): string {
   }
 }
 
+/** Said when a key press shows nothing. Without it, Undo would seem broken. */
+const NOTHING_TO = {
+  undo: 'Nothing to undo here: what you did has already been changed or removed.',
+  redo: 'Nothing to redo here: this has been changed since.',
+};
+
 const STATUS_DOT: Record<SyncStatus, string> = { connecting: 'busy', saving: 'busy', saved: '', 'not-saved': 'bad', offline: 'bad', readonly: 'off', ended: 'bad' };
 
 export function EditorScreen(props: {
@@ -137,19 +143,25 @@ export function EditorScreen(props: {
     });
   }, [editor, loaded, canEdit]);
 
-  // Restore notices from the collaboration server ("Amadin restored Draft 2").
+  // Things to be told in passing.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = script.onLive((message) => {
-      if (message.type !== 'restore') return;
-      setToast(`${message.by} restored ${snapshotLabel(message.version)}`);
-      setHistoryKey((k) => k + 1);
+    const say = (text: string) => {
+      setToast(text);
       clearTimeout(timer);
       timer = setTimeout(() => setToast(null), 8000);
+    };
+    // "Amadin restored Draft 2"
+    const stop = script.onLive((message) => {
+      if (message.type !== 'restore') return;
+      say(`${message.by} restored ${snapshotLabel(message.version)}`);
+      setHistoryKey((k) => k + 1);
     });
+    script.undo.onNothing = (what) => say(NOTHING_TO[what]);
     return () => {
       clearTimeout(timer);
       stop();
+      script.undo.onNothing = null;
     };
   }, [script]);
 

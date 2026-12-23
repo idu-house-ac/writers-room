@@ -130,9 +130,11 @@ export class Person {
     return this.lines.map((l, i) => (i === row ? `${l.text.slice(0, offset)}|${l.text.slice(offset)}` : l.text)).join(' / ');
   }
 
+  /** Click somewhere, or select something with the mouse. */
   goTo(row: number, offset: number, toRow = row, toOffset = offset): void {
     const at = (r: number, o: number) => this.lines[r]!.pos + 1 + o;
     this.view.focused = true;
+    this.binding.stay();
     this.view.dispatch(this.state.tr.setSelection(TextSelection.create(this.state.doc, at(row, offset), at(toRow, toOffset))));
   }
 

@@ -194,12 +194,18 @@ _stop() {
 load_next_to_live() {
   trap _tidy EXIT
   trap _stop TERM INT HUP
-  first_look && take_lock 1800 && wait_for_db 60 && write_questions || give_up "$REASON"
+  first_look && take_lock 1800 && wait_for_db 60 postgres && write_questions || give_up "$REASON"
   drop_leftovers
   measure || give_up "$REASON"
   enough_room 0 "$TEXT_BYTES" || give_up "$REASON"
   LOADED=$(own_name "$1")
-  load "$FILE" "$LOADED" || give_up "$REASON"
+  if ! load "$FILE" "$LOADED"; then
+    # It has just been read completely, and when it was made here it was loaded and compared.
+    if [ "$FAULT" = file ] && in_folder && [ "$(note "${FILE##*/}" made)" = here ]; then
+      REASON='The file is in order, but the database could not load it.' FAULT=server
+    fi
+    give_up "$REASON"
+  fi
   facts_of "$LOADED" "$WORK/loaded" || give_up 'The backup was loaded, but its contents cannot be read.'
 }
 
@@ -248,7 +254,7 @@ prepare_kept() {
   case ${1:-} in "$LIVE"_before_[0-9]*) ;; *) give_up "There is no kept database ${1:-}." ;; esac
   trap _tidy EXIT
   trap _stop TERM INT HUP
-  first_look && take_lock 1800 && wait_for_db 60 && write_questions || give_up "$REASON"
+  first_look && take_lock 1800 && wait_for_db 60 postgres && write_questions || give_up "$REASON"
   exists "$1" || give_up "The database $1 is not on this server any more. Kept ones: $(databases before | tr '\n' ' ')"
   drop_leftovers
   enough_room 0 "$(sql -d postgres -c "select pg_database_size('$1')")" || give_up "$REASON"
@@ -301,7 +307,7 @@ exists() { [ "$(sql -d postgres -c "select 1 from pg_database where datname = '$
 
 go_live() {
   case ${1:-} in "$LIVE"_restore_[0-9]*) ;; *) give_up 'go-live needs the name of a prepared database.' ;; esac
-  wait_for_db 60 && write_questions || give_up "$REASON"
+  wait_for_db 60 postgres && write_questions || give_up "$REASON"
   trap _tidy EXIT
   exists "$1" || give_up 'The prepared database is not there any more. Please start the restore again.'
   # A nightly backup that has just begun may finish first; one that begins now waits for the new database.
@@ -312,6 +318,7 @@ go_live() {
   fi
   is_writers_room "$LIVE"
   case $? in 1) tell usable no ;; 2) tell usable damaged ;; esac # what goes now could not be put live again
+  flush_outbox # what has been noted up to now belongs to the list that carry_over takes along
   _kept=${LIVE}_before_$(date -u +%Y%m%d_%H%M%S)
   swap "$_kept" "$1" "${2:-}" || give_up 'The databases could not be exchanged. Everything is as it was before.'
   tell kept "$_kept"
@@ -319,7 +326,7 @@ go_live() {
 
 go_back() {
   case ${1:-} in "$LIVE"_before_[0-9]*) ;; *) give_up 'go-back needs the name of a kept database.' ;; esac
-  wait_for_db 60 && write_questions || give_up "$REASON"
+  wait_for_db 60 postgres && write_questions || give_up "$REASON"
   trap _tidy EXIT
   exists "$1" || give_up 'The kept database is not there.'
   _failed=$(own_name restore)
@@ -328,7 +335,8 @@ go_back() {
 }
 
 # carry_over: the list of backups describes this server, not the scripts, so it does not go back in time with
-# them, and it is not replaced by the one of another server that the backup may come from. The app shows what is in it.
+# them, and it is not replaced by the one of another server that the backup may come from. The app shows what is in it. What
+# has been noted since the exchange stays as well: the services do not wait for the app.
 # And when a browser still has words that a restored script does not have, it hands them in as a version of the history, "Own
 # copy of ...". If that restore is taken back, those versions have to come along: the browser does not have the words any more.
 carry_over() {
@@ -336,10 +344,11 @@ carry_over() {
   for _db in "$1" "$LIVE"; do
     [ "$(sql -d "$_db" -c "select to_regclass('public.backup_runs') is not null")" = t ] || return 0
   done
+  _exchanged=$(epoch_of "$(printf '%s' "${1#"$LIVE"_before_}" | cut -c1-15 | tr _ -)")
   _columns='finished_at, ok, kind, file, bytes, message'
   sql -d "$1" -c "copy (select $_columns from public.backup_runs order by id) to stdout" |
     sql -1 -c "create temp table kept as select $_columns from public.backup_runs limit 0" -c 'copy kept from stdin' \
-      -c 'delete from public.backup_runs where exists (select from kept)' \
+      -c "delete from public.backup_runs where exists (select from kept) and finished_at < to_timestamp('${_exchanged:-infinity}')" \
       -c "insert into public.backup_runs ($_columns) select $_columns from kept order by finished_at"
   # The same columns on both sides: only between databases that have the same changes behind them.
   _known='select string_agg(name, chr(32) order by name) from public.schema_migrations'

@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import type { CommentThread, ProjectDetail, SnapshotDetail } from '@writers-room/shared';
 import { findStretch, idFromText, runsText, ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
-import { convertScripts, linesOfOldScript, prepareDatabase } from '../src/convert';
+import { convertScripts, linesOfOldScript, prepareDatabase, skipUnconverted } from '../src/convert';
 import { createDb, migrate, MIGRATIONS_DIR, type Db } from '../src/db';
 import { loadScript } from '../src/docs';
 import { addMember, createProject, createTestApp, makeUser, signIn, TEST_DATABASE_URL, until, type TestContext, type TestUser } from './helpers';
@@ -256,13 +256,13 @@ describe('a script that cannot be converted', () => {
   it('makes the server say that something is wrong, to whoever watches it and to Owners', async () => {
     const health = await ctx.app.inject('/api/health');
     expect(health.statusCode).toBe(503);
-    expect(health.json().problems).toEqual(['One script could not be converted by the last update and cannot be opened. Nothing in it is lost.']);
+    expect(health.json().problems).toEqual(['One script could not be converted to the present version and cannot be opened. Nothing in it is lost.']);
     const status = async (cookie: string) => (await ctx.app.inject({ url: '/api/status', headers: { cookie } })).json().status;
-    expect((await status(owner.cookie)).problems).toEqual(['“Broken” could not be converted by the last update and cannot be opened. Nothing in it is lost.']);
+    expect((await status(owner.cookie)).problems).toEqual(['“Broken” could not be converted to the present version and cannot be opened. Nothing in it is lost.']);
     // Somebody who is not in that project does not hear what it is called.
     const other = await makeUser(ctx, 'other@example.com');
     await createProject(ctx, other.cookie, 'Theirs');
-    expect((await status(other.cookie)).problems).toEqual(['One script could not be converted by the last update and cannot be opened. Nothing in it is lost.']);
+    expect((await status(other.cookie)).problems).toEqual(['One script could not be converted to the present version and cannot be opened. Nothing in it is lost.']);
   });
 
   it('says so to whoever opens it, and its versions can still be read', async () => {
@@ -273,8 +273,19 @@ describe('a script that cannot be converted', () => {
     expect((await get(`${ids.broken}/snapshots/${version!.id}`)).snapshot.blocks).toEqual([{ type: 'action', text: 'Before it broke.' }]);
     for (const path of ['duplicate', 'snapshots', `snapshots/${version!.id}/restore`]) {
       const res = await post(`${ids.broken}/${path}`, path === 'snapshots' ? { name: 'Draft' } : undefined);
-      expect([path, res.statusCode, res.json().error.message]).toEqual([path, 409, 'The last update could not convert this script, so it cannot be opened right now. Nothing in it is lost.']);
+      expect([path, res.statusCode, res.json().error.message]).toEqual([path, 409, 'This script could not be converted to the present version, so it cannot be opened right now. Nothing in it is lost.']);
     }
+  });
+
+  it('is no news any more once a restore has said so: the server is well, but Owners still hear of it', async () => {
+    expect(await skipUnconverted(ctx.db)).toEqual(['Broken']);
+    expect((await ctx.app.inject('/api/health')).json()).toEqual({ ok: true });
+    const status = await ctx.app.inject({ url: '/api/status', headers: { cookie: owner.cookie } });
+    expect(status.json().status.problems).toEqual(['“Broken” could not be converted to the present version and cannot be opened. Nothing in it is lost.']);
+    const page = await openPage(ctx, owner.cookie, await project(ids.broken));
+    expect(page.refused).toBe('not-converted');
+    page.close();
+    expect(await skipUnconverted(ctx.db)).toEqual([]);
   });
 
   it('is tried again at the next start, and the others are left alone', async () => {
@@ -293,6 +304,7 @@ describe('a script that cannot be converted', () => {
     const { state } = await loadScript(ctx.db, ids.real);
     await ctx.db.query('update project_docs set format = format + 1 where project_id = $1', [ids.real]);
     await convertScripts(ctx.db, (line) => expect.fail(line));
+    expect(await skipUnconverted(ctx.db)).toEqual([]);
     expect((await ctx.app.inject('/api/health')).statusCode).toBe(503);
     await ctx.db.query('update project_docs set format = format - 1 where project_id = $1', [ids.real]);
     expect((await loadScript(ctx.db, ids.real)).state).toEqual(state);

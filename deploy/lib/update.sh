@@ -7,11 +7,16 @@
 # until the update is finished. The next ./writers-room update reads it before anything else:
 #   stopping     the present version was being stopped and backed up  -> start it again
 #   switched     the new version was being started                    -> start it, then finish or go back
+#   open         it works, and visitors were let in                   -> it stays
 #   going-back   the data from before was being put back              -> do that again
 #   gone-back    the data is in order; the version from before follows -> start it
-# Every step can be repeated without harm. In "stopping" and "gone-back" the data is in order, so there
-# "settings" and "restore" work as well, and if the version from before does not start, the next run
-# also tries whatever is newest.
+# Every step can be repeated without harm. In "stopping", "open" and "gone-back" the data is in order, so
+# there "settings" and "restore" work as well (not "settings" in "stopping"), and if the version that
+# belongs to it does not start, the next run also tries whatever is newest.
+#
+# Weeks may pass until that next run, and after a restart of the server everything has started by itself.
+# So before the data from before is put back, the database is asked whether anybody has written
+# something since; then it is not, and the new version stays (see update_stay).
 #
 # One version of this file hands over to the next one in the middle of an update (see update_pull),
 # and reads the journal the other has written: keep --pulled, WRITERS_ROOM_LOG and the names in the
@@ -32,13 +37,17 @@ AGAIN='Then run ./writers-room update again.'
 # as_before: the sentence for an update that ends before it has changed anything. Looked up, not assumed.
 KIND='' # new or existing, see update_prepare
 as_before() {
-  if [ "$KIND" = new ]; then
-    printf 'Nothing was installed.'
-  elif site_comes_up "$([ -n "$UP" ] && echo 40 || echo 10)"; then # if Docker was restarted, everything is just starting
-    printf 'Nothing has changed for anybody: the site runs on as before.'
-  else
-    printf 'The site is not running at the moment. Nothing was deleted.'
-  fi
+  local says
+  if [ "$KIND" = new ]; then printf 'Nothing was installed.'; return; fi
+  site_comes_up "$([ -n "$UP" ] && echo 40 || echo 10)" well # if Docker was restarted, everything is just starting
+  case "$(site_state)" in
+    works) printf 'Nothing has changed for anybody: the site runs on as before.' ;;
+    nocert) printf 'Nothing has changed, but the web server has no certificate for its address.' ;;
+    ill)
+      says=$(app_says)
+      printf 'The site opens, but something is wrong with it: %s Nothing was deleted.' "${says:-./writers-room status says what.}" ;;
+    *) printf 'The site is not running at the moment. Nothing was deleted.' ;;
+  esac
 }
 
 # ---- The command ----
@@ -64,6 +73,7 @@ cmd_update() {
   if journal_load; then
     case "$pulled ${JOURNAL[phase]}" in
       '1 stopping' | '1 gone-back') ;; # the first half could not start what is here; now for the newest version
+      *' open') update_was_done ;;
       *) update_unfinished ;;
     esac
   fi
@@ -119,30 +129,37 @@ update_unfinished() {
     return
   fi
   SETTLING=1
-  if ! run_protected update_settle; then
-    journal_load || exit 1 # it runs again; what was said is for the person to read
-    case "${JOURNAL[phase]}" in stopping | gone-back) ;; *) exit 1 ;; esac
-  fi
+  run_protected update_settle
+  case $? in
+    0 | "$STAYS") ;;
+    *)
+      journal_load || exit 1 # it runs again; what was said is for the person to read
+      case "${JOURNAL[phase]}" in stopping | gone-back) ;; *) exit 1 ;; esac
+      ;;
+  esac
   say ''
 }
+STAYS=3 # what update_stay returns if the new version stays, but does not work
 
-# site_came_back: does the site work, or has it worked, since the update was cut off? After a restart of
-# the server everything starts by itself, and somebody may have started it by hand. Then nothing may be
-# put back any more: what was written since would be gone.
+# update_was_done: the last update was cut off when nothing but clearing up was left. What does not run is started below.
+update_was_done() {
+  say 'The last update was cut off just before its end. The new version is in its place.' ''
+  web_back
+  if [ "${JOURNAL[proven]:-}" = yes ]; then keep_image app "${JOURNAL[old_app]}"; fi
+  journal_close
+}
+
+# site_came_back: does the app work again? After a restart of the server everything starts by itself, and somebody may
+# have started it by hand.
 site_came_back() {
-  local id cut web until=$((SECONDS + 60))
+  local id until=$((SECONDS + 60))
   id=$(container_of app)
   while [ -n "$id" ] && is_running "$id"; do
     case "$(app_answers /api/health)" in 2??) return 0 ;; esac
     [ "$SECONDS" -lt "$until" ] && [ "$(inspect "$id" '{{.RestartCount}}')" -lt 3 ] || break
     sleep 2
   done
-  case "${JOURNAL[phase]}" in switched | going-back) ;; *) return 1 ;; esac # the others put nothing back
-  # A web server that was started anew does not show the waiting page any more: somebody may have come in.
-  cut=$(date -d "${JOURNAL[when]}" +%s 2>/dev/null) || return 1
-  web=$(date -d "$(inspect "$(container_of caddy)" '{{.State.StartedAt}}')" +%s 2>/dev/null) || return 1
-  [ "$web" -gt "$cut" ] && [ $(($(date +%s) - cut)) -gt 900 ] &&
-    ask_yes "That was on $(human_date "${JOURNAL[when]}"). Has anybody worked on the site since then?"
+  return 1
 }
 
 # update_prepare <quick|full>: everything that can be found out while the site runs. Before anything is fetched
@@ -153,7 +170,7 @@ update_prepare() {
   find_installation
   if is_installed; then KIND=existing; else KIND=new; fi
   UP=''
-  if [ "$KIND" = existing ] && site_comes_up 10; then UP=1; fi
+  if [ "$KIND" = existing ] && site_comes_up 10; then UP=$(site_state); fi
   if [ "$1$KIND$UP" = quickexisting ]; then say 'The site is not running at the moment. This update tries to bring it back.'; fi
   if ! check_settings "$KIND" "$1"; then
     REMARKS=()
@@ -242,6 +259,7 @@ compose_file_is_sound() {
   else
     out=$(compose config --quiet 2>&1) && return 0
   fi
+  out=$(printf '%s\n' "$out" | without_remarks)
   name=$(printf '%s\n' "$out" | sed -n 's/.*required variable \([A-Za-z_][A-Za-z0-9_]*\) is missing a value.*/\1/p' | head -n 1)
   if [ -n "$name" ]; then
     say '' "The new version needs a line in .env that is not there yet: $name="
@@ -316,8 +334,9 @@ update_work() {
   if [ -n "$CHANGED" ]; then
     say 'The app itself is up to date. Renewing the parts around it...'
   elif [ -n "$UNWELL" ]; then
-    say 'The newest version is installed already, but not everything is running. Starting it...'
+    say 'The newest version is installed already, but not everything works. Trying to put that right...'
   else
+    [ -n "$UP" ] || web_back || warn "$NO_WEB" # every part runs, but no visitor gets in
     update_finish 'The newest version is running already. There was nothing to do.'
     return
   fi
@@ -327,7 +346,7 @@ update_work() {
   started=$(date +%s)
   if ! { bring_up && app_wait "$START_LIMIT" && web_back; }; then
     update_result not-started
-    say '' "Not every part could be started. $(start_problem)"
+    say '' "Not everything works. $(start_problem)"
     app_problems "$started"
     keep_app_log "$started"
     case "$(start_problem)" in *disk*full*) fail "$(as_before)" "${ROOM_ADVICE[@]}" "$AGAIN" ;; esac
@@ -340,7 +359,8 @@ update_work() {
 
 # update_build: build the image <project>-app:new next to the running one.
 update_build() {
-  local built pull=1 again=0 meanwhile=${UP:+ The site keeps running meanwhile.}
+  local built pull=1 again=0 meanwhile=''
+  case "$UP" in works | nocert) meanwhile=' The site keeps running meanwhile.' ;; esac
   if [ "$KIND" = new ]; then
     say 'Building Writers Room. This can take five minutes...'
   elif folder_is_installed; then
@@ -417,7 +437,7 @@ look_at_parts() {
   # container, also when that file does not exist. Without the entry both are the same in every version.
   MORE_FILE=$STATE/no-env-file.yml
   printf 'services: { app: { env_file: !reset null } }\n' >"$MORE_FILE"
-  hashes=$(compose config --hash '*' 2>>"$LOG") || hashes=''
+  hashes=$(compose config --hash '*' 2> >(without_remarks >>"$LOG")) || hashes=''
   MORE_FILE=''
   [[ " $hashes " == *app\ * ]] || return 1
   while read -r service hash; do
@@ -428,9 +448,11 @@ look_at_parts() {
     if [ -z "$id" ] || [ "$(inspect "$id" '{{index .Config.Labels "com.docker.compose.config-hash"}} {{.Image}}')" != "$hash $(image_id "$image")" ]; then
       CHANGED+=" $service"
     else
-      case "$(state_of "$service")" in healthy | running) ;; *) UNWELL+=" $service" ;; esac
+      case "$(state_of "$service")" in healthy | running) ! lost_network "$id" || UNWELL+=" $service" ;; *) UNWELL+=" $service" ;; esac
     fi
   done <<<"$hashes"
+  # It takes Docker a while to notice that the app complains.
+  if [ "$UP" = ill ] && [[ "$CHANGED$UNWELL " != *' app '* ]]; then UNWELL+=' app'; fi
 }
 
 # update_install: the very first start on this server. There is nothing to back up or to go back to.
@@ -510,7 +532,7 @@ update_change_over() {
       fail "No backup could be made, so the update was not done. ${BACKUP_PROBLEM:-}" "$BACK" "$@"
       ;;
   esac
-  if ! journal phase switched backup "$BACKUP_FILE" number "$(database_number)" when "$(date '+%F %T %z')"; then
+  if ! journal phase switched backup "$BACKUP_FILE" number "$(database_number)" web "$WEB_AWAY" when "$(date '+%F %T %z')"; then
     put_back_running
     fail 'Nothing can be written to the disk any more, so the update was not done. Is it full? Look with: df -h /' "$BACK" "${ROOM_ADVICE[@]}"
   fi
@@ -524,7 +546,7 @@ update_web() {
   web_accepts || changed=1
   if [ -n "$changed" ]; then
     pin_images
-    if [ "$(given "$(container_of caddy)" DOMAIN)" != "$(setting DOMAIN)" ]; then
+    if domain_is_wrong; then
       fail 'The web server does not accept the line DOMAIN in .env:' "  $WEB_PROBLEM" "$(as_before)" 'Correct it (nano .env), then run ./writers-room update again.'
     fi
     fail 'There is a mistake in the new version, in the settings of the web server:' "  $WEB_PROBLEM" "$(as_before)" "$SEND_LOG"
@@ -572,6 +594,8 @@ update_switch() {
   elif ! bring_up db app || [ "$(inspect "$(container_of app)" '{{.Image}}')" != "$NEW_APP" ]; then
     problem=$(APP_PROBLEM='' && start_problem)
   elif app_wait "$START_LIMIT" && app_proves_itself "$WATCH_BEFORE"; then
+    # From here on nothing goes back any more. If that cannot be written down, there must be no journal: it would say otherwise.
+    journal phase open || journal_close
     web_back || warn "$NO_WEB"
     say 'The site is open again. Watching for a minute whether it stays that way...'
     update_finish "Done. The site is running again, with the version of $(human_date "$(image_date)")." "$started"
@@ -595,11 +619,14 @@ update_switch() {
 # update_go_back: the database from before, if the new version has touched it, then the version from
 # before. Everything it needs is in the journal.
 update_go_back() {
-  local problem
+  local problem visitors=unless-written
+  # The same web server as when the app was stopped, without a break: it has shown nothing but the waiting page.
+  if [ -n "${JOURNAL[web]:-}" ] && [ "${JOURNAL[web]}" = "$(web_mark)" ]; then visitors=''; fi
   say 'Going back to the version from before...'
   room_to_go_back
   journal phase going-back
   web_away
+  [ "$(state_of db)" = healthy ] || { bring_up db && db_wait 60; } # so that the app can store what it still holds
   steady compose stop app
   if [ -n "${JOURNAL[old_db]}" ]; then quiet docker tag "${JOURNAL[old_db]}" "$(image_name db)"; fi
   if ! { bring_up db && db_wait 180; }; then
@@ -610,7 +637,8 @@ update_go_back() {
 
   if [ -n "${JOURNAL[backup]}" ] && [ "$(database_number)" != "${JOURNAL[number]}" ]; then
     say '  The new version had already changed the database, so the backup from just before is put back.'
-    if ! restore_swap_in "${JOURNAL[backup]}"; then
+    if ! restore_swap_in "${JOURNAL[backup]}" "$visitors"; then
+      if [ -n "$RESTORE_WRITTEN" ]; then update_stay; return; fi
       cure_for "${RESTORE_PROBLEM:-}"
       fail "The backup could not be put back. ${RESTORE_PROBLEM:-}" "$(as_before)" "Everything is in this file: ${JOURNAL[backup]}" "${CURE[@]}" "$ONCE_MORE" "$SEND_LOG"
     fi
@@ -621,6 +649,39 @@ update_go_back() {
   update_start_before
 }
 ONCE_MORE='Run ./writers-room update once more: it goes on from here. If that does not help:'
+
+# update_stay: people have written something in the new version already, for example because the server was restarted in the
+# middle of the update. The backup from before does not have that. So nothing is put back, and the new version stays, whether
+# it works at the moment or not. Returns 0 if it does.
+update_stay() {
+  local problem started
+  started=$(date +%s)
+  if [ "$RESTORE_WRITTEN" = yes ]; then
+    say '  No: somebody has already written something in the new version. So nothing is put back, and that version stays.'
+  else
+    say '  No: it cannot be found out whether somebody has already written something in the new version. So nothing is put' \
+      '  back, and that version stays.'
+  fi
+  journal phase open
+  quiet docker tag "${JOURNAL[new_app]}" "$PROJECT-app:latest"
+  bring_up
+  web_back
+  if app_wait 120; then
+    keep_good_settings
+    journal_close
+    say 'It works now, with everything that was written.'
+    return 0
+  fi
+  problem=$(start_problem)
+  update_result not-started
+  journal_close
+  say '' "It does not work at the moment. $problem"
+  app_problems "$started"
+  keep_app_log "$started"
+  [ -z "${SETTLING:-}" ] || return "$STAYS" # update_unfinished goes on with whatever is newest
+  cure_for "$problem"
+  fail "$(as_before)" "${CURE[@]}" "$AGAIN" "If that does not help: $SEND_LOG"
+}
 
 # cure_for <problem>: puts into CURE what helps against it, if that is known.
 CURE=()
@@ -680,6 +741,13 @@ update_settle() {
       fi
       say 'The site is running again, with the version from before.' ;;
     switched)
+      if [ "$(inspect "$(container_of app)" '{{.Image}}')" = "${JOURNAL[old_app]}" ]; then
+        # The new one was never started, and the one from before may have been in use since. So once more from the beginning,
+        # with a new backup.
+        journal phase stopping
+        update_settle
+        return
+      fi
       say 'It had got as far as starting the new version. Going on from there.'
       update_switch ;;
     going-back)
@@ -716,6 +784,7 @@ update_finish() {
   update_result updated
   say '' "$text"
   [ -z "$since" ] || app_remarks "$since"
+  backup_only_here
   address_remark
   lost_data_hint
   return 0

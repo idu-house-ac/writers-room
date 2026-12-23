@@ -72,7 +72,11 @@ TEXT
   if journal_load; then
     say ''
     [ "$free" -ge 1000 ] || say 'Make room on the disk first, as it says above.'
-    say 'The last update stopped half way. Go on with it: ./writers-room update'
+    if [ "${JOURNAL[phase]}" = open ]; then
+      say 'The last update was cut off just before its end. The new version is in its place. The rest: ./writers-room update'
+    else
+      say 'The last update stopped half way. Go on with it: ./writers-room update'
+    fi
     [ "${JOURNAL[phase]}" != gone-back ] || say 'If that has been tried already, these may help: ./writers-room settings, or a backup: ./writers-room restore'
     return 1
   fi

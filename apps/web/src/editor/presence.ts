@@ -78,14 +78,17 @@ function caretDom({ name, color, behind }: Collaborator): HTMLElement {
   return caret;
 }
 
+/** How many spaces stand right in front of a caret, unless a word begins there. */
 function spacesBefore(doc: PmNode, pos: number): number {
   const { parent, parentOffset } = doc.resolve(pos);
-  return parentOffset < parent.content.size ? 0 : / *$/.exec(parent.textContent)![0].length;
+  const text = parent.textContent;
+  return /^[^ ]/.test(text.slice(parentOffset)) ? 0 : / *$/.exec(text.slice(0, parentOffset))![0].length;
 }
 
 /**
  * Spaces at the end of a full row take no room, but anything that stands behind them begins a new row.
- * So a caret behind them goes into the page in front of them, and the style sheet moves it to its place.
+ * So a caret behind or between them goes into the page in front of them, and the style sheet moves it to
+ * its place.
  */
 function draw(doc: PmNode, people: readonly Collaborator[]): DecorationSet {
   const decorations: Decoration[] = [];

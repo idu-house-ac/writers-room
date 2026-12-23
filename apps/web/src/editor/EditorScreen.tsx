@@ -395,7 +395,7 @@ export function EditorScreen(props: {
           {!loaded &&
             (refusal === 'not-converted' ? (
               <div className="paper-loading" role="alert">
-                <p>The last update could not convert this script, so it cannot be opened right now. Nothing in it is lost.</p>
+                <p>This script could not be converted to the present version, so it cannot be opened right now. Nothing in it is lost.</p>
                 <p className="small muted">Its versions can still be read in History. Please tell whoever looks after the server.</p>
               </div>
             ) : (

@@ -4,7 +4,7 @@ create table backup_runs (
   id          bigint generated always as identity primary key,
   finished_at timestamptz not null default now(),
   ok          boolean not null,
-  kind        text not null,               -- nightly, manual, before-update, before-restore, copy
+  kind        text not null,               -- nightly, manual, before-update, before-restore; copy and check (of the second place)
   file        text,                        -- file name, without the folder
   bytes       bigint,
   message     text                         -- one plain sentence

@@ -9,6 +9,7 @@
 #   sh backup.sh status           what ./writers-room status shows about backups
 #   sh backup.sh newest [nightly] the newest good backup with a project in it (nightly: made on an ordinary day)
 #   sh backup.sh clear-up         remove what is no longer needed (happens after every nightly and manual backup)
+#   sh backup.sh no-copies        there is no second place (any more), so the app must not speak of one
 #
 # A file gets its name writers-room-<date>-<time>.dump only after it has been proven: it is loaded into a
 # database of its own, and every table must have exactly the rows it had at the moment of the backup.
@@ -163,15 +164,10 @@ SQL
 read_through() {
   [ -f "$NOTES/files/$1" ] || printf 'made=brought\nkind=unknown\n' | save_note "$1"
   _b=$(bytes_of "$BACKUP_DIR/$1")
-  if step pg_restore --file=/dev/null "$BACKUP_DIR/$1" 2>/dev/null; then
-    change_note "$1" sha256 "$(sha256sum "$BACKUP_DIR/$1" | cut -c1-64)"
-    change_note "$1" bytes "$_b"
-    change_note "$1" good yes
-  else
-    change_note "$1" bytes "$_b"
-    change_note "$1" good no
-    return 1
-  fi
+  if step pg_restore --file=/dev/null "$BACKUP_DIR/$1" 2>/dev/null; then read_well "$1"; return; fi
+  change_note "$1" bytes "$_b"
+  change_note "$1" good no
+  return 1
 }
 
 # read_unknown: read every file once that nobody has read yet, or whose size has changed since.
@@ -220,10 +216,22 @@ clear_up() {
 drop_old_databases() {
   _limit=$(limit_day)
   [ -n "$_limit" ] || return 0
-  databases before | sort -r | sed 1d | while read -r _db; do
+  kept_ones | while read -r _db; do
     [ "$(printf '%s' "${_db#"$LIVE"_before_}" | cut -c1-8)" -lt "$_limit" ] || continue
     sql -d postgres -c "drop database if exists \"$_db\"" && say "Removed the database $_db, kept since an earlier restore."
   done
+}
+
+# no_copies: what was noted about copies in a second place, in the table and on its way there.
+no_copies() {
+  (
+    flock 8
+    for _row in "$NOTES"/outbox/2*; do
+      [ -f "$_row" ] || continue
+      case $(sed -n 3p "$_row") in copy | check) rm -f "${NOTES:?}/outbox/${_row##*/}" ;; esac
+    done
+    sql -c "delete from public.backup_runs where kind in ('copy', 'check')"
+  ) 8>>"$NOTES/outbox/.lock"
 }
 
 # ---- The service ----
@@ -377,6 +385,7 @@ _status_copies() {
     say '!There is no copy in the second place yet.'
   fi
   _last_failure "$NOTES/copy/last-failure"
+  _last_failure "$NOTES/copy/check-failure"
 }
 
 main() {
@@ -402,6 +411,7 @@ main() {
     status) first_look && status ;;
     newest) first_look && newest "${2:-}" ;;
     clear-up) first_look && take_lock 1800 && read_unknown && clear_up ;;
+    no-copies) first_look && no_copies ;;
     *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 2 ;;
   esac
 }

@@ -8,10 +8,13 @@
 #                                     it; everybody signs in anew afterwards, except with keep-sessions
 #   sh restore.sh prepare-kept <database>   the same with a database that was kept by an earlier restore
 #   sh restore.sh check <file>        read a file completely, without a database
-#   sh restore.sh go-live <database>  give a prepared database the name of the live one, which is kept
+#   sh restore.sh go-live <database> [option]   give a prepared database the name of the live one, which is kept
+#                                     unless-written: not if people have written something that is not in the prepared one
+#                                     only-copy: there is no backup file of the live one, so it is never cleared away
 #   sh restore.sh go-back <database>  put the kept database back and remove the one that replaced it
 #   sh restore.sh drop <database>     remove a prepared database that is not wanted after all
-#   sh restore.sh carry-over <database>   take over the kept database's list of backups (table backup_runs)
+#   sh restore.sh carry-over <database>   take over from the kept database what does not go back in time: the list of
+#                                     backups, and what browsers have handed in
 #   sh restore.sh kept | drop-kept    databases kept by earlier restores: which can go, and remove those
 #
 # The app must be stopped for go-live and go-back. On a server use ./writers-room practice and
@@ -57,6 +60,8 @@ measure() {
   fi
   MADE=$(date -u -d "$(pg_restore --list "$FILE" | sed -n 's/^; *Archive created at \([-0-9]* [:0-9]*\).*/\1/p')" +%s 2>/dev/null) ||
     MADE=$(date -u -r "$FILE" +%s)
+  # Somebody may have put a good file in the place of a damaged one, or it was looked at while it was still arriving.
+  if in_folder && ! is_whole "${FILE##*/}"; then read_well "${FILE##*/}"; fi
 }
 
 # ---- What is in it ----
@@ -95,6 +100,7 @@ is_usable() {
     if in_folder; then change_note "${FILE##*/}" usable no; fi
     return 1
   fi
+  if in_folder && [ "$(note "${FILE##*/}" usable)" = no ]; then change_note "${FILE##*/}" usable yes; fi
   [ -n "${KNOWN_MIGRATIONS:-}" ] || return 0
   for _m in $(sql -d "$1" -c 'select name from public.schema_migrations order by name'); do
     case " $(printf '%s' "$KNOWN_MIGRATIONS" | tr '\n' ' ') " in
@@ -120,13 +126,45 @@ SQL
 }
 
 # end_sessions: whoever signed out or had an access ended since the backup was made must not be signed in again by it.
-# Links for a new password that were sent before then stop working as well.
+# Links for a new password that were sent before then stop working as well, and so do invitations: one of them may have been
+# withdrawn since.
 end_sessions() {
   sql -d "$1" >/dev/null <<'SQL'
 select format('delete from public.%I', table_name) from information_schema.tables
  where table_schema = 'public' and table_name in ('sessions', 'password_resets')
 \gexec
+select 'update public.invites set revoked_at = now() where revoked_at is null and accepted_at is null'
+ where to_regclass('public.invites') is not null
+\gexec
 SQL
+}
+
+# written_since <loaded database>: is there anything in the live database that people have made, changed or removed since that
+# backup? Sets WRITTEN to yes, no, or unknown. What an update does to a database by itself is not looked at: it converts the
+# scripts, and adds tables and columns. (Every change of a script changes updated_at of its project.)
+written_since() {
+  WRITTEN=unknown
+  cat >"$WORK/signs.sql" <<'SQL'
+select format('select %L, to_jsonb(t) from (select %s from public.%I) t', tab, cols, tab)
+  from (values ('users', 'id, email, name, avatar_url, colour, password_hash'),
+               ('projects', 'id, title, format_profile, updated_by, archived_at, updated_at'),
+               ('project_members', 'project_id, user_id, role'),
+               ('invites', 'id, email, project_id, role, expires_at, accepted_at, revoked_at'),
+               ('comment_threads', 'id, quoted_text, resolved_at'),
+               ('comments', 'id, thread_id, body, edited_at'),
+               ('snapshots', 'id, project_id, name, created_at')) as v(tab, cols)
+ where to_regclass('public.' || tab) is not null
+\gexec
+SQL
+  for _db in "$LIVE" "$1"; do
+    if ! { sql -d "$_db" -f "$WORK/signs.sql" >"$WORK/found" 2>"$WORK/errors" && sort "$WORK/found" >"$WORK/signs-$_db"; }; then
+      detail "$(head -c 2000 "$WORK/errors")"
+      return
+    fi
+  done
+  if cmp -s "$WORK/signs-$LIVE" "$WORK/signs-$1"; then WRITTEN=no; return; fi
+  WRITTEN=yes
+  detail "written since that backup: $(sort "$WORK/signs-$LIVE" "$WORK/signs-$1" | uniq -u | cut -d '|' -f 1 | uniq -c | tr -s '\n ' ' ')"
 }
 
 # ---- The commands ----
@@ -228,10 +266,11 @@ check() {
   tell made "$(when "$MADE")"
 }
 
-# swap <new name for the live database> <database that becomes live>: both names change in one transaction, so
+# swap <new name for the live database> <database that becomes live> [only-copy]: both names change in one transaction, so
 # there is always exactly one live database, also after a power failure. Postgres renames only databases
-# nobody is connected to.
+# nobody is connected to. With only-copy the one that goes gets a remark, see kept_ones in lib.sh.
 swap() {
+  if [ "${3:-}" = only-copy ]; then _mark="'$ONLY_COPY'"; else _mark=null; fi
   _try=0
   while :; do
     sql -d postgres -c "select count(pg_terminate_backend(pid)) from pg_stat_activity where datname in ('$LIVE', '$2') and pid <> pg_backend_pid()" >/dev/null 2>&1
@@ -239,6 +278,8 @@ swap() {
 begin;
 alter database "$LIVE" rename to "$1";
 alter database "$2" rename to "$LIVE";
+comment on database "$1" is $_mark;
+comment on database "$LIVE" is null;
 commit;
 SQL
     detail "$(cat "$WORK/said")"
@@ -247,6 +288,7 @@ SQL
     sleep 1
   done
 }
+ONLY_COPY='There is no backup file of this one.'
 exists() { [ "$(sql -d postgres -c "select 1 from pg_database where datname = '$1'")" = 1 ]; }
 
 go_live() {
@@ -256,8 +298,13 @@ go_live() {
   exists "$1" || give_up 'The prepared database is not there any more. Please start the restore again.'
   # A nightly backup that has just begun may finish first; one that begins now waits for the new database.
   first_look && take_lock 60 || detail "$REASON"
+  if [ "${2:-}" = unless-written ]; then
+    written_since "$1"
+    if [ "$WRITTEN" != no ]; then tell written "$WRITTEN" && give_up 'Something may have been written since that backup was made.'; fi
+  fi
+  is_writers_room "$LIVE" || tell usable no # what goes now could not be put live again
   _kept=${LIVE}_before_$(date -u +%Y%m%d_%H%M%S)
-  swap "$_kept" "$1" || give_up 'The databases could not be exchanged. Everything is as it was before.'
+  swap "$_kept" "$1" "${2:-}" || give_up 'The databases could not be exchanged. Everything is as it was before.'
   tell kept "$_kept"
 }
 
@@ -273,6 +320,8 @@ go_back() {
 
 # carry_over: the list of backups describes this server, not the scripts, so it does not go back in time with
 # them. Without it the app would show an old date as the last good backup.
+# And when a browser still has words that a restored script does not have, it hands them in as a version of the history, "Own
+# copy of ...". If that restore is taken back, those versions have to come along: the browser does not have the words any more.
 carry_over() {
   case ${1:-} in "$LIVE"_before_[0-9]*) ;; *) give_up 'carry-over needs the name of a kept database.' ;; esac
   for _db in "$1" "$LIVE"; do
@@ -283,10 +332,22 @@ carry_over() {
     sql -1 -c "create temp table kept as select $_columns from public.backup_runs limit 0" -c 'copy kept from stdin' \
       -c "insert into public.backup_runs ($_columns) select $_columns from kept k where not exists
             (select from public.backup_runs b where b.finished_at = k.finished_at and b.kind = k.kind) order by finished_at"
+  # The same columns on both sides: only between databases that have the same changes behind them.
+  _known='select string_agg(name, chr(32) order by name) from public.schema_migrations'
+  [ "$(sql -d "$1" -c "$_known")" = "$(sql -c "$_known")" ] || return 0
+  _columns=$(sql -c "select string_agg(quote_ident(column_name), ', ' order by ordinal_position) from information_schema.columns
+                      where table_schema = 'public' and table_name = 'snapshots'")
+  _taken=$(sql -d "$1" -c "copy (select $_columns from public.snapshots where kind::text = 'offline' order by created_at) to stdout" |
+    sql -1 -c "create temp table kept as select $_columns from public.snapshots limit 0" -c 'copy kept from stdin' \
+      -c 'update kept k set created_by = null where not exists (select from public.users u where u.id = k.created_by)' \
+      -c "with taken as (insert into public.snapshots ($_columns) select $_columns from kept k
+            where exists (select from public.projects p where p.id = k.project_id)
+              and not exists (select from public.snapshots s where s.id = k.id) returning 1) select count(*) from taken")
+  tell versions "${_taken:-0}"
 }
 
-# removable: kept databases that may go. Never the newest one, and never one from today.
-removable() { databases before | sort -r | sed 1d | grep -v "^${LIVE}_before_$(date -u +%Y%m%d)_"; }
+# removable: kept databases that may go, but none from today.
+removable() { kept_ones | grep -v "^${LIVE}_before_$(date -u +%Y%m%d)_"; }
 kept() {
   _text='' _sum=0
   for _db in $(removable); do
@@ -308,7 +369,7 @@ case ${1:-} in
   prepare) prepare "${2:-}" "${3:-}" ;;
   prepare-kept) prepare_kept "${2:-}" ;;
   check) check "${2:-}" ;;
-  go-live) go_live "${2:-}" ;;
+  go-live) go_live "${2:-}" "${3:-}" ;;
   go-back) go_back "${2:-}" ;;
   drop) drop_own "${2:-}" ;;
   carry-over) carry_over "${2:-}" ;;

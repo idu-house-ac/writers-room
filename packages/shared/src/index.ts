@@ -227,7 +227,7 @@ export type LiveRefusal =
   | 'other-edition'
   /** The same, and in that backup there is no such project, or this person is not in it. */
   | 'not-in-backup'
-  /** The last update could not convert the script. It is tried again when the server starts. */
+  /** The script could not be converted to the present version. It is tried again when the server starts. */
   | 'not-converted'
   | 'signed-out'
   | 'no-access';

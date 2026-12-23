@@ -38,7 +38,7 @@ async function findScript(db: Queryable, projectId: string): Promise<StoredScrip
   );
   const row = rows[0];
   if (!row) return null;
-  if (row.format !== SCRIPT_FORMAT) throw conflict('The last update could not convert this script, so it cannot be opened right now. Nothing in it is lost.', 'not_converted');
+  if (row.format !== SCRIPT_FORMAT) throw conflict('This script could not be converted to the present version, so it cannot be opened right now. Nothing in it is lost.', 'not_converted');
   return { state: new Uint8Array(row.state), edition: row.edition, revision: row.revision, profile: row.format_profile };
 }
 

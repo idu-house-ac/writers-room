@@ -72,7 +72,7 @@ test('a script that an update could not convert says so, and its history can be 
     });
   });
   await page.goto(`/projects/${project.id}`);
-  await expect(page.getByRole('alert')).toContainText('The last update could not convert this script, so it cannot be opened right now. Nothing in it is lost.');
+  await expect(page.getByRole('alert')).toContainText('This script could not be converted to the present version, so it cannot be opened right now. Nothing in it is lost.');
   await page.getByRole('button', { name: 'History' }).click();
   const version = page.locator('.version', { hasText: 'First draft' });
   await expect(version.getByRole('button', { name: 'vs now' })).toBeDisabled();

@@ -10,6 +10,7 @@ import type { CurrentUser, LiveHello, LiveMessage, LiveRefusal, ProjectDetail, R
 import { Pen, ScriptDoc, newLineId, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { BrowserCopy, keptScripts, strayCopies, type Unsent } from '../src/editor/browserCopy';
 import { OpenScript, changedByBoth, linesIn, unsentWords, type Notice } from '../src/editor/collab';
+import { random } from './simulate';
 
 const PROJECT = '11111111-2222-4333-8444-555555555555';
 const until = async (what: () => unknown, ms = 4_000) => {
@@ -24,6 +25,8 @@ let asked: { path: string; body: { lines?: ScriptLine[]; update?: string } }[];
 let cut: boolean;
 /** Whether connections are made on which nothing gets through. */
 let silent: boolean;
+/** How many milliseconds a message takes. */
+let distance: number;
 let sockets: Set<Socket>;
 /** When pages have tried to reach it. */
 let tries: number[];
@@ -48,7 +51,7 @@ class Socket extends EventTarget {
         get readyState() {
           return page.readyState;
         },
-        send: (data: Uint8Array) => void setTimeout(() => this.readyState === 1 && this.dispatchEvent(new MessageEvent('message', { data: new Uint8Array(data).buffer }))),
+        send: (data: Uint8Array) => void setTimeout(() => this.readyState === 1 && this.dispatchEvent(new MessageEvent('message', { data: new Uint8Array(data).buffer })), distance),
         close: (code?: number) => this.gone(code ?? 1000),
       };
       this.client = office.live.handleConnection(end as never, new Request('http://localhost/collab'), {});
@@ -58,7 +61,7 @@ class Socket extends EventTarget {
 
   send(data: Uint8Array): void {
     const copy = new Uint8Array(data);
-    setTimeout(() => this.readyState === 1 && this.client?.handleMessage(copy));
+    setTimeout(() => this.readyState === 1 && this.client?.handleMessage(copy), distance);
   }
 
   close(): void {
@@ -90,10 +93,10 @@ class Office {
         this.hellos.push(JSON.parse(token) as LiveHello);
         if (this.refusal) throw this.refusal === 'not now' ? new Error() : Object.assign(new Error(), { reason: this.refusal });
       },
-      onStateless: async ({ payload }) => {
+      onStateless: async ({ payload, connection }) => {
         const { mark } = JSON.parse(payload) as { mark: number };
         this.marks.push(mark);
-        if (this.storing) this.say({ type: 'saved', upTo: mark });
+        if (this.storing) connection.sendStateless(JSON.stringify({ type: 'saved', upTo: mark } satisfies LiveMessage));
       },
       // The script stays here when nobody has it open.
       beforeUnloadDocument: async () => {
@@ -171,6 +174,7 @@ beforeEach(() => {
   asked = [];
   cut = false;
   silent = false;
+  distance = 0;
   sockets = new Set();
   tries = [];
   office = new Office();
@@ -304,6 +308,18 @@ describe('while a letter is being composed', () => {
     await until(() => page.status() === 'saved');
   });
 
+  it('the carets of others wait as well', async () => {
+    const { page, keyboard } = await inTheMiddle();
+    const other = await openPage();
+    await until(() => other.status() === 'saved');
+    const sees = () => [...page.provider.awareness!.getStates().values()].some((state) => state.caret === 'here');
+    other.provider.awareness!.setLocalState({ caret: 'here' });
+    await pause(100);
+    expect(sees()).toBe(false);
+    keyboard.composing = false;
+    await until(sees);
+  });
+
   it('nobody waits for longer than ten seconds', async () => {
     const { page, keyboard } = await inTheMiddle();
     await colleague('One.');
@@ -342,15 +358,19 @@ describe('while a letter is being composed', () => {
   it('nothing is lost when the connection is, too', async () => {
     const { page, keyboard } = await inTheMiddle();
     await colleague('One.');
+    // These words are on their way when the connection breaks, and never arrive.
     page.write(' In the café.', 0);
-    await pause(50);
     await lose(page);
     cut = false;
     page.reconnect();
+    // The server gets them now, together with what is written next.
     await until(() => sockets.size);
+    page.write(' Nobody is there.', 0);
+    await until(async () => (await office.reads())[0] === 'Rain. In the café. Nobody is there.');
     await pause(100);
-    expect(page.status()).toBe('offline');
-    // What the server has said on a connection that is gone by now does not count.
+    // What it has said itself is not in the page yet.
+    expect([page.status(), reads(page.script)]).toEqual(['offline', ['Rain. In the café. Nobody is there.']]);
+    // And what it has said on a connection that is gone by now does not count.
     await lose(page);
     keyboard.composing = false;
     await pause(150);
@@ -358,7 +378,8 @@ describe('while a letter is being composed', () => {
     cut = false;
     page.reconnect();
     await until(() => page.status() === 'saved');
-    expect([reads(page.script), await office.reads()]).toEqual([['Rain. In the café.', 'One.'], ['Rain. In the café.', 'One.']]);
+    const both = ['Rain. In the café. Nobody is there.', 'One.'];
+    expect([reads(page.script), await office.reads()]).toEqual([both, both]);
   });
 });
 
@@ -1052,6 +1073,62 @@ describe('a script that is left before everything in it is saved', () => {
     await leave(next);
     expect((await openPage()).notices).toEqual([]);
   });
+});
+
+describe('two tabs and a colleague at random', () => {
+  // Everybody writes, letters are being composed now and then, and the connection breaks and returns.
+  it.each([1, 2, 3, 4])('every word is there once, and "Saved" is always true (%i)', async (seed) => {
+    const dice = random(seed);
+    const chance = (often: number) => dice() < often;
+    const some = (n: number) => Math.floor(dice() * n);
+    distance = 12;
+    const tabs = await Promise.all([openPage(), openPage()]);
+    await until(() => tabs.every((tab) => tab.status() === 'saved'));
+    const composing = tabs.map(() => 0);
+    tabs.forEach((tab, i) => vi.spyOn(tab.binding, 'composing', 'get').mockImplementation(() => performance.now() < composing[i]!));
+    const words: string[][] = [[], [], []];
+    const missing = (theirs: string[]) => {
+      const text = reads(new ScriptDoc(office.live.documents.get(PROJECT)! as unknown as Y.Doc)).join(' ');
+      return theirs.filter((word) => text.split(word).length !== 2);
+    };
+    let away = 0;
+    for (let i = 0; i < 200; i++) {
+      const now = performance.now();
+      if (away && now > away) {
+        away = 0;
+        cut = false;
+        for (const tab of tabs) tab.reconnect();
+      } else if (!away && chance(0.02)) {
+        away = now + 200 * dice();
+        cut = true;
+        for (const socket of [...sockets]) socket.gone(1006);
+      }
+      for (const n of tabs.keys()) if (now > composing[n]! && chance(0.1)) composing[n] = now + 250 * dice();
+
+      const who = some(3);
+      const word = `${'xyz'[who]}${i}.`;
+      words[who]!.push(word);
+      if (who < 2) {
+        const { length } = tabs[who]!.script.lines;
+        tabs[who]!.write(word, !length || chance(0.2) ? undefined : some(length));
+      } else {
+        await office.colleague((pen, script) => {
+          const lines = script.version();
+          const at = chance(0.3) ? lines.length : some(lines.length);
+          pen.rewrite([...lines.slice(0, at), { ...(lines[at] ?? { id: newLineId(), element: 'action' }), runs: [{ text: word + runsText(lines[at]?.runs ?? []) }] }, ...lines.slice(at + 1)]);
+        });
+      }
+      tabs.forEach((tab, n) => tab.status() === 'saved' && expect(missing(words[n]!)).toEqual([]));
+      await pause(12 * dice());
+    }
+    composing.fill(0);
+    cut = false;
+    for (const tab of tabs) tab.reconnect();
+    await until(() => tabs.every((tab) => tab.status() === 'saved'), 20_000);
+    expect(missing(words.flat())).toEqual([]);
+    const all = await office.reads();
+    await until(() => tabs.every((tab) => JSON.stringify(reads(tab.script)) === JSON.stringify(all)), 20_000);
+  }, 60_000);
 });
 
 describe('changedByBoth', () => {

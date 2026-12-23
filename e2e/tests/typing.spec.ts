@@ -38,6 +38,41 @@ test('a scene is written with Enter and Tab, and looks like a script', async ({ 
   ]);
 });
 
+test('a script opens where one wants to begin', async ({ room }) => {
+  const { project, olive, ben } = await room({ script: [] });
+  // Ben's keyboard is on a button while Olive fills the empty script.
+  await ben.page.getByRole('button', { name: 'History' }).focus();
+  const top = () => ben.page.locator('.paper-scroll').evaluate((area) => area.scrollTop);
+  await olive.paste(SCRIPT);
+  await ben.reads(SCRIPT);
+  // All of it fits into the window. The later visits begin with the copy that the browser has.
+  for (let visit = 1; visit <= 4; visit++) {
+    await ben.page.waitForTimeout(400);
+    expect(await top(), `visit ${visit}`).toBe(0);
+    await ben.open(project);
+    await ben.reads(SCRIPT);
+  }
+
+  // Of a long one a writer sees the end, with the caret there, and a reader the beginning.
+  const long = Array.from({ length: 9 }, () => SCRIPT).flat();
+  await olive.paste(long);
+  const all = [...SCRIPT.slice(0, -1), `${SCRIPT.at(-1)}${long[0]!.replace(/^\w+: /, '')}`, ...long.slice(1)];
+  await ben.reads(all);
+  await ben.open(project);
+  await expect(ben.lines.last()).toBeInViewport();
+  await ben.type(' He reads.');
+  await olive.reads([...all.slice(0, -1), `${all.at(-1)} He reads.`]);
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  await olive.page.getByRole('dialog').getByLabel('Role for Ben').selectOption('reader');
+  await expect(ben.status).toHaveText('Read only');
+  for (let visit = 1; visit <= 3; visit++) {
+    await ben.open(project);
+    await ben.shows('He reads.');
+    await ben.page.waitForTimeout(400);
+    expect(await top(), `visit ${visit} as a reader`).toBe(0);
+  }
+});
+
 test('Undo and Redo also work while the keyboard is on a button', async ({ room }) => {
   const { olive, ben } = await room();
   const { page } = olive;

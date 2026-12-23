@@ -18,13 +18,16 @@ const ago = (then: Date) => {
 };
 
 export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
-  /** What keeps scripts from being opened or stored. Somebody who asks for themselves hears the names of theirs. */
+  /**
+   * What keeps scripts from being opened or stored. Somebody who asks for themselves hears the names of theirs, and also
+   * about those that are known since a backup was put back (`skipUnconverted`).
+   */
   const troubles = async (userId: string | null = null): Promise<string[]> => {
     const { rows: left } = await ctx.db.query<{ title: string | null }>(
       `select case when m.user_id is not null then p.title end as title
          from project_docs d join projects p on p.id = d.project_id
          left join project_members m on m.project_id = p.id and m.user_id = $2
-        where d.format <> $1 order by p.title`,
+        where d.format <> $1 and (d.format > 0 or $2::uuid is not null) order by p.title`,
       [SCRIPT_FORMAT, userId],
     );
     const names = left.flatMap(({ title }) => (title === null ? [] : `“${title}”`));
@@ -33,7 +36,7 @@ export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
     const which = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]?.replace(/^one/, 'One');
     return [
       ...(ctx.live.failing ? ['Scripts cannot be stored right now. Everybody should keep their pages open.'] : []),
-      ...(which ? [`${which} could not be converted by the last update and cannot be opened. Nothing in ${left.length === 1 ? 'it' : 'them'} is lost.`] : []),
+      ...(which ? [`${which} could not be converted to the present version and cannot be opened. Nothing in ${left.length === 1 ? 'it' : 'them'} is lost.`] : []),
     ];
   };
 
@@ -64,12 +67,13 @@ export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
     if (full > DISK_FULL) problems.push(`The disk of the server is ${Math.round(full * 100)}% full. Once it is full, nothing can be stored any more.`);
 
     // What was made while the clock of the server was wrong says nothing about today.
-    const { rows } = await ctx.db.query<{ copy: boolean; good: Date | null; failure: string | null; since: Date }>(
-      `select kind = 'copy' as copy, max(finished_at) filter (where ok) as good, min(finished_at) as since,
+    const { rows } = await ctx.db.query<{ what: string; good: Date | null; failure: string | null; since: Date }>(
+      `select case when kind in ('copy', 'check') then kind else 'backup' end as what,
+              max(finished_at) filter (where ok) as good, min(finished_at) as since,
               (array_agg(case when not ok then message end order by finished_at desc))[1] as failure
          from backup_runs where finished_at < now() + interval '1 day' group by 1`,
     );
-    const [backup, copy] = [false, true].map((kind) => rows.find((row) => row.copy === kind));
+    const [backup, copy, check] = ['backup', 'copy', 'check'].map((what) => rows.find((row) => row.what === what));
     const since = async () => (await ctx.db.query<{ applied_at: Date }>(`select applied_at from schema_migrations where name = '005_backup_runs.sql'`)).rows[0]!.applied_at;
     const late = (what: string, good: Date | null, from: Date, failure?: string | null) => {
       if (Date.now() - (good ?? from).getTime() < BACKUP_LATE) return;
@@ -77,6 +81,7 @@ export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
     };
     if (ctx.config.NODE_ENV !== 'development') late('backup', backup?.good ?? null, backup?.since ?? (await since()), backup?.failure);
     if (copy) late('copy of a backup in the second place', copy.good, copy.since, copy.failure);
+    if (check?.failure) problems.push(check.failure); // once a week everything in the second place is looked through
     return { status: { lastBackup: backup?.good?.toISOString() ?? null, lastCopy: copy?.good?.toISOString() ?? null, problems } };
   });
 }

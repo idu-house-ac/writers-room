@@ -250,6 +250,18 @@ describe('the server on somebody’s own computer', () => {
       expect((await status()).problems).toEqual([]);
       expect((await status()).lastCopy).toBeTruthy();
     });
+
+    it('when the second place is not in order, at once', async () => {
+      const problem = 'The weekly check of the second place did not succeed. Something in it is damaged.';
+      const { lastBackup } = await status();
+      await run('check', false, 1, problem);
+      expect((await status()).problems).toEqual([problem]);
+      await run('copy', true, 0);
+      expect((await status()).problems).toEqual([problem]);
+      await run('check', true, 0);
+      // A check says nothing about when the last backup was made.
+      expect(await status()).toMatchObject({ lastBackup, problems: [] });
+    });
   });
 });
 

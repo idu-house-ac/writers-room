@@ -288,8 +288,8 @@ cmd_settings() {
   settings_or_stop
   find_installation
   if journal_load; then
-    # Only with the data in order and the version from before in its place.
-    if [ "${JOURNAL[phase]}" != gone-back ] || ! quiet docker tag "${JOURNAL[old_app]}" "$PROJECT-app:latest"; then
+    # Only with the data in order and the version that belongs to it in its place.
+    if [ "${JOURNAL[phase]}" != open ] && { [ "${JOURNAL[phase]}" != gone-back ] || ! quiet docker tag "${JOURNAL[old_app]}" "$PROJECT-app:latest"; }; then
       fail 'The last update stopped half way. Go on with it first: ./writers-room update' '(It uses the settings as well.)'
     fi
   fi
@@ -314,7 +314,7 @@ cmd_settings() {
     fail "$as_it_was" "Correct the lines (nano .env), $again"
   fi
   if ! web_accepts any; then
-    if [ "$(given "$(container_of caddy)" DOMAIN)" = "$(setting DOMAIN)" ]; then
+    if ! domain_is_wrong; then
       fail 'The web server does not accept its settings:' "  $WEB_PROBLEM" "$as_it_was" "$SEND_LOG"
     fi
     fail 'The web server does not accept the line DOMAIN in .env:' "  $WEB_PROBLEM" "$as_it_was" "Correct it (nano .env), $again"

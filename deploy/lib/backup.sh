@@ -31,7 +31,7 @@ backup_tool() {
     esac
   done < <(
     compose run --rm --no-deps -T --name "$TOOL_NAME" "${TOOL_OPTIONS[@]}" "${service[@]}" "$@" </dev/null \
-      2> >(grep --line-buffered -v 'variable is not set\. Defaulting' >>"${LOG:-/dev/null}")
+      2> >(keep_lines)
     printf '\n::exit %s\n' "$?"
   )
   TOOL_NAME=''
@@ -223,15 +223,35 @@ backup_check_settings() (
 # The site and the backups on this server do not depend on it, so whatever goes wrong here is only said.
 backup_apply_settings() {
   if [ -z "$(setting BACKUP_COPY_TO)" ]; then
-    [ "$(state_of copy)" = missing ] || { quiet compose --profile copy rm --stop --force copy && say 'Copies to a second place are switched off now.'; }
+    if [ "$(state_of copy)" != missing ]; then
+      quiet compose --profile copy rm --stop --force copy && say 'Copies to a second place are switched off now.'
+      backup_tool note backup.sh no-copies
+    fi
+    backup_no_copies
     return 0
   fi
   say 'Checking the second place for copies of the backups.'
+  [ "$(state_of copy)" = missing ] || steady compose --profile copy stop copy # it may still have the settings from before
   backup_tool say copy.sh now || warn 'The backups on this server are not affected. The copy is tried again by itself.' \
     'If a setting is wrong: nano .env, then ./writers-room settings'
   backup_remind
   quiet compose --profile copy up -d --no-deps copy || warn 'The service that copies the backups to the second place could not be started.' \
     'Try again with: ./writers-room settings'
+}
+
+# backup_no_copies: without a second place the app must not speak of one, as it would after a restore of a backup from a time or
+# a server that had one.
+backup_no_copies() {
+  [ -z "$(setting BACKUP_COPY_TO)" ] || return 0
+  [ "$(ask_database writers_room "select count(*) from public.backup_runs where kind in ('copy', 'check')")" = 0 ] ||
+    backup_tool note backup.sh no-copies
+}
+
+# backup_only_here: after every update, as long as there is no second place. Nobody looks for a setting they have not heard of.
+backup_only_here() {
+  [ -z "$(setting BACKUP_COPY_TO)" ] || return 0
+  say '' 'All backups are on this server only. If the server is ever lost, they are lost with it.' \
+    'How to keep a copy in a second place: docs/runbooks/backups.md, under "A copy in a second place".'
 }
 
 # backup_remind: after the first contact with a second place.
@@ -266,7 +286,7 @@ cmd_backup() {
       backup_need_database
       folders_in_use
       backup_interruptible 'Stopped. There is no new backup.'
-      say 'Making a backup. The site keeps running.'
+      if site_is_up; then say 'Making a backup. The site keeps running.'; else say 'Making a backup.'; fi
       backup_tool say backup.sh now manual
       case $? in
         0) ;;

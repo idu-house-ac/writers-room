@@ -162,13 +162,14 @@ This puts the whole site back to the moment of the backup, for everybody. What w
 
 6. Look whether something new is missing. A project that did not exist yet when the backup was made is not there any more. It is in the backup that was made just before the restore. The browsers of the people who had it open still have its script, too: their list of projects says so, and there they can make a new project with it. Somebody who joined a project after the backup was made has to be invited again.
 
-7. Look at who has access. Everybody signs in again, with the password they had at that time. Accounts and members that you have removed since then are there again: open each project, click **Share**, and remove them once more.
+7. Look at who has access. Everybody signs in again, with the password they had at that time. Accounts and members that you have removed since then are there again: open each project, click **Share**, and remove them once more. Invitations that nobody had accepted yet at that time do not work any more; send them again.
 
 Whoever had a script open during all this has to sign in again there. Words that had not reached the server at that moment are not lost: they are in the History of the script, as "Own copy of" and the name of the person.
 
 If it does not work:
 
-- **It was the wrong backup.** The last line on the screen is the command that brings back exactly what was there before. Paste it; it works for 30 days. If the window is closed already, `./writers-room status` shows the same command.
+- **It was the wrong backup.** The last line on the screen is the command that brings back exactly what was there before. Paste it; it works for 30 days. If the window is closed already, `./writers-room status` shows the same command. Words that a browser has handed in since then ("Own copy of") come along.
+- **`These scripts in the backup could not be converted`**, and their names. Something was wrong with them in the backup already. Everything else is there and works. These scripts stay in the list of projects but cannot be opened; after every update the app tries again. [Send the file](deploy.md#sending-a-file-from-the-server) that is named there to the person who looks after the program.
 - **`This backup cannot be used.`** The line before that says why, for example that the file is damaged. Nothing was changed. Take the next older one. If you have [a second place](#working-with-the-copies), there may be a good copy of the damaged one.
 - **`The backup is not live. The site has the data it had before.`** The lines before that say why. If the app does not work with the backup, everything is put back as it was, by itself, and the message names a file for the person who looks after the program.
 
@@ -321,7 +322,7 @@ Go on with [Switching it on](#switching-it-on).
    ./writers-room backup fetch
    ```
 
-From now on `./writers-room status` has a line `Last copy`, and the app shows Owners when the last copy was made.
+From now on `./writers-room status` has a line `Last copy`, and the app shows Owners when the last copy was made. Once a week the server also looks whether something is missing in the second place. If so, both say it.
 
 ### Working with the copies
 
@@ -331,7 +332,7 @@ What is there:
 ./writers-room backup copies
 ```
 
-Bring a certain one back into the folder `backups`. Nothing on the site changes until you use `./writers-room restore`.
+Bring a certain one back into the folder `backups`. Nothing on the site changes until you use `./writers-room restore`. If the file on the server is damaged, the copy takes its place, and the damaged one is called `FILE.damaged` from then on.
 
 ```bash
 ./writers-room backup fetch FILE
@@ -355,7 +356,7 @@ Somebody who breaks into the server could delete the copies from there as well. 
 | the newest one of each week | 4 weeks | 4 weeks |
 | the newest one of each month | 6 months | 12 months |
 
-Those that were not made at night stay for 30 days: the ones from before an update or a restore, and the ones that you have made. So does a backup that was put into the site. Only days with a backup count, so a server that was off for a while loses nothing, and the newest three always stay.
+Those that were not made at night stay for 30 days: the ones from before an update or a restore, and the ones that you have made. So does a backup that was put into the site. A server that was off for a while loses nothing: in the table only days with a backup count, those of the 30 days stay until there are backups from 7 newer days, and the newest three always stay.
 
 A file that you put into the folder yourself is never removed. Which ones are its own, the server remembers in the hidden folder `.writers-room` inside `backups`. So if you ever move the backups, move the whole folder.
 
@@ -371,6 +372,22 @@ BACKUP_COPY_KEEP_WEEKLY=4
 BACKUP_COPY_KEEP_MONTHLY=12
 ```
 
+### What a restore leaves behind
+
+What was on the site before a restore stays on the server as well, complete, in a database of its own: the newest one always, older ones for 30 days. After a later restore you are asked whether the older ones can go at once.
+
+If the disk was so full that no backup of the present state could be made first, the restore says `There is no backup file of what was there before.` Then that database is the only copy, and it is never removed by itself. When nobody needs it any more, this shows the names:
+
+```bash
+docker compose exec db psql -U writers_room -d postgres -Atc "select datname from pg_database where datname like '%before%' order by 1"
+```
+
+And this removes one of them, for good:
+
+```bash
+docker compose exec db dropdb -U writers_room THE-NAME
+```
+
 ## When something does not work
 
 The messages say what is wrong. The most frequent ones:
@@ -382,8 +399,9 @@ The messages say what is wrong. The most frequent ones:
 - `The second place does not accept the request. Most likely BACKUP_COPY_REGION is not the region of the bucket.`: at Backblaze it is the part of the endpoint between the first two dots.
 - `The second place refuses to store anything. Most likely it is full.`, or `The second place is full, or a limit set there is reached.`: look at the company how much room is left, and take a larger size. Until then the old copies stay as they are.
 - `The copies there were encrypted with another password`: put the old BACKUP_COPY_PASSWORD back. If it is lost, these copies are lost, too; then give BACKUP_COPY_TO a new folder, for example `.../writers-room-2`, and start afresh.
+- `The weekly check of the second place did not succeed`: what stands behind it says why. If something there is damaged or missing, give BACKUP_COPY_TO a new folder in the same way. The backups on the server are not affected.
 - `The folder "backups" has been renamed or deleted`: new backups go into the folder with that name again. If the older ones are in another folder now, move them back.
-- `In another window ./writers-room ... has been waiting for an answer since`: somewhere a window is still open with a question in it, perhaps on another Mac. Answer it there, or type `yes`. That one then ends without having changed anything, and your command goes on.
+- `In another window ./writers-room ... has been waiting for an answer since`: somewhere a window is still open with a question in it, perhaps on another Mac. Answer it there, or type `yes`: that one then ends, and your command goes on. How far the other one has come stands behind the question.
 
 For everything else, send the person who looks after the program the file that is named on the screen ([how](deploy.md#sending-a-file-from-the-server)), and what the nightly service has said:
 

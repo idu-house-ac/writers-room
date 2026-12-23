@@ -4,9 +4,11 @@
 //   pnpm cli list-users
 //   pnpm cli check-mail                    does the mail server let us in?
 //   pnpm cli check-mail --email a@b.c      send a test email
+//   pnpm cli skip-unconverted              for ./writers-room restore, see skipUnconverted; prints their titles
 import { parseArgs } from 'node:util';
 import { hashPassword, MIN_PASSWORD_LENGTH } from './auth/password';
 import { loadConfig, type Config } from './config';
+import { skipUnconverted } from './convert';
 import { createDb, migrate, type Db } from './db';
 import { MailError, SmtpMailer, testEmail } from './mail';
 import { createUser, findUserByEmail, normaliseEmail } from './users';
@@ -40,6 +42,8 @@ async function run(db: Db, command: string | undefined, { email, name, password 
       const { rows } = await db.query<{ email: string; name: string; created_at: Date }>('select email, name, created_at from users order by created_at');
       return rows.map((r) => `${r.email}\t${r.name}\t${r.created_at.toISOString()}`).join('\n') || 'There are no accounts yet.';
     }
+    case 'skip-unconverted':
+      return (await skipUnconverted(db)).join('\n');
     default:
       throw new Refusal('Commands: create-user, set-password, list-users, check-mail.');
   }

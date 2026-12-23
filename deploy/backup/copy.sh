@@ -59,7 +59,10 @@ prepare() {
   SERVER=$(cat "$STATE/server")
 }
 place_mark() { printf '%s' "$COPY_TO" | sha256sum | cut -c1-16; }
-forget_place() { rm -f "${STATE:?}/last-good" "${STATE:?}/last-check" "${STATE:?}/last-failure"; }
+forget_place() {
+  [ ! -s "$STATE/check-failure" ] || record true check '' '' 'Another second place is used now.'
+  rm -f "${STATE:?}/last-good" "${STATE:?}/last-check" "${STATE:?}/last-failure" "${STATE:?}/check-failure"
+}
 
 # place <seconds> <restic command>...: runs restic; what it complains about ends up in $WORK/errors.
 place() {
@@ -86,7 +89,7 @@ why() {
     *'Permission denied ('* | *'Authentication failed'* | *'Too many authentication failures'*)
       REASON='The second place does not accept the user name in BACKUP_COPY_TO with the password BACKUP_COPY_SECRET.' ;;
     *'ermission denied'*) REASON='The second place lets us in, but does not allow writing in the folder named in BACKUP_COPY_TO.' ;;
-    *'No space left'* | *'uota exceeded'* | *'QuotaExceeded'* | *'cap exceeded'*) REASON='The second place is full, or a limit set there is reached.' ;;
+    *'o space left'* | *'uota exceeded'* | *'QuotaExceeded'* | *'cap exceeded'*) REASON='The second place is full, or a limit set there is reached.' ;;
     *'SSH_FX_FAILURE'*) REASON='The second place refuses to store anything. Most likely it is full.' ;; # SFTP has no word for that
     124:* | 143:* | *'onnection refused'* | *'timed out'* | *'i/o timeout'* | *'unreachable'* | *'onnection reset'* | *'onnection closed'*)
       REASON='The second place does not answer.' ;;
@@ -150,10 +153,11 @@ make_copy() {
     return 0
   elif listed; then
     say "The newest backup, $NAME, is already in the second place."
-    [ "$(head -n 1 "$STATE/last-good" 2>/dev/null)" = "$NAME" ] || _remember
+    if [ "$(head -n 1 "$STATE/last-good" 2>/dev/null)" = "$NAME" ]; then rm -f "${STATE:?}/last-failure"; else _remember; fi
     return 0
   fi
   if _copy; then
+    COPIED=1
     _remember
     say "Copied to the second place: $NAME, $(size "$_bytes"). It was read back completely: the same."
     record true copy "$NAME" "$_bytes" 'Encrypted, copied to the second place, read back completely and compared.'
@@ -182,7 +186,7 @@ _stop() {
   exec >&3
   _tidy
   REASON='It was interrupted.'
-  _copy_failed
+  [ -n "${COPIED:-}" ] || _copy_failed
   trap - EXIT
   exit 143
 }
@@ -228,12 +232,15 @@ _clear_up_there() {
   [ $(($(now) - _checked)) -ge "$CHECK" ] || return 0
   if place "$LIMIT" prune >/dev/null && place "$LIMIT" check >/dev/null; then
     now >"$STATE/last-check"
-    say 'Weekly check of the second place: everything is there and in order.'
+    rm -f "${STATE:?}/check-failure"
+    say 'Weekly check of the second place: nothing is missing there.'
+    record true check '' '' 'Nothing is missing in the second place.'
   else
     why $? "Something in the second place is damaged or missing. $AFRESH"
     REASON="The weekly check of the second place did not succeed. $REASON"
     say "$REASON"
-    { now; echo "$REASON"; } >"$STATE/last-failure"
+    { now; echo "$REASON"; } >"$STATE/check-failure"
+    record false check '' '' "$REASON"
   fi
 }
 
@@ -290,8 +297,8 @@ fetch() {
   if [ -f "$BACKUP_DIR/$NAME" ] && [ "$(sha256sum "$BACKUP_DIR/$NAME" | cut -c1-64)" = "$_sum" ]; then
     say "The backup $NAME is already on this server."
     return 0
-  elif [ -e "$BACKUP_DIR/$NAME" ]; then
-    REASON="There is already another file called $NAME in the folder backups. Give that one another name, then try again."
+  elif [ -e "$BACKUP_DIR/$NAME" ] && [ "$(note "$NAME" sha256)" != "$_sum" ] && [ "$(note "$NAME" good)" != no ]; then
+    REASON="There is already another file called $NAME in the folder backups. Give that one another name, then try again: mv backups/$NAME backups/$NAME.other"
     return 1
   fi
   enough_room "$_bytes" 0 || return 1
@@ -300,7 +307,10 @@ fetch() {
     why $? 'The copy could not be fetched.'
   elif [ "$(sha256sum "$STATE/fetched" | cut -c1-64)" != "$_sum" ]; then
     REASON='The copy is damaged; it is not the file that was sent.'
+  elif [ -e "$BACKUP_DIR/$NAME" ] && ! mv "$BACKUP_DIR/$NAME" "$BACKUP_DIR/$NAME.damaged"; then # it had these contents once
+    REASON="The damaged file $NAME in the folder backups could not be set aside."
   else
+    [ ! -e "$BACKUP_DIR/$NAME.damaged" ] || say "The file $NAME on this server was damaged. It is called $NAME.damaged now."
     printf '%s\n' made=brought "kind=$_kind" good=yes "bytes=$_bytes" "sha256=$_sum" "accounts=$_accounts" "projects=$_projects" | save_note "$NAME"
     mv "$STATE/fetched" "$BACKUP_DIR/$NAME" && return 0
     REASON='The fetched file could not be put into the folder backups.'

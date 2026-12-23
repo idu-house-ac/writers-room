@@ -5,15 +5,20 @@ const PATIENCE_MS = 10_000;
 /** How often to look whether the letter is done. After that the editor still takes a moment to put it in. */
 const LOOK_MS = 25;
 
+/** The server asks what this page has that it does not have itself. */
+const QUESTION = 0;
+
 /**
- * What draws in the text: the words of others and their carets. Everything else is told at once, for example
- * that somebody may not write any more.
+ * What draws in the text can wait: the words of others and their carets. So does the receipt for what was
+ * written here, because the provider concludes from it that it has everything that the server had to say.
+ * The rest does not have to wait, for example that somebody may not write any more.
  */
-const drawsInText = ({ data }: MessageEvent): boolean => {
+const canWait = ({ data }: MessageEvent): boolean => {
   const bytes = new Uint8Array(data as ArrayBuffer);
   // First comes the name of the script, an id, after a byte that says how long it is; then the kind of message.
-  const kind = bytes[1 + bytes[0]!];
-  return kind === MessageType.Sync || kind === MessageType.Awareness;
+  const at = 1 + bytes[0]!;
+  const kind = bytes[at];
+  return (kind === MessageType.Sync && bytes[at + 1] !== QUESTION) || kind === MessageType.Awareness || kind === MessageType.SyncStatus;
 };
 
 /**
@@ -37,7 +42,7 @@ export class PatientProvider extends HocuspocusProvider {
 
   override onMessage(event: MessageEvent): void {
     if (!this.watch && this.isComposing()) this.startWatch();
-    if (this.watch && drawsInText(event)) this.waiting.push(event);
+    if (this.watch && canWait(event)) this.waiting.push(event);
     else super.onMessage(event);
   }
 

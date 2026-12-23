@@ -58,6 +58,9 @@ const lineBox = (view: EditorView, pos: number) => {
 
 /** The caret when it can be seen, otherwise the first line that can be seen. */
 function landmark(view: EditorView, { top, bottom }: DOMRect): Landmark | null {
+  // While the script is empty there is nothing to look at, except for somebody who is about to write.
+  // What comes in now is seen from its beginning.
+  if (view.state.doc.content.size <= 2 && !view.hasFocus()) return null;
   const caret = caretBox(view);
   if (caret && caret.top >= top && caret.bottom <= bottom) return { top: caret.top, again: () => caretBox(view)?.top ?? null };
   const lines = allLines(view.state.doc);

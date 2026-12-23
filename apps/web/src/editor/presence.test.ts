@@ -107,9 +107,25 @@ describe("a colleague's caret", () => {
     room.settle();
     expect(drawn()).toEqual([[9, 2]]);
     expect(collaborators(ann.state)[0]!.pos).toBe(ben.state.selection.head);
+    ben.goTo(1, 10);
+    room.settle();
+    expect(drawn()).toEqual([[9, 1]]);
+    // In the middle of a line a full row can end as well. But where a word begins, the caret belongs to that word.
     ben.goTo(1, 4);
     room.settle();
     expect(drawn()).toEqual([[4, 0]]);
+    ben.type('  ');
+    room.settle();
+    expect(drawn()).toEqual([[6, 0]]);
+    ben.goTo(1, 5);
+    room.settle();
+    expect(drawn()).toEqual([[3, 2]]);
+    ben.goTo(1, 3);
+    room.settle();
+    expect(drawn()).toEqual([[3, 0]]);
+    ben.goTo(1, 4, 1, 6);
+    ben.backspace();
+    room.settle();
     // As soon as they are at the end of the line, also when it is somebody else who takes away what was behind them.
     ann.goTo(1, 4, 1, 11);
     ann.backspace();

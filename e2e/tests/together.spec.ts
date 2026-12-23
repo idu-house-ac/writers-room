@@ -87,18 +87,39 @@ test('the caret of a colleague does not change where the rows of a line end', as
   // Every line twice, to compare the one with the caret with the one without.
   const { olive, ben } = await room({ script: ['sceneHeading: INT. DINER - DAY', ...lines.flatMap((line) => [`action: ${line}`, `action: ${line}`])] });
   const height = (page: ScriptPage, row: number) => page.lines.nth(row).evaluate((line) => line.getBoundingClientRect().height);
-  for (let row = 1; row < 2 * lines.length; row += 2) {
-    for (const at of [row + 1, row]) {
-      const { width, height } = (await ben.lines.nth(at).boundingBox())!;
-      await ben.lines.nth(at).click({ position: { x: width - 2, y: height - 4 } });
+  const typeAtTheEnd = async (words: string, ...rows: number[]) => {
+    for (const row of rows) {
+      const { width, height } = (await ben.lines.nth(row).boundingBox())!;
+      await ben.lines.nth(row).click({ position: { x: width - 2, y: height - 4 } });
       await ben.page.waitForTimeout(100);
-      await ben.type('   ');
+      await ben.page.keyboard.press('End');
+      await ben.type(words);
     }
-    // Now Ben's caret is in the first of the two, behind the spaces.
-    await expect.poll(async () => (await olive.read())[row]).toMatch(/x {3}$/);
-    await expect(olive.lines.nth(row).locator('.remote-caret')).toHaveCount(1);
+  };
+  /** Olive sees Ben's caret behind that many spaces, and all rows end where they would without it. */
+  const undisturbed = async (row: number, spaces: number) => {
+    await expect(olive.lines.nth(row).locator('.remote-caret')).toHaveAttribute('style', new RegExp(`--behind: ${spaces};`));
     const want = await height(ben, row);
-    for (const page of [olive, ben]) for (const at of [row, row + 1]) expect(await height(page, at), `line ${at}`).toBe(want);
+    for (const page of [olive, ben]) for (const at of [row, row + 1]) expect(await height(page, at), `line ${at}, caret behind ${spaces} spaces`).toBe(want);
+  };
+  for (let row = 1; row < 2 * lines.length; row += 2) {
+    await typeAtTheEnd('   ', row + 1, row);
+    // Ben's caret is in the first of the two. It goes back through the spaces now.
+    await expect.poll(async () => (await olive.read())[row]).toMatch(/x {3}$/);
+    for (const spaces of [3, 2, 1, 0]) {
+      await undisturbed(row, spaces);
+      await ben.page.keyboard.press('ArrowLeft');
+    }
+  }
+  // The same with a word behind them. Where that begins, the caret can be at the beginning of a row.
+  for (const row of [5, 7, 9]) {
+    await typeAtTheEnd('ten', row + 1, row);
+    await expect.poll(async () => (await olive.read())[row]).toMatch(/x {3}ten$/);
+    for (const _ of 'ten') await ben.page.keyboard.press('ArrowLeft');
+    for (const spaces of [0, 2, 1, 0]) {
+      await undisturbed(row, spaces);
+      await ben.page.keyboard.press('ArrowLeft');
+    }
   }
 });
 

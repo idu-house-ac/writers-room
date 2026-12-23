@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Tests the backups, ./writers-room backup | practice | restore, with real containers. A temporary folder plays
 # the server; a small stand-in plays the app: it sets up the tables with the real migrations, answers the
-# health check, and stores something at the moment it is asked to stop.
+# health check (not well as long as a script is stored in the old way), and stores something at the moment it is
+# asked to stop.
 #
-#   deploy/test/backup.test.sh             about five minutes
+#   deploy/test/backup.test.sh             about seven minutes
 #   KEEP=1 deploy/test/backup.test.sh      leaves folder and containers behind for a look
 #
 # Needs only Docker. On a Mac it runs itself inside a small Linux container, because the commands are made for
@@ -139,7 +140,18 @@ EOF
 cat >"$WORK/standin/health.sh" <<'EOF'
 #!/bin/sh
 while read -r line && [ "${#line}" -gt 1 ]; do :; done
-printf 'HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok'
+if [ "$(psql -qAtc 'select count(*) > 0 from project_docs where format = 1')" = t ]; then
+  printf 'HTTP/1.0 503 Service Unavailable\r\nContent-Length: 2\r\n\r\nno'
+else
+  printf 'HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok'
+fi
+EOF
+cat >"$WORK/standin/node" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *' src/cli.ts skip-unconverted')
+    exec psql -qAtc 'update project_docs d set format = -format from projects p where p.id = d.project_id and d.format = 1 returning p.title' ;;
+esac
 EOF
 chmod -R a+rx "$WORK/standin"
 cat >"$WORK/extra.yml" <<EOF
@@ -149,7 +161,7 @@ services:
     build: !reset null
     entrypoint: [sh, /standin/app.sh]
     stop_signal: SIGTERM
-    volumes: ["$WORK/standin:/standin:ro", "./apps/server/migrations:/app/apps/server/migrations:ro"]
+    volumes: ["$WORK/standin:/standin:ro", "$WORK/standin/node:/usr/local/bin/node:ro", "./apps/server/migrations:/app/apps/server/migrations:ro"]
   caddy: { ports: !reset null }
   copy:
     networks: [default]
@@ -244,6 +256,10 @@ wr '' practice "$SPOILED"
 check 'a good one that was damaged later is found out' said 'This backup cannot be used.'
 wr '' backup list
 check 'and does not count as a good one any more' grep -q "$SPOILED.*cannot be read completely" "$WORK/out"
+box cp "/backups/${FILE##*/}" "/backups/$SPOILED"
+wr '' practice "$SPOILED"
+wr '' backup list
+check 'when it is whole again, it counts again' eval 'said "$SPOILED" && ! grep -q "$SPOILED.*cannot be read" "$WORK/out"'
 box rm "/backups/$SPOILED"
 sql 'alter table users rename to users_gone'
 wr '' backup
@@ -268,6 +284,7 @@ check 'and nothing was changed' is "$STATUS $(titles) $(databases 'restore|befor
 
 part 'An older backup over a newer database, live'
 LAST=$(basename "$(find "$SERVER/apps/server/migrations" -name '*.sql' | sort | tail -n 1)")
+sql "insert into invites (email, project_id, role, token_hash, invited_by, expires_at) select 'guest@example.com', p.id, 'reader', 'x', u.id, now() + interval '7 days' from projects p, users u limit 1"
 other_backup older.dump "delete from schema_migrations where name = '005_backup_runs.sql'; drop table backup_runs; update projects set title = 'From the older version'"
 write 'Written later'
 sql "alter table project_docs add column if not exists edition uuid not null default gen_random_uuid()"
@@ -283,6 +300,7 @@ wr RESTORE restore "$WORK/older.dump"
 check 'with it the backup is live' is "$STATUS $(titles)" '0 From the older version'
 check 'and an update that was taken back counts as finished' test ! -e "$SERVER/.writers-room/journal"
 check 'nobody is signed in by a session from then' is "$(sql 'select count(*) from sessions')" 0
+check 'and no invitation from then opens anything' is "$(sql 'select count(*) from invites where revoked_at is null')" 0
 check 'the app runs and has brought it up to date' is "$(app_is_up && sql 'select max(name) from schema_migrations')" "$LAST"
 check 'in the same container, so with the same version and settings' is "$(container app)" "$APP"
 check 'the list of backups has gone along' is "$(sql "select kind from backup_runs where ok order by finished_at desc limit 1")" before-restore
@@ -299,8 +317,10 @@ wr RESTORE restore "$BACK"
 check 'the way back works, and has what was typed at the last moment' is "$STATUS $(titles)" '0 First script; typed at the last moment; Written later'
 check 'a restored script is a new edition' isnt "$(sql "$EDITIONS")" "$OLD_EDITIONS"
 sql "update projects set title = 'something else' where title = 'Written later'"
+sql "insert into snapshots (project_id, content_hash, name, kind) select id, 'x', 'Own copy of Person 1', 'offline' from projects where title = 'First script'"
 wr RESTORE restore "$KEPT"
 check 'so does the kept database, without any file' is "$STATUS $(titles)" '0 First script; typed at the last moment; Written later'
+check 'what a browser has handed in since then comes along' eval 'said "words that browsers had handed in since then (1)" && is "$(sql "select name from snapshots")" "Own copy of Person 1"'
 
 part 'A backup with which the app does not start'
 BEFORE=$(titles)
@@ -309,6 +329,36 @@ wr RESTORE restore "$WORK/broken.dump"
 check 'goes back by itself' said 'The backup is not live. The site has the data it had before.'
 check 'everything is as before' is "$STATUS $(titles | sed 's/typed at the last moment; typed/typed/') $(databases restore)" "1 $BEFORE 0"
 check 'the app runs, and visitors reach it' eval 'app_is_up && said "The site is running."'
+
+part 'A backup with a script that the installed version cannot convert'
+BEFORE=$(titles)
+other_backup unconverted.dump 'update project_docs set format = 1'
+wr RESTORE restore "$WORK/unconverted.dump"
+check 'is live all the same' eval 'is "$STATUS $(titles)" "0 $BEFORE" && app_is_up'
+check 'and says which one cannot be opened' eval 'said "could not be converted to the version that is installed" && said "  First script"'
+check 'but not in the log, which is made to be sent to somebody' eval '! grep -rq "First script" "$SERVER/logs"'
+
+part 'No room for a backup of the present state'
+sed -i 's/^_is_room() {$/&\n  REASON="The disk is nearly full." \&\& return 1/' "$SERVER/deploy/backup/backup.sh"
+wr RESTORE restore "$(newest)"
+check 'it says so before anything is changed' said 'The present state cannot be saved in a backup of its own first. The disk is nearly full.'
+check 'and afterwards that the only copy stays' eval 'is "$STATUS" 0 && said "There is no backup file of what was there before."'
+cp "$REPO/deploy/backup/backup.sh" "$SERVER/deploy/backup/backup.sh"
+# Both are from long ago now, and only one of them has a remark.
+psql_in postgres -c "alter database $(kept) rename to writers_room_before_20260101_000000"
+psql_in postgres -c 'create database writers_room_before_20260102_000000 template template0'
+(cd "$SERVER" && exec ./writers-room restore "$(newest)" <"$WORK/keyboard") >"$WORK/first" 2>&1 &
+exec 8>"$WORK/keyboard"
+soon 60 grep -q 'type the word RESTORE' "$WORK/first"
+echo RESTORE >&8
+check 'later restores ask whether older data can go' soon 120 grep -q 'Remove these older ones?' "$WORK/first"
+sleep 1
+wr no backup
+check 'which nobody in another window takes for a restore that has not begun' said '(The restore itself is finished.)'
+echo yes >&8
+wait "$!"
+exec 8>&-
+check 'the only copy is not among what goes' is "$(psql_in postgres -c "select string_agg(datname, ' ') from pg_database where datname like 'writers_room_before_202601%'")" writers_room_before_20260101_000000
 
 part 'Every night one, whatever the clock does'
 cat >"$WORK/shim/date" <<'EOF'
@@ -375,8 +425,9 @@ r as (select *, row_number() over (order by t desc) n,
   dense_rank() over (order by date_trunc('week', t) desc) w, row_number() over (partition by date_trunc('week', t) order by kind = 'nightly' desc, t desc) of_week,
   dense_rank() over (order by date_trunc('month', t) desc) m, row_number() over (partition by date_trunc('month', t) order by kind = 'nightly' desc, t desc) of_month
   from t where kind <> 'useless')
-select name from r where n <= 3 or d <= 7 or (w <= 4 and of_week = 1) or (m <= 6 and of_month = 1) or (kind <> 'nightly' and d <= 30)
-union all select name from t where kind = 'useless' and date_trunc('day', t) >= (select min(date_trunc('day', t)) from r where d <= 30);
+, limit_day as (select least(min(t)::date, (now() - interval '30 days')::date) as l from r where d <= 7)
+select name from r, limit_day where n <= 3 or d <= 7 or (w <= 4 and of_week = 1) or (m <= 6 and of_month = 1) or (kind <> 'nightly' and t::date >= l)
+union all select name from t, limit_day where kind = 'useless' and t::date >= l;
 SQL
 } | docker exec -i -e PGTZ=UTC "$(container db)" psql -U writers_room -qXAt | sort >"$WORK/expected"
 check "of 260 files the right $(wc -l <"$WORK/expected") stay (all of 7 days, one for 4 weeks and 6 months, special ones 30 days)" \
@@ -393,12 +444,23 @@ check 'the newest backup is copied and read back' said 'It was read back complet
 copy_is_noted() { [ "$(sql "select ok || ' ' || file from backup_runs where kind = 'copy'")" = "true $(basename "$(newest)")" ]; }
 check 'and noted for the app' soon 40 copy_is_noted
 check 'the second place holds nothing readable' docker run --rm --network none -v "$WORK/elsewhere:/elsewhere:ro" "$POSTGRES" sh -c '! grep -rlE "PGDMP|project_docs" /elsewhere'
+# What was copied so far is missing there now, and the weekly check is due with the next copy.
+docker run --rm --network none -v "$WORK/elsewhere:/elsewhere" "$POSTGRES" mv /elsewhere/copies/data /elsewhere/copies/data-elsewhere
+box sh -c 'echo 1 >/backups/.writers-room/copy/last-check'
+wr '' backup
+wr '' backup copy
+check 'the weekly check notices that something is missing' said 'The weekly check of the second place did not succeed.'
+last_check() { [ "$(sql "select ok from backup_runs where kind = 'check' order by finished_at desc limit 1")" = "$1" ]; }
+check 'and the app can say so' soon 40 last_check f
+wr '' status
+check 'like status' said 'The weekly check of the second place did not succeed.'
 NEWEST=$(newest)
 docker run --rm --network none -v "$WORK/elsewhere:/elsewhere" "$POSTGRES" find /elsewhere -mindepth 1 -delete
 box sh -c "cp '/backups/${NEWEST##*/}' /backups/writers-room-20991231-030000.dump && cd /backups/.writers-room/files && cp '${NEWEST##*/}' writers-room-20991231-030000.dump"
 wr '' backup copy
 check 'a place that somebody has emptied is filled again' eval 'said "The second place is empty. Setting it up." && said "Copied to the second place"'
 check 'with the newest backup, not with one that has a date in the future' said "Copied to the second place: ${NEWEST##*/}"
+check 'and what was wrong with the old one is over' soon 40 last_check t
 box sh -c 'rm /backups/writers-room-20991231-030000.dump /backups/.writers-room/files/writers-room-20991231-030000.dump'
 SUM=$(box sha256sum "/backups/${NEWEST##*/}" | cut -c1-64)
 box sh -c 'mkdir /work/lost && mv /backups/*.dump /backups/.writers-room /work/lost/'
@@ -406,12 +468,18 @@ wr '' backup fetch
 check 'it comes back to a server that has lost everything' is "$STATUS $(box sha256sum "/backups/${NEWEST##*/}" | cut -c1-64)" "0 $SUM"
 wr '' practice "backups/${NEWEST##*/}"
 check 'and can be loaded' is "$STATUS" 0
+box sh -c "dd if=/dev/zero of='/backups/${NEWEST##*/}' bs=1 seek=5000 count=3000 conv=notrunc 2>/dev/null"
+wr '' backup fetch "${NEWEST##*/}"
+check 'it also comes back if the file on this server is damaged' is "$STATUS $(box sha256sum "/backups/${NEWEST##*/}" | cut -c1-64)" "0 $SUM"
+check 'which is set aside' eval 'said "It is called ${NEWEST##*/}.damaged now." && box test -f "/backups/${NEWEST##*/}.damaged"'
 sed -i 's/^BACKUP_COPY_PASSWORD=.*/BACKUP_COPY_PASSWORD=another long password/' "$SERVER/.env"
 wr '' backup copies
 check 'without the right password nobody gets in' said 'encrypted with another password'
+cp -p "$WORK/env" "$SERVER/.env"
+with_functions backup_apply_settings
+check 'when it is switched off, the app does not speak of it any more' is "$(sql "select count(*) from backup_runs where kind in ('copy', 'check')")" 0
 
 part 'A database that does not start any more'
-cp -p "$WORK/env" "$SERVER/.env"
 docker exec "$(container db)" sh -c 'head -c 8192 /dev/zero >/var/lib/postgresql/data/global/pg_control'
 docker kill "$(container db)" >/dev/null
 docker start "$(container db)" >/dev/null

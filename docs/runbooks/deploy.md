@@ -44,7 +44,7 @@ If it looks different:
 
 - `Are you sure you want to continue connecting (yes/no/[fingerprint])?` This comes once for every new server. Type `yes` and press Enter.
 - `Permission denied (publickey)`, or the question `root@YOUR.SERVER.IP's password:` The server does not know this Mac. Press Ctrl+C, then use the Mac it was set up with, or [let this one in](#letting-another-mac-in). Only if the server was set up without a key, there is a password; type it and press Enter. You do not see anything while you type.
-- `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` That is right if you have just set up a new server under the old address. Then the next box makes your Mac forget the old one, and step 2 works again. In any other case stop, and ask the person who looks after the program.
+- `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` That is right if you have just set up a new server under the old address. Then the next box makes your Mac forget the old one, and step 2 works again. Put there exactly what you typed behind `root@` in step 2, the numbers or the name. In any other case stop, and ask the person who looks after the program.
 
   ```bash
   ssh-keygen -R YOUR.SERVER.IP
@@ -113,12 +113,15 @@ The site is open again. Watching for a minute whether it stays that way...
 
 Done. The site is running again, with the version of 22 Dec 2026, 14:37 UTC.
 
+All backups are on this server only. If the server is ever lost, they are lost with it.
+How to keep a copy in a second place: docs/runbooks/backups.md, under "A copy in a second place".
+
 You can close this window.
 ```
 
 What counts is the word **Done**. Open the site and look at one of your scripts.
 
-Between "Done" and the last line there can be remarks about your settings. They can wait, except this one: if it says that an account has the example password, [give it a new one](#somebody-has-forgotten-the-password) right away.
+The two lines about the backups come after every update until there is [a second place](backups.md#a-copy-in-a-second-place) for them. There can also be remarks about your settings. They can wait, except this one: if it says that an account has the example password, [give it a new one](#somebody-has-forgotten-the-password) right away.
 
 ### Every other time
 
@@ -143,13 +146,14 @@ Something has happened:
 
 - `The update was taken back.` The new version did not start. The site is running with the version from before, and nothing is lost. If the lines above it name something that you can put right, such as a full disk, do that and start the update again. If not, [send the file](#sending-a-file-from-the-server) that is named there, and wait for a corrected version.
 - `The newest version is running, but the app has stopped by itself and was started again.` The site is open, and what was written is stored, but it can stop again at any time. [Send the file](#sending-a-file-from-the-server) that is named there.
+- `somebody has already written something in the new version`: the last update was cut off, for example because the server restarted, and the site was open again in the meantime. Going back would lose what was written since, so the new version stays. If the lines after that say `It works now, with everything that was written.`, all is well. If not, do what stands there.
+- `The site opens, but something is wrong with it:` What it is stands behind that. If you cannot put it right yourself, [send the file](#sending-a-file-from-the-server) that is named there.
 - `The site is not running at the moment.` Do what stands under it. If that does not help, go on with [The site does not work](#the-site-does-not-work).
 
 It asks something:
 
 - `Try the same one once more? Type yes or no:` There is no newer version than the one that did not start. Type `no` and wait for a corrected one.
-- `Has anybody worked on the site since then?` The last update was cut off, and the site has been open again in the meantime. If you are not sure, type `yes`: then everything stays as it is now.
-- `In another window ./writers-room ... has been waiting for an answer since`: somewhere a window is still open with a question in it, perhaps on another Mac. Answer it there, or type `yes`. That one then ends without having changed anything, and your command goes on.
+- `In another window ./writers-room ... has been waiting for an answer since`: somewhere a window is still open with a question in it, perhaps on another Mac. Answer it there, or type `yes`: that one then ends, and your command goes on. How far the other one has come stands behind the question, for example `(Nothing has been changed there yet.)`.
 - `This folder has no site yet, but this server has the data of a Writers Room`: that comes after the folder of the program was renamed or moved. If there has only ever been one Writers Room on this server, type `yes`.
 
 ### Sending a file from the server
@@ -423,7 +427,7 @@ If the disk fills up again and again, the server is too small. In the Hetzner Co
 
 ### The commands do not work any more
 
-`./writers-room status` prints nothing at all, or `The commands for the server cannot be read` stays although you have done what it says. That can happen if the power failed in the very moment in which a new version was being written to the disk. The scripts are not in this folder, but in the database, so nothing is lost. Make the folder anew:
+`./writers-room status` prints nothing at all or only `cannot execute binary file: Exec format error`, or `The commands for the server cannot be read` stays although you have done what it says. That can happen if the power failed in the very moment in which a new version was being written to the disk. The scripts are not in this folder, but in the database, so nothing is lost. Make the folder anew:
 
 1. Set the old folder aside and fetch the program again.
 
@@ -768,7 +772,7 @@ The app is one container: API, web files and the collaboration WebSocket (`/coll
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | outgoing email, see [Sending emails](#sending-emails) |
 | `NODE_ENV`, `WEB_DIST`, `HOST`, `PORT` | set by `deploy/Dockerfile` |
 
-`GET /api/health` answers with 200 when the app works, and with 503 when the database cannot be reached, scripts cannot be stored, or one could not be converted; `problems` says which. `GET /api/alive` answers with 200 as long as the app runs.
+`GET /api/health` answers with 200 when the app works, and with 503 when the database cannot be reached, scripts cannot be stored, or one could not be converted; `problems` says which. (One that came with a backup that was put back does not count here: `./writers-room restore` tells the app about it with `cli.ts skip-unconverted`. Owners read about it above their projects.) `GET /api/alive` answers with 200 as long as the app runs.
 
 To run the image by itself, for example on your own computer with a database of your own:
 

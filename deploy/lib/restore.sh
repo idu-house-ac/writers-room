@@ -30,36 +30,44 @@ restore_is_live() {
   [ -n "$1" ] && [ "$(ask_database postgres "select oid from pg_database where datname = 'writers_room'")" = "$1" ]
 }
 
-# restore_go_live <database> <its number>: exchanges the databases. 0 = it is live, and RESTORE_KEPT is the name of the one
-# that was live before. 1 = everything is as it was, and RESTORE_PROBLEM says why.
-RESTORE_KEPT='' RESTORE_PROBLEM=''
+# restore_go_live <database> <its number> [unless-written | only-copy]: exchanges the databases. 0 = it is live, and
+# RESTORE_KEPT is the name of the one that was live before; RESTORE_USABLE is empty if that one could not be put live again.
+# 1 = everything is as it was, and RESTORE_PROBLEM says why. If it is because of unless-written, RESTORE_WRITTEN is "yes", or
+# "unknown" if that could not be found out; see restore.sh in deploy/backup.
+RESTORE_KEPT='' RESTORE_USABLE='' RESTORE_PROBLEM='' RESTORE_WRITTEN=''
 restore_go_live() {
-  RESTORE_KEPT=''
-  if backup_tool note restore.sh go-live "$1"; then
+  RESTORE_KEPT='' RESTORE_USABLE=yes RESTORE_WRITTEN=''
+  if backup_tool note restore.sh go-live "$1" ${3:+"$3"}; then
     RESTORE_KEPT=${TOLD[kept]}
+    [ "${TOLD[usable]:-}" != no ] || RESTORE_USABLE=''
   else
-    RESTORE_PROBLEM=${TOLD[problem]}
+    RESTORE_PROBLEM=${TOLD[problem]} RESTORE_WRITTEN=${TOLD[written]:-}
     restore_is_live "$2" || return 1
     RESTORE_KEPT=$(ask_database postgres "select max(datname) from pg_database where datname like 'writers\\_room\\_before\\_%'")
   fi
 }
-# restore_carry_over: the list of backups that the app shows goes along. Only once the app has started: it may have to make
-# the table for it first.
-restore_carry_over() { backup_tool note restore.sh carry-over "$RESTORE_KEPT" || note 'The list of backups could not be taken along.'; }
+# restore_carry_over: what does not go back in time goes along: the list of backups that the app shows, and versions that
+# browsers have handed in; RESTORE_VERSIONS is how many. Only once the app has started: it may have to make the tables first.
+RESTORE_VERSIONS=0
+restore_carry_over() {
+  backup_tool note restore.sh carry-over "$RESTORE_KEPT" || note 'Not everything could be taken along.'
+  RESTORE_VERSIONS=${TOLD[versions]:-0}
+  backup_no_copies
+}
 
-# restore_swap_in <full path>: puts a backup live while the app is stopped, without questions. 0 = done, and
+# restore_swap_in <full path> [unless-written]: puts a backup live while the app is stopped, without questions. 0 = done, and
 # RESTORE_KEPT is the name of the database that was live before; 1 = not done, everything is as it was, and
 # RESTORE_PROBLEM says why.
 restore_swap_in() {
   local database
-  RESTORE_KEPT='' RESTORE_PROBLEM=''
+  RESTORE_KEPT='' RESTORE_PROBLEM='' RESTORE_WRITTEN=''
   if [ ! -f "$1" ]; then RESTORE_PROBLEM="The backup $1 is not there."; return 1; fi
   backup_locate "$1"
   TOOL_OPTIONS=("${FILE_OPTIONS[@]}")
   backup_tool note restore.sh prepare "$FILE_ARGUMENT" keep-sessions || { TOOL_OPTIONS=(); RESTORE_PROBLEM=${TOLD[problem]}; return 1; }
   TOOL_OPTIONS=()
   database=${TOLD[database]}
-  if restore_go_live "$database" "${TOLD[number]}"; then restore_carry_over; return 0; fi
+  if restore_go_live "$database" "${TOLD[number]}" "${2:-}"; then restore_carry_over; return 0; fi
   backup_tool note restore.sh drop "$database"
   return 1
 }
@@ -77,6 +85,30 @@ restore_start_app() {
   result=$?
   web_back || warn "$NO_WEB"
   return "$result"
+}
+
+# restore_skip: called when the app complains after a restore (WHEN_ILL, see app_wait). A script in the backup that cannot be
+# converted must not keep all the others away, so the app is told that this is known. Then it calls itself well again, also in
+# later updates. (After an update such a script does take the new version back: the one from before can still open it.)
+RESTORE_SKIPPED=() # their titles
+restore_skip() {
+  local titles
+  titles=$(docker exec "$(container_of app)" node --import tsx src/cli.ts skip-unconverted 2> >(keep_lines)) && [ -n "$titles" ] || return 0
+  mapfile -t -O ${#RESTORE_SKIPPED[@]} RESTORE_SKIPPED <<<"$titles"
+}
+
+# restore_words: what somebody has to know after a restore, whichever way it was done.
+restore_words() {
+  say 'Everybody signs in again, with the password from then. Accounts and members that were removed since then are there' \
+    'again, with their access: look at who is in the projects (Share). Invitations that were still open then do not work any' \
+    'more; send them again.'
+  [ "$RESTORE_VERSIONS" = 0 ] || say '' "Taken along: words that browsers had handed in since then ($RESTORE_VERSIONS). They are in the History of their" \
+    'scripts, as "Own copy of ...".'
+  [ ${#RESTORE_SKIPPED[@]} -gt 0 ] || return 0
+  say '' 'These scripts in the backup could not be converted to the version that is installed, so they cannot be opened.' \
+    'Everything else works, and nothing in them is lost:'
+  printf '  %s\n' "${RESTORE_SKIPPED[@]}" # not into the log, which goes to somebody else
+  say "$SEND_LOG" "  $LOG"
 }
 
 # restore_unchanged <what happened>...: the end of a restore that was not carried out. What it says about the data and
@@ -100,11 +132,12 @@ restore_unchanged() {
 # state could not be saved first.
 RESTORE_DATABASE='' RESTORE_NUMBER='' RESTORE_MADE=''
 restore_now() {
-  local problem way_back
+  local problem way_back='' only_copy=only-copy
   say '' 'The site goes away for a moment. Visitors see a page that says so.'
   restore_note result running
   if ! app_stop; then restore_unchanged 'The app could not be stopped.'; return 1; fi
   if [ "${1:-}" != without-backup ]; then
+    only_copy=''
     say 'Making a backup of everything as it is now.'
     backup_of_stopped_app before-restore
     case $? in
@@ -119,22 +152,32 @@ restore_now() {
     esac
   fi
   say 'Exchanging the databases.'
-  if ! restore_go_live "$RESTORE_DATABASE" "$RESTORE_NUMBER"; then restore_unchanged "$RESTORE_PROBLEM"; return 1; fi
-  way_back="./writers-room restore ${BACKUP_FILE:+backups/${BACKUP_FILE##*/}}"
-  [ -n "$BACKUP_FILE" ] || way_back+=$RESTORE_KEPT
+  if ! restore_go_live "$RESTORE_DATABASE" "$RESTORE_NUMBER" "$only_copy"; then restore_unchanged "$RESTORE_PROBLEM"; return 1; fi
+  if [ -n "$RESTORE_USABLE" ]; then
+    if [ -n "$BACKUP_FILE" ]; then way_back="./writers-room restore backups/${BACKUP_FILE##*/}"; else way_back="./writers-room restore $RESTORE_KEPT"; fi
+  fi
   restore_note back "$way_back"
   say 'Starting the site. If the backup comes from an older version, the app now brings it up to date.'
+  WHEN_ILL=restore_skip
   if restore_start_app; then
     restore_carry_over
     journal_close
     restore_note result done
-    say '' "Done. The site is running with the backup from $RESTORE_MADE." \
-      'Everybody signs in again, with the password from then. Accounts and members that were removed since then are there' \
-      'again, with their access: look at who is in the projects (Share).' '' \
-      'If this was a mistake, this puts back exactly what was there before. It works for 30 days:' '' "  $way_back"
+    say '' "Done. The site is running with the backup from $RESTORE_MADE."
+    restore_words
+    if [ -z "$way_back" ]; then
+      say '' 'What was there before cannot be put back with these commands: tables were missing in it that the app cannot work' \
+        "without. It is still on this server, in the database $RESTORE_KEPT${BACKUP_FILE:+ and in backups/${BACKUP_FILE##*/}}."
+    elif [ -n "$only_copy" ]; then
+      say '' 'There is no backup file of what was there before. It stays on this server, in a database of its own, until somebody' \
+        'removes that (docs/runbooks/backups.md says how). If this was a mistake, this puts it back:' '' "  $way_back"
+    else
+      say '' 'If this was a mistake, this puts back exactly what was there before. It works for 30 days:' '' "  $way_back"
+    fi
     address_remark
     return 0
   fi
+  WHEN_ILL=''
 
   problem=$APP_PROBLEM
   note '---- the app says:'
@@ -201,15 +244,18 @@ restore_new_now() {
   TOOL_OPTIONS=()
   RESTORE_DATABASE=${TOLD[database]} RESTORE_NUMBER=${TOLD[number]}
   restore_go_live "$RESTORE_DATABASE" "$RESTORE_NUMBER" || fail "$RESTORE_PROBLEM" 'Try the same command once more.' "$SEND_LOG"
+  WHEN_ILL=restore_skip
   quiet docker exec "$(container_of db)" psql -U writers_room -d postgres -c "drop database \"$RESTORE_KEPT\"" # the empty one
   say 'Starting the site. If the backup comes from an older version, the app now brings it up to date.'
   if ! { bring_up && app_wait 1800 && web_back; }; then
     web_back
     fail "The backup is in the new database, but the app does not work with it. $(start_problem)" "$SEND_LOG"
   fi
+  backup_no_copies
   journal_close
   restore_note result done
-  say '' "Done. The site is running with the backup from $RESTORE_MADE, in a new database. Everybody signs in again."
+  say '' "Done. The site is running with the backup from $RESTORE_MADE, in a new database."
+  restore_words
   address_remark
 }
 
@@ -238,6 +284,7 @@ restore_offer_clearing() {
   backup_tool note restore.sh kept
   [ -n "${TOLD[removable]:-}" ] || return 0
   say '' "The server still keeps the complete data from before earlier restores: ${TOLD[removable]}."
+  SO_FAR='The restore itself is finished.'
   if ask_yes 'Remove these older ones?'; then
     backup_tool say restore.sh drop-kept
   else
@@ -262,6 +309,7 @@ cmd_restore() {
   CUT_OFF='The restore was cut off.'
   if journal_load; then
     case "${JOURNAL[phase]}" in
+      open) ;;
       stopping | gone-back) [ -z "${JOURNAL[old_app]}" ] || quiet docker tag "${JOURNAL[old_app]}" "$PROJECT-app:latest" ;; # the data is in order
       *) fail 'The last update was cut off before it was finished. Nothing was changed.' 'Finish it first with: ./writers-room update' ;;
     esac

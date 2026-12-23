@@ -95,7 +95,7 @@ export function convertScript(state: Uint8Array): { old: Y.Doc; script: ScriptDo
 
 async function convertProject(db: Queryable, projectId: string): Promise<void> {
   const { rows } = await db.query<{ state: Buffer; format_profile: FormatProfileId }>(
-    'select d.state, p.format_profile from project_docs d join projects p on p.id = d.project_id where d.project_id = $1 and d.format = 1 for update of d',
+    'select d.state, p.format_profile from project_docs d join projects p on p.id = d.project_id where d.project_id = $1 and abs(d.format) = 1 for update of d',
     [projectId],
   );
   if (!rows[0]) return;
@@ -145,7 +145,7 @@ export async function prepareDatabase(db: Db, log: (message: string) => void): P
 export async function convertScripts(db: Db, log: (message: string) => void): Promise<void> {
   // The version before may have made projects while this one was already starting. They have no script yet.
   await db.query('insert into project_docs (project_id) select id from projects on conflict do nothing');
-  const { rows } = await db.query<{ project_id: string }>('select project_id from project_docs where format = 1 order by updated_at desc');
+  const { rows } = await db.query<{ project_id: string }>('select project_id from project_docs where abs(format) = 1 order by updated_at desc');
   for (const [i, { project_id: id }] of rows.entries()) {
     try {
       await withTransaction(db, (tx) => convertProject(tx, id));
@@ -154,6 +154,19 @@ export async function convertScripts(db: Db, log: (message: string) => void): Pr
       log(`The script of project ${id} could not be converted: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
     }
   }
+}
+
+/**
+ * After a backup was put back: a script in it that this version cannot convert must not keep all the others away. It is marked
+ * as known (its format is negative), so that `GET /api/health` does not complain about it any more. It still cannot be opened,
+ * Owners still hear about it, and every start tries it again. Returns the titles.
+ */
+export async function skipUnconverted(db: Db): Promise<string[]> {
+  const { rows } = await db.query<{ title: string }>(
+    'update project_docs d set format = -d.format from projects p where p.id = d.project_id and d.format > 0 and d.format < $1 returning p.title',
+    [SCRIPT_FORMAT],
+  );
+  return rows.map(({ title }) => title.replace(/\s+/g, ' '));
 }
 
 /**

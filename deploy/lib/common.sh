@@ -57,9 +57,10 @@ fail() {
 # read_answer: a line from the keyboard, in ANSWER. Not for ever: the window may be on a laptop that went to sleep,
 # and as long as the question is open no other command can work (see take_lock_or_stop).
 ANSWER=''
+SO_FAR='Nothing has been changed there yet.' # what somebody hears about this question in another window
 read_answer() {
   local result
-  [ "${WRITERS_ROOM_LOCKED:-}" != "$ROOT" ] || printf '%s %s\n' "$$" "$(date +%s)" 2>/dev/null >"$STATE/lock.waits"
+  [ "${WRITERS_ROOM_LOCKED:-}" != "$ROOT" ] || printf '%s %s %s\n' "$$" "$(date +%s)" "$SO_FAR" 2>/dev/null >"$STATE/lock.waits"
   ANSWER=''
   read -r -t "$ANSWER_LIMIT" ANSWER
   result=$?
@@ -102,13 +103,14 @@ quiet() {
 }
 
 # keep_lines: writes what a program says to the log, and never stops reading, not even when the disk is full: that would
-# end the program in the middle of its work. Compose's remarks about "$" in .env are left out: they can contain a piece
-# of a password.
-keep_lines() {
+# end the program in the middle of its work.
+keep_lines() { without_remarks >>"${LOG:-/dev/null}"; }
+# without_remarks: leaves out what Compose says about "$" in .env. It can contain a piece of a password.
+without_remarks() {
   local line
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in *'variable is not set. Defaulting'*) ;; *) printf '%s\n' "$line" 2>/dev/null ;; esac
-  done >>"${LOG:-/dev/null}"
+  done
 }
 
 # log_mark, log_since: what was written to the log since the mark.
@@ -192,12 +194,14 @@ steady() {
   return "$result"
 }
 
-# clear_half_made: a container that was made but never started, next to another one of the same service, is what an
-# interrupted replacement leaves behind. Compose would then look at the wrong one.
+# clear_half_made: removes containers that were made but have never run. One next to another one of the same service is what
+# an interrupted replacement leaves behind; Compose would then look at the wrong one. And one that could not be started
+# because a port was taken comes up without any network the next time, see mend_network.
 clear_half_made() {
   local state service id
   while read -r state service id; do
-    if [ "$state" = created ] && [ "$(container_of "$service")" != "$id" ]; then quiet docker rm "$id"; fi
+    [ "$state" = created ] || continue
+    if [ "$(container_of "$service")" != "$id" ] || [ -n "$(inspect "$id" '{{.State.Error}}')" ]; then quiet docker rm "$id"; fi
   done <<<"$(docker_says ps -a --filter "label=com.docker.compose.project=$(project_name)" --filter label=com.docker.compose.oneoff=False \
     --format '{{.State}} {{.Label "com.docker.compose.service"}} {{.ID}}')"
 }
@@ -210,6 +214,19 @@ MORE_FILE='' # a further Compose file, for one question: see app_accepts_setting
 compose() {
   docker compose --project-directory "$ROOT" --project-name "$(project_name)" -f "$PROD_FILE" \
     ${WRITERS_ROOM_EXTRA_FILE:+-f "$WRITERS_ROOM_EXTRA_FILE"} ${MORE_FILE:+-f "$MORE_FILE"} ${SITE_ENV:+--env-file "$SITE_ENV"} "$@"
+}
+
+# lost_network <container>: does it run without any network? Docker 29.4 starts a container like that, and says nothing, if an
+# earlier start has failed because its port was taken. It never gets one, whatever becomes of the port.
+lost_network() { [ "$(inspect "$1" '{{.State.Running}} {{len .NetworkSettings.Networks}}')" = 'true 0' ]; }
+# mend_network <service>...: a new container does.
+mend_network() {
+  local service id lost=()
+  for service in "$@"; do
+    id=$(container_of "$service")
+    if lost_network "$id"; then quiet docker rm -f "$id" && lost+=("$service"); fi
+  done
+  [ ${#lost[@]} -eq 0 ] || steady compose up -d --no-build --pull never "${lost[@]}"
 }
 
 # bring_up [<service>...]: start these parts as the Compose file and .env say, or all of them. Returns 1 if Docker cannot.
@@ -225,7 +242,7 @@ bring_up() {
       restarting*) steady docker restart "$id" ;; # Docker would wait up to a minute before it tries again
     esac
   done
-  return 0
+  mend_network "$@"
 }
 
 # db_wait <seconds>: wait until the database can be asked. Returns 1 if that does not happen; DB_PROBLEM says why.
@@ -382,7 +399,9 @@ start_problem() {
       port=$(printf '%s\n' "$out" | sed -n 's/.*\(Bind for\|bind host port for\|bind host port\|listen tcp4\{0,1\}\) [0-9.]*:\([0-9][0-9]*\).*/\2/p' | head -n 1)
       printf 'Another program on this server uses port %s already. Stop that one, or set HTTP_PORT and HTTPS_PORT in .env.' "${port:-80 or 443}" ;;
     *'no space left'*) printf 'The disk of this server is full.' ;;
-    *) printf '%s' "${APP_PROBLEM:-Docker could not start every part.}" ;;
+    *)
+      # Then the parts fail in ways of their own, and none of them names the reason.
+      if [ "$(free_mb)" -lt 100 ]; then printf 'The disk of this server is full.'; else printf '%s' "${APP_PROBLEM:-Docker could not start every part.}"; fi ;;
   esac
 }
 
@@ -413,12 +432,12 @@ take_lock_or_stop() {
 }
 
 # end_question: if the other command only waits for an answer, in a window that may be lost, offer to end it. 1 = it
-# is at work. While it waits, nothing has been changed yet.
+# is at work.
 end_question() {
-  local pid since
-  read -r pid since 2>/dev/null <"$STATE/lock.waits" && kill -0 "$pid" 2>/dev/null || return 1
+  local pid since so_far
+  read -r pid since so_far 2>/dev/null <"$STATE/lock.waits" && kill -0 "$pid" 2>/dev/null || return 1
   say "In another window ./writers-room $(at_work) has been waiting for an answer since $(date -d "@$since" '+%H:%M %Z')."
-  ask_yes 'End that one and go on here? (Nothing has been changed there yet.)' ||
+  ask_yes "End that one and go on here? (${so_far:-$SO_FAR})" ||
     fail 'Nothing was changed. Answer the question in the other window, or close that window.'
   kill -TERM "$pid" 2>/dev/null
   for _ in $(seq 1 40); do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
@@ -475,7 +494,7 @@ visit() {
   local id since network address image domain host port scheme=https out way
   id=$(container_of caddy)
   since=$(inspect "$id" '{{.State.Status}} {{.State.StartedAt}}')
-  if [[ $since != running\ * ]]; then printf 000; return; fi # nor while Docker starts it again and again
+  if [[ $since != running\ * ]] || lost_network "$id"; then printf 000; return; fi # nor while Docker starts it again and again
   domain=$(given "$id" DOMAIN)
   domain=${domain%%[, ]*}
   case "$domain" in http://*) scheme=http ;; esac
@@ -517,10 +536,10 @@ site_state() {
 site_is_up() { case "$(site_state)" in works | ill) ;; nocert) app_looks_well ;; *) return 1 ;; esac; }
 # app_looks_well: as far as Docker knows (running = a container without a health check).
 app_looks_well() { case "$(state_of app)" in healthy | running) ;; *) return 1 ;; esac; }
-# site_comes_up <seconds>: the same, with a little patience.
+# site_comes_up <seconds> [well]: the same, with a little patience. With "well" the app must not complain about anything.
 site_comes_up() {
   local until=$((SECONDS + $1))
-  until site_is_up; do
+  until site_is_up && { [ "${2:-}" != well ] || [ "$(site_state)" != ill ]; }; do
     [ "$SECONDS" -lt "$until" ] || return 1
     sleep 2
   done
@@ -547,29 +566,41 @@ web_load() {
   return 1
 }
 
+# web_mark: the web server as it runs now. Whenever it is started anew it shows the app again, whatever it did before.
+web_mark() { inspect "$(container_of caddy)" '{{.Id}} {{.State.StartedAt}}'; }
+
 # web_away: visitors see the "back in a moment" page, and everybody's live connection is closed, so
-# that nothing new can be typed into the app while it stores what it has.
-web_away() { web_load 127.0.0.1:9; }
+# that nothing new can be typed into the app while it stores what it has. As long as web_mark says the same as WEB_AWAY,
+# nobody has come in since.
+WEB_AWAY=''
+web_away() {
+  local mark
+  WEB_AWAY='' mark=$(web_mark)
+  web_load 127.0.0.1:9 && WEB_AWAY=$mark
+}
 
 # web_back: visitors reach the app again, or see the waiting page only as long as the app is not there. Every command
 # that has called web_away ends with this. Returns 1 if the web server does not work.
 web_back() {
   local id
   app_policy unless-stopped
+  WEB_AWAY=''
   web_load && return 0
   id=$(container_of caddy)
   [ -z "$id" ] || steady docker restart "$id"
+  mend_network caddy
   web_load
 }
 
 # web_accepts [any]: does the web server understand its settings, the files in deploy together with .env? Tried out without
 # touching the running one. If not, WEB_PROBLEM is what it says itself. With "any" the last good files will do as well.
 WEB_PROBLEM=''
+OTHER_DOMAIN='' # an address to try instead of the one in .env
 web_accepts() {
   local out
   WEB_PROBLEM=''
   _web_accepts() {
-    steady compose run --rm --no-deps -T caddy sh -c 'export WEB_FILES=$0; exec caddy validate --config "$0/Caddyfile" --adapter caddyfile' "$1" && return 0
+    steady compose run --rm --no-deps -T ${OTHER_DOMAIN:+-e "DOMAIN=$OTHER_DOMAIN"} caddy sh -c 'export WEB_FILES=$0; exec caddy validate --config "$0/Caddyfile" --adapter caddyfile' "$1" && return 0
     # A line "Error: ...", or {"level":"error",...,"msg":"..."}
     out=$(log_since | sed -n 's/^Error: //p; s/^{"level":"error".*"msg":"\(\([^"\\]\|\\.\)*\)".*/\1/p' | head -n 1 | sed 's/\\"/"/g; s/\\n/ /g' | cut -c 1-300)
     return 1
@@ -578,6 +609,8 @@ web_accepts() {
   WEB_PROBLEM=${out:-It does not say why.}
   [ "${1:-}" = any ] && _web_accepts /config/writers-room
 }
+# domain_is_wrong: is it the line DOMAIN that the web server does not accept? With another address the same files are fine.
+domain_is_wrong() (OTHER_DOMAIN=localhost && web_accepts)
 
 # app_stop: take the app away from visitors and stop it once every open script is stored. The
 # database and the web server keep running. Returns 1 if the app is still running afterwards.
@@ -638,8 +671,9 @@ app_says() {
 # app_wait [<seconds>]: wait until the app is healthy. Gives up early when it stops again and again,
 # or when it answers but keeps reporting a problem. APP_PROBLEM says why.
 APP_PROBLEM=''
+WHEN_ILL='' # a function to call as soon as it reports one
 app_wait() {
-  local limit=${1:-300} started=$SECONDS told=$SECONDS ill='' id status running restarts health last watched='' before=0 helped=''
+  local limit=${1:-300} started=$SECONDS told=$SECONDS ill='' id status running restarts health last answer watched='' before=0 helped=''
   local patience=$((limit / 3))
   [ "$patience" -le 300 ] || patience=300
   APP_PROBLEM=''
@@ -652,11 +686,16 @@ app_wait() {
     if [ "$health" = none ] && [ "$running" = true ] && docker exec "$id" wget -q -O /dev/null http://127.0.0.1:3000/api/health 2>/dev/null; then
       health=healthy
     fi
+    answer=''
     if [ "$health" = healthy ] && [ "$running" = true ]; then
-      # Still the same start a moment later? Then it is really up.
+      # Still the same start a moment later? Then it is really up, if it says so itself: Docker may have asked it for the last
+      # time a minute ago.
       last=$(inspect "$id" '{{.State.StartedAt}}')
       sleep 2
-      [ "$(inspect "$id" '{{.State.StartedAt}} {{.State.Running}}')" != "$last true" ] || return 0
+      if [ "$(inspect "$id" '{{.State.StartedAt}} {{.State.Running}}')" = "$last true" ]; then
+        answer="HTTP/1.1 $(app_answers /api/health)"
+        [[ $answer != *' 2'?? ]] || return 0
+      fi
     fi
     if [ "$id" != "$watched" ]; then watched=$id before=${restarts:-0}; fi # Docker counts from its last start by hand
     if [ $((${restarts:-0} - before)) -ge 3 ]; then APP_PROBLEM='It starts, stops by itself, and starts again.'; return 1; fi
@@ -670,9 +709,12 @@ app_wait() {
     esac
     # What the last check of its health said. After a trouble that is over, the next one takes up to 30 seconds.
     last=$(inspect "$id" '{{if .State.Health}}{{range .State.Health.Log}}{{.Output}}{{end}}{{end}}' | grep . | tail -n 1)
-    case "$status $health $last" in
+    case "$status $health ${answer:-$last}" in
       'running unhealthy '* | 'running '*'HTTP/1'*' 5'*)
-        ill=${ill:-$SECONDS}
+        if [ -z "$ill" ]; then
+          ill=$SECONDS
+          ${WHEN_ILL:-:}
+        fi
         if [ $((SECONDS - ill)) -ge "$patience" ]; then
           last=$(app_says)
           APP_PROBLEM="It runs, but reports that something is wrong${last:+: ${last%.}}."

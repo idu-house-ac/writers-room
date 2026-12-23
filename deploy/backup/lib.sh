@@ -203,6 +203,13 @@ change_note() {
   { [ ! -f "$NOTES/files/$1" ] || grep -v "^$2=" "$NOTES/files/$1"; echo "$2=$3"; } | save_note "$1"
 }
 
+# read_well <name>: this file has just been read to its end, and there was no mistake in it.
+read_well() {
+  [ -f "$NOTES/files/$1" ] || printf 'made=brought\nkind=unknown\n' | save_note "$1"
+  change_note "$1" sha256 "$(sha256sum "$BACKUP_DIR/$1" | cut -c1-64)"
+  change_note "$1" bytes "$(bytes_of "$BACKUP_DIR/$1")"
+  change_note "$1" good yes
+}
 # is_whole <name>: has this file been read completely once, and does it still have the size it had then?
 is_whole() { [ "$(note "$1" good)" = yes ] && [ "$(note "$1" bytes)" = "$(bytes_of "$BACKUP_DIR/$1")" ]; }
 # is_good <name>: and would a restore accept what is in it?
@@ -252,12 +259,14 @@ describe() { echo "$1 $2 ${3:-unknown} $4 $(date -u -d "@$1" '+%Y-%m-%d %G-%V %Y
 # The same rule is used for the files here and for the copies in the second place (copy.sh). What stays:
 #   everything from the last KEEP_ALL_DAYS days,
 #   the newest nightly one of each of the last days, weeks and months (another one if there was no nightly one),
-#   for KEEP_SPECIAL_DAYS days everything that is not a nightly one, or was put live once,
+#   for KEEP_SPECIAL_DAYS days everything that is not a nightly one, or was put live once, and in any case until there
+#   are good ones of KEEP_ALL_DAYS newer days,
 #   and always the KEEP_NEWEST newest ones.
-# Days are counted by the backups that exist, not by the calendar: a server that was off for a month, or whose clock
-# was wrong for a while, does not lose its old backups. What is no use, or cannot be read, replaces no good one.
+# All other days are counted by the backups that exist, not by the calendar: a server that was off for a month, or whose
+# clock was wrong for a while, does not lose its old backups. What is no use, or cannot be read, replaces no good one.
 no_longer_needed() {
-  awk -v daily="$1" -v weekly="$2" -v monthly="$3" -v now="$(now)" -v newest="$KEEP_NEWEST" -v all="$KEEP_ALL_DAYS" -v special="$KEEP_SPECIAL_DAYS" '
+  awk -v daily="$1" -v weekly="$2" -v monthly="$3" -v now="$(now)" -v newest="$KEEP_NEWEST" -v all="$KEEP_ALL_DAYS" \
+    -v enough="$KEEP_ALL_DAYS" -v special="$(special_day +%Y-%m-%d)" '
     function pick(bucket, wanted) { # one for each of these days, weeks and months
       if (!wanted || (bucket in taken) || ((bucket in has_nightly) && !nightly)) return 0
       taken[bucket] = 1
@@ -269,7 +278,7 @@ no_longer_needed() {
       n++; name[n] = $2; kind[n] = $3; state[n] = $4; day[n] = $5; week[n] = $6; month[n] = $7; live[n] = $8
       if ($4 != "good") next
       goods++
-      if (!($5 in d)) { d[$5] = ++days; if (days == special) limit = $5 }
+      if (!($5 in d)) { d[$5] = ++days; if (days == enough) limit = $5 < special ? $5 : special }
       if (!($6 in w)) w[$6] = ++weeks
       if (!($7 in m)) m[$7] = ++months
       if ($3 == "nightly" || $3 == "unknown") has_nightly["d" $5] = has_nightly["w" $6] = has_nightly["m" $7] = 1
@@ -294,10 +303,13 @@ rule_in_words() {
   [ "$1" -le "$_all" ] || _days="$1 days, "
   echo "all from the last $_all days, and the newest one of each of the last $_days$(many "$2" week) and $(many "$3" month)"
 }
-# limit_day: files and databases from before this day are more than KEEP_SPECIAL_DAYS days old, counted in the same way.
+# special_day <format>: the day KEEP_SPECIAL_DAYS days ago.
+special_day() { date -u -d "@$(($(now) - KEEP_SPECIAL_DAYS * 86400))" "$1"; }
+# limit_day: what is from before this day, and not a nightly backup, can go. The same rule as above; empty if nothing can.
 limit_day() {
-  for _l in $(files | not_ahead); do is_good "$_l" && ours "$_l" && printf '%s\n' "$STAMP"; done |
-    cut -c1-8 | uniq | sed -n "${KEEP_SPECIAL_DAYS}p"
+  _enough=$(for _l in $(files | not_ahead); do is_good "$_l" && ours "$_l" && printf '%s\n' "$STAMP"; done |
+    cut -c1-8 | uniq | sed -n "${KEEP_ALL_DAYS}p")
+  [ -z "$_enough" ] || { echo "$_enough"; special_day +%Y%m%d; } | sort | head -n 1
 }
 
 # ---- Only one at a time ----
@@ -475,6 +487,12 @@ drop_own() {
   sql -d postgres -c "drop database if exists \"$1\" with (force)" 2>/dev/null
 }
 databases() { sql -d postgres -c "select datname from pg_database where datname ~ '^${LIVE}_($1)_[0-9]{8}_[0-9]{6}' order by 1"; }
+# kept_ones: the databases that were live before a restore and are not needed for ever, newest first. The newest of all always
+# stays, and so does one of which there is no backup file: it has a remark that says so, see swap in restore.sh.
+kept_ones() {
+  sql -d postgres -c "select datname from (select datname, shobj_description(oid, 'pg_database') as remark from pg_database
+    where datname ~ '^${LIVE}_before_[0-9]{8}_[0-9]{6}' order by 1 desc offset 1) as older where remark is null"
+}
 
 # drop_leftovers: what an interrupted check or practice run left behind. Only while holding the lock, for
 # then nobody else is using them. A loaded backup may still be waiting for somebody's answer: one day.

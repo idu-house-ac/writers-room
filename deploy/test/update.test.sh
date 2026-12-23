@@ -4,7 +4,7 @@
 # then updated again and again, with the accidents that happen on a real server in between. A second
 # folder plays GitHub. Nothing is fetched from the internet once the images are here.
 #
-#   deploy/test/update.test.sh             about a quarter of an hour, plus the time to build two images
+#   deploy/test/update.test.sh             about twenty minutes, plus the time to build two images
 #   KEEP=1 deploy/test/update.test.sh      leaves folder and containers behind for a look
 #
 # TEST_PROJECT, TEST_HTTP_PORT and TEST_HTTPS_PORT change names and ports, so that it can run next to
@@ -60,7 +60,7 @@ image() { docker image inspect --format '{{.Id}}' "$1"; }
 running_image() { docker inspect --format '{{.Image}}' "$(container app)"; }
 result() { sed -n 's/^result=//p' "$SERVER/.writers-room/last-update"; }
 commit() { git -C "$SERVER" rev-parse HEAD; }
-sql() { docker exec "$(container db)" psql -U writers_room -d writers_room -XtAc "$1"; }
+sql() { docker exec "$(container db)" psql -U writers_room -d writers_room -qXtAc "$1"; }
 titles() { sql "select string_agg(title, '; ' order by title) from projects"; }
 backups() { find "$SERVER/backups" -maxdepth 1 -name '*.dump' | wc -l; }
 sign_in() { curl -skf -o /dev/null -c "$WORK/cookies" -H "Origin: $SITE" -H 'Content-Type: application/json' -d '{"email":"owner@example.com","password":"change-me-please"}' "$SITE/api/auth/sign-in"; }
@@ -80,13 +80,15 @@ take_back() { git -C "$GITHUB" checkout -q "$HERE" -- "$@"; }
 good() { printf 'FROM %s/base:new AS %s\nLABEL test=%s' "$OFFLINE" "$PROJECT" "$1"; }
 broken() { printf 'FROM %s/base:new AS %s\nCOPY apps/server/src/broken.ts src/\nLABEL test=%s\nCMD ["node", "--import", "tsx", "src/broken.ts", "%s"]' "$OFFLINE" "$PROJECT" "$1" "$2"; }
 
-# cut_off <phase>: starts an update and pulls the plug when it is in that phase and the app is stopped.
+# cut_off <phase> [healthy]: starts an update and pulls the plug when it is in that phase and the app is stopped (or: works).
 cut_off() {
-  local worker there='' until=$((SECONDS + 300))
+  local worker there='' until=$((SECONDS + 300)) app
   (cd "$SERVER" && exec ./writers-room update) >"$WORK/cut" 2>&1 </dev/null &
   while [ -z "$there" ] && [ "$SECONDS" -lt "$until" ]; do
     sleep 0.1
-    [ "$(phase)" != "$1" ] || [ "$(docker inspect --format '{{.State.Running}}' "$(container app)" 2>/dev/null)" = true ] || there=yes
+    [ "$(phase)" = "$1" ] || continue
+    app=$(docker inspect --format '{{.State.Running}} {{.State.Health.Status}}' "$(container app)" 2>/dev/null)
+    case "${2:-stopped} $app" in 'healthy true healthy') there=yes ;; healthy* | *' true '*) ;; *) there=yes ;; esac
   done
   worker=$(cat "$SERVER/.writers-room/worker")
   kill -9 -- "-$worker" "$!" 2>/dev/null
@@ -96,6 +98,17 @@ cut_off() {
   docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=True | xargs -r docker rm -fv >/dev/null
   [ -n "$there" ]
 }
+# power_is_back: the server has restarted, and everything that was running starts by itself.
+power_is_back() {
+  local all
+  all=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=False)
+  # shellcheck disable=SC2086
+  docker kill $all >/dev/null && docker start $all >/dev/null
+  for _ in $(seq 1 150); do ! site_works >/dev/null 2>&1 || return 0; sleep 0.2; done
+  return 1
+}
+# a script that no version can convert: the app runs, but is not well.
+spoil_a_script() { sql "update project_docs set format = 1, state = '\\x01020304' where project_id = (select id from projects order by created_at limit 1)"; }
 
 cleanup() {
   [ -z "${WATCHER:-}" ] || kill "$WATCHER" 2>/dev/null
@@ -262,6 +275,7 @@ check 'the new image runs' isnt "$(running_image)" "$OLD_RUNNING"
 check 'the site works' site_works
 check 'with the data from before' is "$(titles)" 'First Draft'
 check 'there is one more backup, so it was updated once' is "$(backups)" "$((COUNT + 1))"
+check 'it says that there is no copy anywhere else yet' said 'All backups are on this server only.'
 check 'the image from before is kept' is "$(image "$PROJECT-app:previous")" "$OLD_RUNNING"
 check 'something new can be written' write_something 'Second Draft'
 
@@ -298,8 +312,12 @@ take_back docker-compose.prod.yml .env.example
 sed -i 's/^services:$/services: nonsense/' "$GITHUB/docker-compose.prod.yml"
 publish 'a mistake in the Compose file' "$(good 1)"
 git -C "$SERVER" pull -q
+cp -p "$SERVER/.env" "$WORK/env"
+printf '\nSMTP_PASS=pa$rest_of_it\n' >>"$SERVER/.env"
 wr update
 check 'a file that Compose does not understand, although it is here already' said 'There is a mistake in the new version, in the file docker-compose.prod.yml.'
+check 'what Compose says about the $ in a password is not in any log' eval '! grep -rq rest_of_it "$SERVER/logs"'
+cp -p "$WORK/env" "$SERVER/.env"
 check 'status still knows which version runs' eval 'wr status; said "(${HERE:0:7}). A newer one is in this folder"'
 take_back docker-compose.prod.yml
 echo 'nonsense {' >>"$GITHUB/deploy/Caddyfile"
@@ -325,8 +343,13 @@ cp "$REPO/deploy/Caddyfile" "$SERVER/deploy/Caddyfile"
 wr settings
 check 'settings starts it again when the file is in order' eval '[ "$STATUS" = 0 ] && site_works'
 git -C "$SERVER" checkout -q -- deploy/Caddyfile
+(cd "$SERVER" && docker compose -f docker-compose.prod.yml -f "$WORK/new.yml" down) >/dev/null 2>&1
+wr update
+check 'also after "docker compose down" it is not taken for a wrong address' eval 'said "in the settings of the web server:" && quietly "the line DOMAIN"'
 take_back deploy/Caddyfile
 publish 'without mistakes' "$(good 1)"
+wr update
+check 'without the mistake the next update starts everything again' eval '[ "$STATUS" = 0 ] && site_works'
 # A GitHub that wants to know who is asking, as it does when the program is private and the server has no key.
 docker run -d --name "$PROJECT-private" -p "127.0.0.1:$BUSY:80" caddy:2-alpine \
   caddy respond --listen :80 --status 401 --header 'WWW-Authenticate: Basic realm="GitHub"' >/dev/null
@@ -412,6 +435,55 @@ check 'a newer version is the way out' is "$STATUS" 0
 check 'the site works' site_works
 check 'with everything' is "$(titles)" 'First Draft; Second Draft'
 
+part 'The power fails after the backup, before the new version is started'
+publish 'a better version' "$(good 5)"
+COUNT=$(backups)
+check 'the plug was pulled' cut_off switched
+wr update
+check 'the next update starts the site again first, then it goes on to the end' eval 'is "$STATUS" 0 && said "The last update stopped half way"'
+check 'the site works' site_works
+check 'with everything' is "$(titles)" 'First Draft; Second Draft'
+
+part 'The power fails when the new version runs; people write in it, and then it cannot work any more'
+publish 'a better version' "$(good 6)"
+check 'the plug was pulled' cut_off switched healthy
+check 'everything comes back by itself, with the new version' eval 'power_is_back && is "$(docker inspect --format "{{index .Config.Labels \"test\"}}" "$(container app)")" 6'
+check 'something is written' write_something 'Third Draft'
+spoil_a_script
+wr update
+check 'nothing is put back over it' said 'somebody has already written something in the new version'
+check 'everything is still there' is "$(titles)" 'First Draft; Second Draft; Third Draft'
+check 'there is no question that somebody would have to answer' quietly 'yes or no'
+check 'it ends with an error, and with what the app reports' eval 'is "$STATUS" 1 && said "The site opens, but something is wrong with it: One script could not be converted"'
+sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
+publish 'a better version' "$(good 7)"
+wr update
+check 'the next version is installed without a detour' eval 'is "$STATUS" 0 && quietly "stopped half way"'
+check 'the site works, with everything' eval 'site_works && is "$(titles)" "First Draft; Second Draft; Third Draft"'
+
+part 'The same, but nobody has written anything'
+RUNNING=$(running_image)
+publish 'a better version' "$(good 8)"
+check 'the plug was pulled' cut_off switched healthy
+check 'everything comes back by itself, and somebody looks at it' power_is_back
+spoil_a_script
+wr update
+check 'then it goes back to the version from before' eval 'is "$STATUS" 1 && said "The update was taken back."'
+check 'which runs' is "$(running_image)" "$RUNNING"
+check 'the site works, with everything' eval 'site_works && is "$(titles)" "First Draft; Second Draft; Third Draft"'
+
+part 'The power fails just before the end, when visitors are in the new version'
+publish 'a better version' "$(good 9)"
+check 'the plug was pulled' cut_off open healthy
+check 'everything comes back by itself' power_is_back
+spoil_a_script
+wr update
+check 'nothing goes back any more, whatever the new version reports' eval 'said "The new version is in its place." && quietly "Going back"'
+check 'and it runs' is "$(docker inspect --format '{{index .Config.Labels "test"}}' "$(container app)")" 9
+sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
+wr update
+check 'the next update finds everything in order' eval 'is "$STATUS" 0 && said "There was nothing to do." && site_works'
+
 # ---- Settings ----
 
 part 'Settings with mistakes'
@@ -489,6 +561,8 @@ mv "$WORK/renamed" "$SERVER"
 check 'it finds the data' said "under the name \"$PROJECT\""
 check 'and does not start an empty site next to it' eval 'is "$STATUS" 1 && said "Nothing was started, and nothing was changed."'
 check 'which is true' is "$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT-2")" ''
+
+check 'and in none of all these logs is a password' eval '! grep -rqE "$(sed -n "s/^\(SESSION_SECRET\|POSTGRES_PASSWORD\)=//p" "$SERVER/.env" | paste -sd "|")" "$SERVER/logs"'
 
 printf '\n%s passed, %s failed, %s seconds\n' "$PASSED" "$FAILED" "$SECONDS"
 [ "$FAILED" -eq 0 ]

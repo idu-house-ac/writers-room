@@ -28,7 +28,7 @@ To test co-writing on your own, sign in as two accounts in two browser profiles 
 
 Nothing has to be set up for this. If you want another first account or another database password, copy `.env.example` to `.env` and change it there before the first start.
 
-After a change to a `package.json`, run the command with `--build` again. `docker compose down` stops everything and keeps the data; `docker compose down --volumes` also deletes the data.
+After a change to a `package.json`, also one that somebody else has made, run `docker compose up --build --renew-anon-volumes`; without the last word the containers keep the packages they had. `docker compose down` stops everything and keeps the data; `docker compose down --volumes` also deletes the data.
 
 ## Run it for the team
 
@@ -88,7 +88,7 @@ Open a project and type. The editor follows the usual screenwriting flow:
 
 - Start a line with `INT.` or `EXT.` for a scene heading. A line in capitals ending in `TO:` becomes a transition.
 - Headings, names, transitions and shots are shown in capitals, however you type them. What you typed is kept: a heading that you turn back into action reads normally again.
-- **Enter** moves to the next element (scene heading → action, character → dialogue, dialogue → action...). **Tab** switches (action → character, dialogue → parenthetical, empty character → action). Enter on an empty line turns it back into action.
+- **Enter** moves to the next element (scene heading → action, character → dialogue, dialogue → action...). **Tab** switches (action → character, dialogue → parenthetical, empty character → parenthetical). Enter on an empty line turns it back into action, an empty parenthetical into dialogue.
 - **Ctrl/Cmd+1..8** set the element directly: scene heading, action, character, parenthetical, dialogue, transition, shot, centered.
 - Character names, locations and times of day are suggested from the script as you type; Enter accepts and moves on, Tab accepts, Esc hides.
 - **Ctrl/Cmd+F** finds and replaces. The Characters tab renames a character everywhere.

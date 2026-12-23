@@ -2,7 +2,7 @@
 
 Private, self-hosted screenwriting for the Idu House team: live co-writing, comments, version history and an index-card board. The product brief is in [BRIEF.md](BRIEF.md); build notes are in [docs/decisions.md](docs/decisions.md).
 
-**Status: milestone M4 (version history).** Accounts, invitations, roles, dashboard and backups (M0); the screenplay editor with the feature format, smart typing, page view, navigator, find and replace, themes and autosave (M1); live co-writing with named carets, presence, follow mode and offline merge (M2); and now comments: select text and comment, threads with replies, @mentions of members, resolve and reopen, open/resolved/mine filters, highlights that follow the text through edits, in-app notifications for mentions, replies and invitations, and server-side enforcement of every role (M3); and now version history: automatic copies every 10 minutes of editing and when the last person leaves, named drafts, preview, compare inline or side by side, and restore that keeps a "before restore" copy and reaches everyone connected. Index cards arrive in M5.
+**Status: milestone M4 (version history).** Accounts, invitations, roles, dashboard and backups (M0); the screenplay editor with the feature format, smart typing, page view, navigator, find and replace, themes and autosave (M1); live co-writing with named carets, presence, follow mode and offline merge (M2); comments: select text and comment, threads with replies, @mentions of members, resolve and reopen, open/resolved/mine filters, highlights that follow the text through edits, in-app notifications for mentions, replies and invitations, and server-side enforcement of every role (M3); version history: automatic copies every 10 minutes of editing and when the last person leaves, named drafts, preview, compare inline or side by side, and restore that keeps a "before restore" copy and reaches everyone connected (M4). On top of that comes Stage 1 of the improvements from the review of December 2026, *safe to write in together*: a new way to store and share scripts, "Saved" that means stored, access that ends at once, and backups, restores and updates that check themselves. Index cards arrive in M5.
 
 ## Run it
 
@@ -59,11 +59,18 @@ pnpm test
 pnpm typecheck
 ```
 
+Tests in a real browser, with two people in one script. They need a copy of the app that is running on this machine (`E2E_URL`, default `http://localhost:5173`, and the first Owner's `E2E_OWNER_EMAIL` and `E2E_OWNER_PASSWORD`) and, once, `pnpm --filter @writers-room/e2e exec playwright install chromium`:
+
+```bash
+pnpm test:browser
+```
+
 ## Writing
 
 Open a project and type. The editor follows the usual screenwriting flow:
 
 - Start a line with `INT.` or `EXT.` for a scene heading. A line in capitals ending in `TO:` becomes a transition.
+- Headings, names, transitions and shots are shown in capitals, however you type them. What you typed is kept: a heading that you turn back into action reads normally again.
 - **Enter** moves to the next element (scene heading → action, character → dialogue, dialogue → action...). **Tab** switches (action → character, dialogue → parenthetical, empty character → action). Enter on an empty line turns it back into action.
 - **Ctrl/Cmd+1..8** set the element directly: scene heading, action, character, parenthetical, dialogue, transition, shot, centered.
 - Character names, locations and times of day are suggested from the script as you type; Enter accepts and moves on, Tab accepts, Esc hides.
@@ -72,7 +79,9 @@ Open a project and type. The editor follows the usual screenwriting flow:
 - Page view shows pages as they will print, with (MORE) and (CONT'D) on split dialogue. Draft view hides page breaks.
 - Select text and press **Comment** (or Ctrl/Cmd+Alt+M) to start a thread. Type `@` in a comment to mention a member; they get a notification under the bell. Comments stay attached to their words as the script changes. Commenters can comment but not edit; Readers can only read.
 - **History** lists every saved version. Name the current one as a draft, preview any version, compare two (or one against the script now), and restore. Restoring saves the current text first and updates everyone's screen; nothing is ever deleted.
-- Everyone in the project can type at the same time. Avatars in the header show who is here; click one to follow their cursor. If your connection drops, keep writing: the status bar says "Offline, changes saved locally" and your edits merge when it returns.
+- Everyone in the project can type at the same time, in the same scene and in the same line. Your caret and what you have selected stay where they are when others write, and **Undo** takes back only what you did yourself. A scene can be dragged in the list while somebody is typing in it. Avatars in the header show who is here; click one to follow their cursor.
+- The status bar at the bottom says **Saved** only when everything you wrote is stored on the server. If the server cannot store it, it says so and keeps trying: leave the tab open.
+- If your connection drops, keep writing. The status bar says "Offline, changes saved locally", and your words go into the script when it returns, also after closing the tab. If others changed the same lines while you were away, you are told, and your own copy is kept in the History.
 
 ## Layout
 
@@ -80,6 +89,7 @@ Open a project and type. The editor follows the usual screenwriting flow:
 apps/server     Fastify API: auth, projects, members, invites, mail
 apps/web        React + Vite front end
 packages/shared Types and the permissions table shared by both
+e2e             Tests in a real browser
 deploy/         Dockerfile and backup scripts
 docs/           Brief, mockups, decisions, runbooks
 ```

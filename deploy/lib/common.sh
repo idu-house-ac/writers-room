@@ -458,6 +458,14 @@ state_of() {
   state=$(inspect "$(container_of "$1")" '{{if and .State.Running .State.Health (not .State.Restarting)}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}')
   printf '%s' "${state:-missing}"
 }
+# state_now <service>: the same, but the app is asked itself. Docker looks only now and then, so "unhealthy" can have been
+# over for half a minute, and "starting" since the app has come up.
+state_now() {
+  local state
+  state=$(state_of "$1")
+  case "$1 $state" in 'app starting' | 'app unhealthy') [ "$(app_answers /api/health)" != 200 ] || state=healthy ;; esac
+  printf '%s' "$state"
+}
 
 # crashed <service>: has it stopped by itself within the last quarter of an hour? Docker starts it again, so its state
 # alone would look fine. Prints how often that has happened.
@@ -615,8 +623,8 @@ site_state() {
 }
 # site_is_up: can people work? A certificate that is missing is nothing a new version or a backup could change.
 site_is_up() { case "$(site_state)" in works | ill) ;; nocert) app_looks_well ;; *) return 1 ;; esac; }
-# app_looks_well: as far as Docker knows (running = a container without a health check).
-app_looks_well() { case "$(state_of app)" in healthy | running) ;; *) return 1 ;; esac; }
+# app_looks_well: as far as can be told without a visit (running = a container without a health check).
+app_looks_well() { case "$(state_now app)" in healthy | running) ;; *) return 1 ;; esac; }
 # site_comes_up <seconds> [well]: the same, with a little patience. With "well" the app must not complain about anything.
 site_comes_up() {
   local until=$((SECONDS + $1))

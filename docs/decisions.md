@@ -69,6 +69,7 @@ And a comment on a single letter does not survive replacing that letter.
 - After a scene has been dragged in the list, the keyboard stays there instead of going back to the script.
 - Behind the card "You are signed out", Tab still reaches the toolbar, and Ctrl+F opens the search.
 - When the mail server refuses, "Send invite" only says "Something went wrong on the server.", and without a mail server the Share window says "Invitation sent" although only the link exists.
+- In the first 5 seconds after a start of the database, Docker has not looked at it yet: `status` then says that it is just starting, and an update starts it once more before it goes on. Nothing is lost.
 - Faults in other people's code that we work around and have not reported: y-tiptap puts carets back by comparing the words of lines; y-indexeddb 9.0.12 deletes what another tab has added if it is stopped while it puts all changes together into one; Chromium types into the wrong paragraph after a click at the very beginning, if paragraphs are then put in front of it.
 
 ## Updates, settings and the server image (Dec 2026)

@@ -461,9 +461,8 @@ look_at_parts() {
     if [ -z "$id" ] || [ "$(inspect "$id" '{{index .Config.Labels "com.docker.compose.config-hash"}} {{.Image}}')" != "$hash $(image_id "$image")" ]; then
       CHANGED+=" $service"
     else
-      # What Docker says about the app can be a minute old. UP is what the app itself has just said.
-      case "$service $(state_of "$service") $UP" in
-        *' healthy '* | *' running '* | 'app unhealthy works') ! lost_network "$id" || UNWELL+=" $service" ;;
+      case "$(state_now "$service")" in
+        healthy | running) ! lost_network "$id" || UNWELL+=" $service" ;;
         *) UNWELL+=" $service" ;;
       esac
     fi

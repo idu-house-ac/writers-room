@@ -110,6 +110,14 @@ power_is_back() {
   for _ in $(seq 1 "${1:-150}"); do ! site_works >/dev/null 2>&1 || return 0; sleep 0.2; done
   return 1
 }
+# app_health_is <what Docker says about the app> <seconds to wait for it>
+app_health_is() {
+  local until=$((SECONDS + $2))
+  until [ "$(docker inspect --format '{{.State.Health.Status}}' "$(container app)")" = "$1" ]; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    sleep 0.5
+  done
+}
 # damage_the_database: a file without which it does not start is empty now.
 damage_the_database() {
   docker stop "$(container db)" >/dev/null
@@ -225,6 +233,21 @@ esac
 exec "$(command -v docker)" "\$@"
 EOF
 chmod +x "$WORK/bin/docker"
+
+# A Docker that is late: it has not looked at the app since its start, so it says "starting", which can last half an hour.
+# And what stands in the file "trouble" happens while it builds.
+mkdir "$WORK/late"
+cat >"$WORK/late/docker" <<EOF
+#!/bin/sh
+if [ "\$1" = build ] && [ -e "$WORK/trouble" ]; then mv "$WORK/trouble" "$WORK/trouble-now"; bash "$WORK/trouble-now" >/dev/null 2>&1; fi
+case "\$*" in *'.State.Health.Status}}'*) ;; *) exec "$(command -v docker)" "\$@" ;; esac
+says=\$("$(command -v docker)" "\$@") || exit
+for id; do :; done
+service=\$("$(command -v docker)" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "\$id")
+[ "\$service" != app ] || says=\$(printf '%s' "\$says" | sed 's/[a-z]*healthy\$/starting/')
+printf '%s\n' "\$says"
+EOF
+chmod +x "$WORK/late/docker"
 
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 git init -q -b main "$GITHUB"
@@ -527,15 +550,29 @@ part 'The power fails just before the end, when visitors are in the new version'
 publish 'a better version' "$(good 9)"
 check 'the plug was pulled' cut_off open healthy
 check 'everything comes back by itself' power_is_back
+check 'Docker has seen it well once, which decides what it says about it from now on' app_health_is healthy 30
 spoil_a_script
 wr update
 check 'nothing goes back any more, whatever the new version reports' eval 'said "The new version is in its place." && quietly "Going back"'
 check 'and it runs' is "$(version)" 9
 # Docker takes a while to notice that the app complains, and another while to notice that this is over.
-for _ in $(seq 1 150); do [ "$(docker inspect --format '{{.State.Health.Status}}' "$(container app)")" != unhealthy ] || break; sleep 1; done
+check 'after a while Docker has noticed, too' app_health_is unhealthy 150
 sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
 wr status
 check 'the status says at once that all is well again' eval 'is "$STATUS" 0 && quietly "SOMETHING IS WRONG"'
+PATH=$WORK/late:$PATH wr status
+check 'also while Docker has not looked at the app since its start' eval 'is "$STATUS" 0 && quietly "is just starting"'
+PATH=$WORK/late:$PATH wr update
+check 'nor does an update find anything to do then' eval 'is "$STATUS" 0 && said "There was nothing to do."'
+{
+  declare -p PROJECT
+  declare -f container sql spoil_a_script
+  echo 'spoil_a_script; docker restart "$(container app)"'
+  echo 'for _ in $(seq 1 100); do ! docker exec "$(container app)" wget -qO- http://127.0.0.1:3000/api/health 2>&1 | grep 503 || break; sleep 0.3; done'
+} >"$WORK/trouble"
+PATH=$WORK/late:$PATH wr update
+check 'unless the app has got into trouble while it was building' eval 'is "$STATUS" 1 && quietly "There was nothing to do." && said "One script could not be converted"'
+sql "update project_docs set format = 2, state = '\\x0000' where format = 1"
 wr update
 check 'the next update finds everything in order' eval 'is "$STATUS" 0 && said "There was nothing to do." && site_works'
 

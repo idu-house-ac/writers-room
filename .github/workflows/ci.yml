@@ -100,13 +100,15 @@ jobs:
           sed -e 's/^DOMAIN=.*/DOMAIN=localhost/' \
               -e "s/^SESSION_SECRET=.*/SESSION_SECRET=$(openssl rand -hex 32)/" \
               -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" \
-              -e 's/^BOOTSTRAP_OWNER_PASSWORD=.*/BOOTSTRAP_OWNER_PASSWORD=only-for-this-test/' .env.example > .env
-          start() { docker compose --file docker-compose.prod.yml up --detach --build --wait; }
-          # Once, something on GitHub's machine had port 443 for a moment.
-          start || { sudo ss --tcp --udp --listening --numeric --processes; sleep 10; start; }
+              -e 's/^BOOTSTRAP_OWNER_PASSWORD=.*/BOOTSTRAP_OWNER_PASSWORD=only-for-this-test/' \
+              -e 's/^# HTTP_PORT=.*/HTTP_PORT=8080/' -e 's/^# HTTPS_PORT=.*/HTTPS_PORT=8443/' \
+              -e 's|^# APP_ORIGIN=.*|APP_ORIGIN=https://localhost:8443|' .env.example > .env
+          # Not port 443: now and then a program of GitHub's machine has it (in December 2026 "outbound-proxy").
+          docker compose --file docker-compose.prod.yml up --detach --build --wait ||
+            { sudo ss --tcp --udp --listening --numeric --processes; exit 1; }
       - run: pnpm test:browser
         env:
-          E2E_URL: https://localhost
+          E2E_URL: https://localhost:8443
           E2E_OWNER_PASSWORD: only-for-this-test
       - name: What the server said
         if: failure()

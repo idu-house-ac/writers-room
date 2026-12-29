@@ -311,10 +311,17 @@ export const isOnServer = async (projectId: string, edition: string): Promise<bo
  */
 export async function leaveBrowser(person: string, { look = false } = {}): Promise<{ unsent: string[] }> {
   const kept = await keptScripts();
-  const sure = async ({ id, edition, unsent }: KeptScript) => !unsent.length && (await isOnServer(id, edition).catch(() => false));
-  if (!look) await Promise.all(kept.map(async (copy) => (await sure(copy)) && (await removeSent(nameOf(copy.id, copy.edition)))));
+  if (!look) await removeCopies(await sentCopies(kept));
   return { unsent: kept.flatMap(({ project, unsent }) => (unsent.some(({ by }) => by === person) ? project.title : [])) };
 }
+
+/** The names of the copies that the server has as well. It only says so to somebody who is signed in. */
+export async function sentCopies(kept: KeptScript[]): Promise<string[]> {
+  const sure = async ({ id, edition, unsent }: KeptScript) => !unsent.length && (await isOnServer(id, edition).catch(() => false));
+  return (await Promise.all(kept.map(async (copy) => ((await sure(copy)) ? nameOf(copy.id, copy.edition) : [])))).flat();
+}
+
+export const removeCopies = async (names: string[]): Promise<void> => void (await Promise.all(names.map(removeSent)));
 
 /** While the server was asked, a page can have noted new words. */
 async function removeSent(name: string): Promise<void> {

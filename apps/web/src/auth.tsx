@@ -37,6 +37,8 @@ const CHECK_MS = 5_000;
 export const STILL_HERE = 'wr:still-here';
 /** Happens before the page goes to somebody else. A page that has words which nothing else keeps can prevent it. */
 export const OTHER_PERSON = 'wr:other-person';
+const mayGoTo = (next: CurrentUser, before: CurrentUser | null | undefined) =>
+  !before || before.id === next.id || window.dispatchEvent(new Event(OTHER_PERSON, { cancelable: true }));
 
 /** These pages do not belong to anybody. */
 const FOR_ANYBODY = /^\/(sign-in|forgot-password|reset-password|invite|confirm-email)(\/|$)/;
@@ -97,7 +99,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (before?.id === next.id) {
         if (JSON.stringify(before) !== JSON.stringify(next)) put(next);
         window.dispatchEvent(new CustomEvent(STILL_HERE, { detail: next.id }));
-      } else if (!before || window.dispatchEvent(new Event(OTHER_PERSON, { cancelable: true }))) arrive(next);
+      } else if (mayGoTo(next, before)) arrive(next);
     } catch (err) {
       if (asked === turn.current && now.current && err instanceof ApiError && err.status === 401) window.dispatchEvent(new Event(SIGNED_OUT));
     }
@@ -164,7 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(
     async (email: string, password: string) => {
       const r = await api<{ user: CurrentUser }>('/auth/sign-in', { method: 'POST', body: { email, password } });
-      arrive(r.user);
+      if (mayGoTo(r.user, now.current)) arrive(r.user);
       tellOthers();
       return r.user;
     },
@@ -175,13 +177,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(() => {
     const leave = async () => {
       const ask = (behind: Behind) => new Promise<boolean>((answer) => setAsking({ behind, answer })).finally(() => setAsking(null));
-      if (now.current && !(await readyToLeave(now.current.id, ask))) return false;
+      const clearUp = now.current ? await readyToLeave(now.current.id, ask) : async () => undefined;
+      if (!clearUp) return false;
       try {
         await api('/auth/sign-out', { method: 'POST' });
       } catch {
         setNotSignedOut((n) => n + 1);
         return false;
       }
+      void clearUp();
       setNotSignedOut(0);
       setUser(null);
       setLeft(true);

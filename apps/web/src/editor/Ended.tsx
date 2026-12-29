@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import type { LiveRefusal } from '@writers-room/shared';
 import { OTHER_PERSON, STILL_HERE, useAuth } from '../auth';
 import { SignInForm } from '../components/SignInForm';
@@ -15,19 +15,21 @@ export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclud
   useEffect(() => box.current?.focus(), [refusal]);
 
   const id = user?.id;
+  /** Nobody else may take this page then. */
+  const onlyHere = useCallback(() => script.unsaved && !script.getState().kept, [script]);
   useEffect(() => {
     if (refusal !== 'signed-out' && refusal !== 'other-person') return;
     // They have signed in again in another tab.
     const goOn = (e: Event) => void ((e as CustomEvent<string>).detail === id && script.reconnect());
     // The page goes to whoever signs in, but not with words that are only in it.
-    const hold = (e: Event) => script.unsaved && !script.getState().kept && e.preventDefault();
+    const hold = (e: Event) => onlyHere() && e.preventDefault();
     window.addEventListener(STILL_HERE, goOn);
     window.addEventListener(OTHER_PERSON, hold);
     return () => {
       window.removeEventListener(STILL_HERE, goOn);
       window.removeEventListener(OTHER_PERSON, hold);
     };
-  }, [script, refusal, id]);
+  }, [script, refusal, id, onlyHere]);
 
   const reload = (
     <button className="btn btn-primary" onClick={() => location.reload()}>
@@ -54,8 +56,8 @@ export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclud
           : kept
             ? 'Sign in again to go on. Your last words are kept in this browser, and are sent when you have signed in.'
             : 'Sign in again to go on. Your last words are still here, and are sent when you have signed in.',
-        // Somebody else who signs in here starts with a fresh page.
-        <SignInForm key={user?.id} email={user?.email} focus={false} onDone={({ id }) => id === user?.id && script.reconnect()} />,
+        // Somebody else who signs in here starts with a fresh page. When that is held up by words that are only in this one, they read why.
+        <SignInForm key={user?.id} email={user?.email} focus={false} onDone={(now) => (now.id === id ? script.reconnect() : onlyHere() && script.end('other-person'))} />,
         unsaved && !kept,
         true,
       );

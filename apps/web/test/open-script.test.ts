@@ -10,12 +10,13 @@ import type { CurrentUser, LiveHello, LiveMessage, LiveRefusal, ProjectDetail, R
 import { Pen, ScriptDoc, newLineId, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { BrowserCopy, keptScripts, leaveBrowser, strayCopies, type Unsent } from '../src/editor/browserCopy';
 import { OpenScript, changedByBoth, linesIn, unsentWords, type Notice } from '../src/editor/collab';
-import { LEAVING } from '../src/lib/signOut';
+import { clearCopies } from '../src/components/leftCopies';
+import { LEAVING, afterTheLastPerson, readyToLeave } from '../src/lib/signOut';
 import { random } from './simulate';
 
 const PROJECT = '11111111-2222-4333-8444-555555555555';
 const until = async (what: () => unknown, ms = 4_000) => {
-  for (const end = Date.now() + ms; !(await what()); await new Promise((r) => setTimeout(r, 5))) if (Date.now() > end) throw new Error(`Waited in vain for ${what}`);
+  for (const end = performance.now() + ms; !(await what()); await new Promise((r) => setTimeout(r, 5))) if (performance.now() > end) throw new Error(`Waited in vain for ${what}`);
 };
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const reads = (script: ScriptDoc) => script.lines.map((line) => runsText(line.runs));
@@ -165,9 +166,15 @@ const lose = async (page: OpenScript) => {
 /** How the pages of a browser know of each other. */
 class Locks {
   private readonly names = new Set<string>();
+  private readonly queues = new Map<string, Promise<void>>();
+  /** Whoever wants the same one waits until it is free. */
   request(name: string, work: () => Promise<void>): Promise<void> {
-    this.names.add(name);
-    return work().then(() => void this.names.delete(name));
+    const mine = (this.queues.get(name) ?? Promise.resolve()).then(() => {
+      this.names.add(name);
+      return work().finally(() => this.names.delete(name));
+    });
+    this.queues.set(name, mine.catch(() => undefined));
+    return mine;
   }
   query = async () => ({ held: [...this.names].map((name) => ({ name })) });
 }
@@ -199,6 +206,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   for (const { name } of await indexedDB.databases()) indexedDB.deleteDatabase(name!);
+  localStorage.clear();
 });
 
 describe('what a page says about saving', () => {
@@ -272,8 +280,18 @@ describe('what a page says about saving', () => {
       page.write('Rain.');
       expect(closing()).toBe(kept ? 'closes' : 'asks');
       await until(() => office.marks.at(-1)! > 0);
-      office.say({ type: 'saved', upTo: office.marks.at(-1)! });
+      // Over the script stands that they are sent as soon as somebody has signed in again.
+      office.say({ type: 'ended', reason: 'signed-out' });
+      await until(() => page.status() === 'ended');
+      expect(closing()).toBe(kept ? 'closes' : 'asks');
+      page.reconnect();
+      office.storing = true;
       await until(() => page.status() === 'saved');
+      expect(closing()).toBe('closes');
+      // Over this one stands that they should copy them and then reload the page.
+      office.storing = false;
+      page.write(' More.', 0);
+      page.end('other-person');
       expect(closing()).toBe('closes');
     } finally {
       vi.restoreAllMocks();
@@ -1068,6 +1086,217 @@ describe('the copy in this browser', () => {
       await leave(page);
       expect(objects()).toBe(false);
     });
+  });
+
+  describe('when somebody signs in again over an open script', () => {
+    /** They have signed out in another tab. */
+    const signOut = async (page: OpenScript) => {
+      office.refusal = 'signed-out';
+      office.say({ type: 'ended', reason: 'signed-out' });
+      await until(() => page.state.status === 'ended');
+      await leaveBrowser('ann');
+    };
+    const signIn = (page: OpenScript) => {
+      office.refusal = null;
+      page.reconnect();
+    };
+    /** Until the function that comes back is called. New copies wait for that. */
+    const lastPersonIsStillHere = () => {
+      let goOn!: () => void;
+      const gone = new Promise<void>((resolve) => (goOn = resolve));
+      void navigator.locks.request('wr-last-person', () => gone);
+      return goOn;
+    };
+
+    it('there is a copy again, and what they write without a connection survives', async () => {
+      const page = await openPage();
+      page.write('Rain.');
+      await until(() => page.status() === 'saved');
+      await until(async () => !(await waiting('ann')).length);
+      await signOut(page);
+      expect([await copies(), page.state.kept]).toEqual([0, false]);
+      signIn(page);
+      await until(() => page.state.kept);
+      expect([await copies(), await waiting('ann')]).toEqual([1, []]);
+      await lose(page);
+      page.write(' In the dark.', 0);
+      await pause(50);
+      await leave(page);
+      expect(await waiting('ann')).toEqual([PROJECT]);
+      const again = await openPage();
+      expect(reads(again.script)).toEqual(['Rain. In the dark.']);
+      cut = false;
+      again.reconnect();
+      await until(async () => !(await waiting('ann')).length);
+      expect(await office.reads()).toEqual(['Rain. In the dark.']);
+    });
+
+    it('it says that it has words which are not stored yet, also when they are from before it', async () => {
+      const page = await openPage();
+      await until(() => page.status() === 'saved');
+      await signOut(page);
+      office.storing = false;
+      signIn(page);
+      await until(() => sockets.size);
+      page.write('Rain.');
+      await until(() => page.state.kept);
+      await until(async () => (await waiting('ann')).length);
+      await until(() => office.marks.at(-1)! > 0);
+      office.say({ type: 'saved', upTo: office.marks.at(-1)! });
+      await until(() => page.status() === 'saved');
+      await until(async () => !(await waiting('ann')).length);
+    });
+
+    it('what another tab of theirs has left in the meantime is sent', async () => {
+      const page = await openPage();
+      await until(() => page.status() === 'saved');
+      await signOut(page);
+      await leftBehind('one', 'From another tab.', true);
+      signIn(page);
+      await until(async () => !(await waiting('ann')).length);
+      expect([await office.reads(), page.state.kept, page.status()]).toEqual([['From another tab.'], true, 'saved']);
+    });
+
+    it('nobody waits for words of another tab that have come here by way of the server', async () => {
+      const page = await openPage();
+      await until(() => page.status() === 'saved');
+      await signOut(page);
+      office.refusal = null;
+      const other = await openPage();
+      await until(() => other.status() === 'saved');
+      office.storing = false;
+      other.write('From another tab.');
+      await until(async () => (await office.reads()).length);
+      await leave(other);
+      expect(await waiting('ann')).toEqual([PROJECT]);
+      office.storing = true;
+      const goOn = lastPersonIsStillHere();
+      signIn(page);
+      await until(() => page.status() === 'saved');
+      await pause(50);
+      goOn();
+      await until(async () => !(await waiting('ann')).length);
+      expect([reads(page.script), page.state.kept]).toEqual([['From another tab.'], true]);
+    });
+
+    it('what somebody else has written there in the meantime waits for them', async () => {
+      const page = await openPage({ user: ben });
+      await until(() => page.status() === 'saved');
+      await signOut(page);
+      await leftBehind('one', 'From Ann.', true);
+      signIn(page);
+      await until(() => page.status() === 'saved');
+      await pause(100);
+      expect([await office.reads(), reads(page.script), await waiting('ann'), page.state.kept]).toEqual([[], [], [PROJECT], false]);
+    });
+
+    it('nothing of the script stays when they are removed just then', async () => {
+      const page = await openPage();
+      await until(() => page.status() === 'saved');
+      await signOut(page);
+      const goOn = lastPersonIsStillHere();
+      signIn(page);
+      await until(() => page['renewing'] !== null);
+      page.end('no-access');
+      goOn();
+      await until(() => page['renewing'] === null);
+      await until(async () => !(await copies()));
+      expect(page.state.kept).toBe(false);
+    });
+  });
+
+  describe('when several people use one computer', () => {
+    it('signing out takes the copies away, but only once it has worked', async () => {
+      await leftBehind('one', 'All sent.', false);
+      const goOn = (await readyToLeave('ann', async () => false))!;
+      expect(await copies()).toBe(1);
+      // By now the server does not answer to them any more.
+      current = null;
+      await goOn();
+      expect(await copies()).toBe(0);
+    });
+
+    it('whoever would rather stay, stays', async () => {
+      Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+      try {
+        await leftBehind('one', 'Not sent.', true);
+        expect(await readyToLeave('ann', async () => false)).toBeNull();
+        await (await readyToLeave('ann', async () => true))!();
+        expect(await waiting('ann')).toEqual([PROJECT]);
+      } finally {
+        Reflect.deleteProperty(navigator, 'onLine');
+      }
+    });
+
+    it('the copies of somebody who has not signed out go when the next person signs in', async () => {
+      await afterTheLastPerson('ann');
+      await leftBehind('one', 'All sent.', false);
+      await leftBehind('two', 'Not sent.', true);
+      await afterTheLastPerson('ann');
+      expect(await copies()).toBe(2);
+      current = 'one';
+      await afterTheLastPerson('ben');
+      expect((await keptScripts()).map(({ edition }) => edition)).toEqual(['two']);
+    });
+
+    it.each(['this tab', 'another tab'])('the next person has a copy of the script that they open at once (%s tidies up)', async (who) => {
+      const before = await openPage();
+      await until(() => before.status() === 'saved');
+      await leave(before);
+      localStorage.setItem('wr-last-person', 'ann');
+      const { fetch } = globalThis;
+      vi.stubGlobal('fetch', (...asking: Parameters<typeof fetch>) => pause(100).then(() => fetch(...asking)));
+      if (who === 'this tab') void afterTheLastPerson('ben');
+      else void navigator.locks.request('wr-last-person', async () => void (await leaveBrowser('ann')));
+      const page = await openPage({ user: ben });
+      await until(() => page.status() === 'saved');
+      await pause(300);
+      expect([page.state.kept, await copies()]).toEqual([true, 1]);
+    });
+
+    it('but nobody waits for that for ever', async () => {
+      void navigator.locks.request('wr-last-person', () => new Promise(() => undefined));
+      const page = await openPage();
+      await until(() => page.status() === 'saved');
+    });
+
+    it('whoever may not open a project leaves alone what somebody else has not sent yet', async () => {
+      const hers = await openPage();
+      await until(() => hers.status() === 'saved');
+      await lose(hers);
+      hers.write('From Ann.');
+      await pause(30);
+      await leave(hers);
+      expect(await clearCopies(PROJECT, 'ben')).toBeNull();
+      await pause(30);
+      expect(await waiting('ann')).toEqual([PROJECT]);
+      expect((await clearCopies(PROJECT, 'ann'))!.text).toBe('From Ann.');
+    });
+  });
+
+  it('what an earlier version has noted without a name is told once', async () => {
+    const page = await openPage();
+    page.write('Rain.');
+    await until(() => page.status() === 'saved');
+    await lose(page);
+    page.write(' In the dark.', 0);
+    await pause(50);
+    await leave(page);
+    const copy = (await BrowserCopy.open(PROJECT, 'one', new Y.Doc(), 'ann', () => undefined))!;
+    await copy.note('away', await copy.readNote('away-ann'));
+    await copy.note('away-ann', null);
+    await copy.note('untold', JSON.stringify([{ text: 'Nobody has read this.' }]));
+    await office.colleague((pen, script) => pen.rewrite(script.version().map((line) => ({ ...line, runs: [{ text: 'Rain. All day.' }] }))));
+    later(60_000);
+    const again = await openPage();
+    expect(again.notices).toEqual([{ text: 'Nobody has read this.' }]);
+    cut = false;
+    again.reconnect();
+    await until(() => again.notices.length > 1);
+    expect(again.notices[1]!.text).toContain('somebody else changed one line that you changed too');
+    await pause(30);
+    expect([await copy.readNote('away'), await copy.readNote('away-ann'), await copy.readNote('untold'), await copy.readNote('untold-ann')]).toEqual([null, null, null, null]);
+    await copy.close();
   });
 
   it('keeps what another tab has written when one is closed while it puts all changes together into one', async () => {

@@ -1,5 +1,5 @@
-import type { Page } from '@playwright/test';
-import { OLIVE, PASSWORD, archive, connect, invite, join, keep, newAddress, newProject } from './people';
+import type { Locator, Page } from '@playwright/test';
+import { OLIVE, PASSWORD, archive, connect, invite, join, keep, newAddress, newProject, type Project } from './people';
 import { linkFor } from './mail';
 import { SCRIPT, ScriptPage, expect, remove, test, withLines } from './script';
 
@@ -7,7 +7,7 @@ const menu = async (page: Page, item: string) => {
   await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('menuitem', { name: item }).click();
 };
-const signIn = async (page: Page, email: string, password: string) => {
+const signIn = async (page: Page | Locator, email: string, password: string) => {
   await page.getByLabel('Email').fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
@@ -16,6 +16,15 @@ const signIn = async (page: Page, email: string, password: string) => {
 const nameIn = async (page: Page) => ((await (await page.request.get('/api/auth/me')).json()) as { user: { name: string } }).user.name;
 /** The address of whoever is signed in. */
 const addressIn = async (page: Page) => ((await (await page.request.get('/api/auth/me')).json()) as { user: { email: string } }).user.email;
+/** Whether this browser has a copy of the script. */
+const hasCopy = (page: Page, { id }: Project) => page.evaluate(async (name) => (await indexedDB.databases()).some((db) => db.name!.startsWith(name)), `wr2:${id}:`);
+/** Signs in on the card over a script. */
+const signInAgain = async (page: Page, email: string, password = PASSWORD) => {
+  const box = page.getByRole('alertdialog', { name: 'You are signed out' });
+  await expect(box).toBeVisible();
+  await signIn(box, email, password);
+  await expect(box).toHaveCount(0);
+};
 const projects = (page: Page) => page.getByRole('heading', { name: 'Projects', exact: true });
 
 test('somebody new joins with the link in the email, and can sign in anywhere after that', async ({ colleague, arrive }) => {
@@ -248,6 +257,92 @@ test('two people share a browser: the words of one stay out of sight of the othe
   await cleo.open(project);
   const expected = withLines(SCRIPT, 'action: Rain.', 'action: Cleo wrote this on a train.');
   await Promise.all([cleo.reads(expected), olive.reads(expected)]);
+});
+
+test('signing out leaves no script in the browser, unless it does not work', async ({ room, newcomer }) => {
+  const { project } = await room();
+  const cleo = await newcomer('Cleo', project);
+  const { page } = cleo;
+  await expect.poll(() => hasCopy(page, project)).toBe(true);
+  await page.route('**/api/auth/sign-out', (route) => route.abort());
+  await menu(page, 'Sign out');
+  await expect(page.getByRole('alert')).toContainText('You are still signed in');
+  expect(await hasCopy(page, project)).toBe(true);
+  await page.unroute('**/api/auth/sign-out');
+  await menu(page, 'Sign out');
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect.poll(() => hasCopy(page, project)).toBe(false);
+});
+
+test('whoever signs in again over a script has a copy of it in the browser again', async ({ room, newcomer }) => {
+  const { project, olive } = await room();
+  const cleo = await newcomer('Cleo', project);
+  const email = await addressIn(cleo.page);
+  const cut = new ScriptPage(await cleo.page.context().newPage());
+  await cut.cutable();
+  await cut.open(project);
+  await cleo.page.goto('/');
+  await menu(cleo.page, 'Sign out');
+  await signInAgain(cut.page, email);
+  await expect(cut.status).toHaveText('Saved');
+  await expect.poll(() => hasCopy(cut.page, project)).toBe(true);
+  await cut.disconnect();
+  await cut.click('Rain. Tomas drags');
+  await cut.type(' She wrote this on a train.');
+  await expect(cut.status).toHaveText('Offline, changes saved locally');
+  await cut.page.goto('about:blank');
+  cut.reconnect();
+  await cut.open(project);
+  const expected = SCRIPT.map((line) => (line.startsWith('action: Rain.') ? `${line} She wrote this on a train.` : line));
+  await Promise.all([cut.reads(expected), olive.reads(expected)]);
+});
+
+test('words that are only in the page are not lost when somebody else signs in over them', async ({ room, newcomer }) => {
+  const { project, olive } = await room();
+  const cleo = await newcomer('Cleo', project);
+  const email = await addressIn(cleo.page);
+  const cut = new ScriptPage(await cleo.page.context().newPage());
+  await cut.page.addInitScript(() => {
+    IDBFactory.prototype.open = () => {
+      throw new DOMException('This browser stores nothing.', 'SecurityError');
+    };
+  });
+  await cut.cutable();
+  await cut.open(project);
+  await cut.click('Rain. Tomas drags');
+  await cut.disconnect();
+  await cut.type(' Cleo wrote this on a train.');
+  await expect(cut.status).toHaveText('Offline. Keep this tab open: this browser keeps no copy.');
+  await cleo.page.goto('/');
+  await menu(cleo.page, 'Sign out');
+  await expect(cleo.page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  cut.reconnect();
+  await signInAgain(cut.page, process.env.E2E_OWNER_EMAIL ?? 'owner@example.com', process.env.E2E_OWNER_PASSWORD ?? 'change-me-please');
+  const box = cut.page.getByRole('alertdialog', { name: 'Somebody else is signed in in this browser now' });
+  await expect(box.getByLabel('Your last words')).toHaveValue('Rain. Tomas drags a chair under the awning. Cleo wrote this on a train.');
+  // Cleo is back.
+  await expect(projects(cleo.page)).toBeVisible();
+  await menu(cleo.page, 'Sign out');
+  await signIn(cleo.page, email, PASSWORD);
+  await expect(box).toHaveCount(0);
+  const expected = SCRIPT.map((line) => (line.startsWith('action: Rain.') ? `${line} Cleo wrote this on a train.` : line));
+  await Promise.all([cut.reads(expected), olive.reads(expected)]);
+});
+
+test('whoever comes after somebody who has not signed out has a copy of their own from the start', async ({ room, newcomer }) => {
+  const { project } = await room();
+  const cleo = await newcomer('Cleo', project);
+  const dan = await newcomer('Dan', project);
+  const email = await addressIn(dan.page);
+  const { page } = cleo;
+  await page.context().clearCookies();
+  await cleo.cutable();
+  await page.goto(`/projects/${project.id}`);
+  await signIn(page, email, PASSWORD);
+  await expect(cleo.status).toHaveText('Saved');
+  await page.waitForTimeout(500);
+  await cleo.disconnect();
+  await expect(cleo.status).toHaveText('Offline, changes saved locally');
 });
 
 test('whoever is removed finds out why under the bell, and can be invited again', async ({ room, newcomer }) => {

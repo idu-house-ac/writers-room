@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, resetDatabase } from '../src/db';
-import { MemoryMailer } from '../src/mail';
+import { loadConfig } from '../src/config';
+import { MailError, MemoryMailer } from '../src/mail';
 import { MAIL_LIMITS, Post } from '../src/post';
 import { createUser } from '../src/users';
 import { TEST_DATABASE_URL } from './helpers';
@@ -70,6 +71,43 @@ describe('trouble', () => {
     await post.send('invite', message, sender);
     expect(await post.trouble()).toBeNull();
   });
+
+  it('can be asked for without one kind of emails', async () => {
+    mailer.trouble = new Error('down');
+    await post.send('password', message);
+    expect([await post.trouble(), await post.trouble('password')]).toEqual(['down', null]);
+    await post.send('note', message);
+    mailer.trouble = null;
+    await post.send('password', message);
+    expect([await post.trouble(), await post.trouble('password')]).toEqual([null, 'down']);
+  });
+});
+
+describe('whether the mail server lets us in', () => {
+  const fresh = () => new Post(db, mailer, () => undefined);
+
+  it('is asked once a minute, however many want to know', async () => {
+    const [post, check] = [fresh(), vi.spyOn(mailer, 'check')];
+    expect(await Promise.all([post.works(), post.works()])).toEqual([true, true]);
+    mailer.trouble = new Error('down');
+    expect(await post.works()).toBe(true);
+    expect(check).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 });
+    expect([await post.works(), await post.works()]).toEqual([false, false]);
+    expect(check).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+    check.mockRestore();
+  });
+
+  it('is a no when it is silent for too long', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const check = vi.spyOn(mailer, 'check').mockReturnValue(new Promise(() => undefined));
+    const works = fresh().works();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await works).toBe(false);
+    check.mockRestore();
+    vi.useRealTimers();
+  });
 });
 
 describe('too many', () => {
@@ -79,6 +117,23 @@ describe('too many', () => {
     expect(await post.send('password', { ...message, to: 'other@example.com' })).toBe('sent');
     await db.query(`update sent_mail set sent_at = now() - interval '61 minutes'`);
     expect(await post.send('password', message)).toBe('sent');
+  });
+
+  it('are never those that did not get out: once the mail server works again, so do emails', async () => {
+    mailer.trouble = new Error('down');
+    for (const kind of ['password', 'confirm', 'invite'] as const) {
+      for (let i = 0; i < 12; i++) expect(await post.send(kind, message, sender)).toBe('failed');
+    }
+    mailer.trouble = null;
+    for (const kind of ['password', 'confirm', 'invite'] as const) expect(await post.send(kind, message, sender)).toBe('sent');
+  });
+
+  it('are also those to addresses that do not exist, or somebody could try out one after the other', async () => {
+    const settings = loadConfig({ DATABASE_URL: TEST_DATABASE_URL, SESSION_SECRET: 'a-secret-only-for-this-test-0123456789', SMTP_HOST: 'mail.example.com' });
+    mailer.trouble = new MailError({ message: 'no', command: 'RCPT TO', response: '550 5.1.1 no such user' }, settings);
+    const results = [];
+    for (let i = 0; i < 11; i++) results.push(await post.send('confirm', { ...message, to: `x${i}@example.com` }, sender));
+    expect(results).toEqual([...Array<string>(10).fill('refused'), 'limit']);
   });
 
   it('what is older than a month is forgotten', async () => {

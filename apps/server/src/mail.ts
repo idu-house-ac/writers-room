@@ -61,14 +61,22 @@ class UnsentMailer implements Mailer {
   }
 }
 
+/**
+ * The digits after "550" say what it is about; 5.1.x is the address of the person it is for (RFC 3463). Some mail servers leave them
+ * out. Then only their words tell that from "550 relay not permitted", which is about the settings and not about one address.
+ */
+const meansNoMailbox = (response: string): boolean =>
+  /^5\d\d[ -]5\.\d+\.\d/.test(response)
+    ? /^5\d\d[ -]5\.1\.\d/.test(response)
+    : /^5/.test(response) && /no such|unknown|unrouteable|does not exist|not found|invalid (recipient|mailbox)/i.test(response);
+
 /** What is wrong with the mail server, in words for the person who runs this server. */
 export class MailError extends Error {
   /** It is not the mail server that is at fault: there is no mailbox with this address. */
   readonly noSuchMailbox: boolean;
   constructor(cause: unknown, config: Config) {
     const { code, message, response, command } = cause as { code?: string; message: string; response?: string; command?: string };
-    // The first digits after "550" say what it is about; 5.1.x is the address of the person it is for (RFC 3463).
-    const noSuchMailbox = command === 'RCPT TO' && /^5\d\d[ -]5\.1\.\d/.test(response ?? '');
+    const noSuchMailbox = command === 'RCPT TO' && meansNoMailbox(response ?? '');
     const server = `The mail server ${config.SMTP_HOST}:${config.SMTP_PORT}`;
     const said = `It says: ${(response ?? message).replace(/\s+/g, ' ').trim().slice(0, 300)}`;
     const words = () => {
@@ -154,12 +162,22 @@ function button(href: string, label: string): string {
 
 const small = (html: string) => `<p style="font-size:13px;color:#a39c93">${html}</p>`;
 
-/** The title is not in the subject: it is the sender's own words, and this goes to people who do not know them. */
+/** Mail programs make a link of it. */
+export const WEB_ADDRESS = /:\/\/|\bwww\.|\.\p{L}{2,}\//iu;
+/** What somebody has written, without the line breaks with which it could look like a paragraph of ours. */
+export const oneLine = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ');
+
+/**
+ * The title is not in the subject: it is somebody's own words, and this goes to people who do not know them. Every Writer can change
+ * it, so it must not lead anywhere either.
+ */
 export function inviteEmail(opts: { to: string; inviterName: string; projectTitle: string; roleLabel: string; link: string; expiresInDays: number }): MailMessage {
-  const { inviterName, projectTitle, roleLabel, link } = opts;
+  const { inviterName, roleLabel, link } = opts;
+  const title = WEB_ADDRESS.test(opts.projectTitle) ? null : oneLine(opts.projectTitle);
+  const role = `as ${/^[AEIOU]/.test(roleLabel) ? 'an' : 'a'} ${roleLabel}`;
   const about = `Use this link within ${opts.expiresInDays} days. After that it still brings you to the sign-in page. Scripts are best read on a computer; the same link works there.`;
   const unexpected = `If you do not know ${inviterName}, ignore this email.`;
-  const text = `${inviterName} invited you to the script "${projectTitle}" in Writers Room, as a ${roleLabel}.
+  const text = `${inviterName} invited you to ${title === null ? 'a script' : `the script "${title}"`} in Writers Room, ${role}.
 
 Accept the invitation: ${link}
 
@@ -168,7 +186,7 @@ ${about}
 ${unexpected}`;
   const html = layout(
     'You are invited to a script',
-    `<p>${escapeHtml(inviterName)} invited you to <strong>${escapeHtml(projectTitle)}</strong>, as a ${escapeHtml(roleLabel)}.</p>${button(link, 'Accept the invitation')}${small(escapeHtml(about))}${small(escapeHtml(unexpected))}`,
+    `<p>${escapeHtml(inviterName)} invited you to ${title === null ? 'a script' : `<strong>${escapeHtml(title)}</strong>`}, ${escapeHtml(role)}.</p>${button(link, 'Accept the invitation')}${small(escapeHtml(about))}${small(escapeHtml(unexpected))}`,
   );
   return { to: opts.to, subject: `${inviterName} invited you to Writers Room`, text, html, unsent: 'It was an invitation: whoever sent it can copy the link in the Share dialog.' };
 }
@@ -206,7 +224,7 @@ ${about}`;
 export function notConfirmedEmail(to: string): MailMessage {
   const paragraphs = [
     'Somebody asked for a new password for an account in Writers Room that has this email address. It was never confirmed that the address belongs to the account, so there is no link in this email.',
-    'If the account is yours, ask the person who invited you, or whoever looks after Writers Room for your team. They know about it now, and can make you a link for a new password.',
+    'If the account is yours, ask an administrator of Writers Room: they know about it now, and can make you a link for a new password. If you do not know who that is, ask the person who invited you to pass it on.',
     'If you know nothing of this, ignore this email.',
   ];
   return { to, subject: 'Your account in Writers Room', text: paragraphs.join('\n\n'), html: layout('Your account in Writers Room', paragraphs.map((p) => `<p>${p}</p>`).join('')) };
@@ -226,6 +244,17 @@ ${about}`;
     `<p>Hello ${escapeHtml(opts.name)}, please confirm that this is your email address in Writers Room. From then on, links for a new password come here.</p>${button(opts.link, 'Confirm this address')}${small(escapeHtml(about))}`,
   );
   return { to: opts.to, subject: 'Confirm your email address for Writers Room', text, html, unsent: 'It was a link to confirm the address.' };
+}
+
+/**
+ * For an address that somebody wants to change to. It may be mistyped, or a stranger's on purpose. So there is no name in it, and not the
+ * address that the account has until then.
+ */
+export function newAddressEmail(opts: { to: string; link: string; expiresInDays: number }): MailMessage {
+  const what = 'Somebody with an account in Writers Room wants to use this email address from now on. If that is you, open this link, and sign in with the address that you have had until now. The new one counts after that.';
+  const about = `The link works for ${opts.expiresInDays} days. If you know nothing of this, ignore this email: nothing changes.`;
+  const html = layout('Your new address?', `<p>${what}</p>${button(opts.link, 'Use this address')}${small(escapeHtml(about))}`);
+  return { to: opts.to, subject: 'Confirm your new email address for Writers Room', text: `${what}\n\n${opts.link}\n\n${about}`, html };
 }
 
 export function addressChangedEmail(opts: { to: string; name: string; newEmail: string }): MailMessage {

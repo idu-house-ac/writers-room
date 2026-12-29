@@ -3,6 +3,7 @@ import { MAX_PASSWORD_LENGTH, onTeam, passwordProblem, PRESENCE_COLOURS, type St
 import type { Queryable } from './db';
 import { hashPassword } from './auth/password';
 import { badRequest, conflict } from './errors';
+import { WEB_ADDRESS } from './mail';
 
 export interface UserRow {
   id: string;
@@ -31,7 +32,7 @@ export const nameSchema = z
   .min(1, 'Enter your name.')
   .max(100, 'Use at most 100 characters for your name.')
   .refine((name) => !/[\p{Cc}\u2028\u2029]/u.test(name), 'A name is one line of text.')
-  .refine((name) => !/:\/\/|\bwww\.|\.\p{L}{2,}\//iu.test(name), 'A name cannot be a web address.');
+  .refine((name) => !WEB_ADDRESS.test(name), 'A name cannot be a web address.');
 
 /** A password for somebody to choose. */
 export function newPassword(password: unknown, who: { email: string; name: string }): string {

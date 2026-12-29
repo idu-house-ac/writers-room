@@ -6,6 +6,8 @@ import { MailError, type Mailer, type MailMessage } from './mail';
 
 /** Somebody is waiting for the answer. */
 const PATIENCE_MS = 15_000;
+/** So long the mail server is taken to be as well as when it was last asked. */
+const WELL_MS = 60_000;
 /** What it is about: `note` tells somebody that something has changed. */
 export type MailKind = 'invite' | 'password' | 'confirm' | 'note';
 
@@ -16,7 +18,8 @@ export type MailKind = 'invite' | 'password' | 'confirm' | 'note';
 export const MAIL_LIMITS: Record<MailKind, { bySender?: number; toAddress?: number; hours: number }> = {
   invite: { bySender: 40, toAddress: 10, hours: 24 },
   password: { toAddress: 5, hours: 1 },
-  confirm: { bySender: 10, toAddress: 5, hours: 1 },
+  // Guests can send these as well, to any address.
+  confirm: { bySender: 10, toAddress: 5, hours: 24 },
   note: { hours: 1 },
 };
 
@@ -30,6 +33,7 @@ const inTime = <T>(work: Promise<T>): Promise<T> => {
 
 export class Post {
   private readonly underWay = new Set<Promise<void>>();
+  private asked: { at: number; answer: Promise<boolean> } | null = null;
 
   constructor(
     private readonly db: Db,
@@ -76,7 +80,7 @@ export class Post {
     return result;
   }
 
-  /** The number under which this one is noted; null when there have been too many. */
+  /** The number under which this one is noted; null when there have been too many. One that did not get out does not count. */
   private note(kind: MailKind, to: string, sender: string | null): Promise<string | null> {
     const { bySender = null, toAddress = null, hours } = MAIL_LIMITS[kind];
     return withTransaction(this.db, async (tx) => {
@@ -86,8 +90,8 @@ export class Post {
       const { rows } = await tx.query<{ id: string }>(
         `insert into sent_mail (kind, recipient, caused_by)
          select $1, $2, $3::uuid
-          where ($4::int is null or $3::uuid is null or (select count(*) from sent_mail where kind = $1 and caused_by = $3 and sent_at > now() - make_interval(hours => $6)) < $4)
-            and ($5::int is null or (select count(*) from sent_mail where kind = $1 and recipient = $2 and sent_at > now() - make_interval(hours => $6)) < $5)
+          where ($4::int is null or $3::uuid is null or (select count(*) from sent_mail where kind = $1 and caused_by = $3 and result is distinct from 'failed' and sent_at > now() - make_interval(hours => $6)) < $4)
+            and ($5::int is null or (select count(*) from sent_mail where kind = $1 and recipient = $2 and result is distinct from 'failed' and sent_at > now() - make_interval(hours => $6)) < $5)
          returning id`,
         [kind, to, sender, bySender, toAddress, hours],
       );
@@ -95,12 +99,26 @@ export class Post {
     });
   }
 
-  /** Why the last email of today did not go out, when that was not the fault of its address; null when it did. */
-  async trouble(): Promise<string | null> {
+  /** Why the last email of today did not go out, when that was not the fault of its address; null when it did. `besides`: not one of these. */
+  async trouble(besides: MailKind | null = null): Promise<string | null> {
     if (!this.on) return null;
     const { rows } = await this.db.query<{ problem: string | null }>(
-      `select problem from sent_mail where result in ('sent', 'failed') and sent_at > now() - interval '1 day' order by sent_at desc limit 1`,
+      `select problem from sent_mail where result in ('sent', 'failed') and kind is distinct from $1 and sent_at > now() - interval '1 day' order by sent_at desc limit 1`,
+      [besides],
     );
     return rows[0]?.problem ?? null;
+  }
+
+  /** Whether the mail server lets us in now. It is asked once a minute at most, however many people want to know. */
+  works(): Promise<boolean> {
+    const now = Date.now();
+    if (!this.asked || now - this.asked.at >= WELL_MS) {
+      const answer = inTime(this.mailer.check()).then(
+        () => true,
+        () => false,
+      );
+      this.asked = { at: now, answer };
+    }
+    return this.asked.answer;
   }
 }

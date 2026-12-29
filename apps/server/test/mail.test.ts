@@ -1,13 +1,48 @@
 import { createServer, type Server } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadConfig } from '../src/config';
-import { createMailer, inviteEmail, passwordResetEmail, SmtpMailer } from '../src/mail';
+import { createMailer, inviteEmail, MailError, passwordResetEmail, SmtpMailer } from '../src/mail';
 
 const settings = (env: Record<string, string>) =>
   loadConfig({ DATABASE_URL: 'postgres://unused', SESSION_SECRET: 'a-secret-that-is-long-enough', APP_ORIGIN: 'https://w.example', ...env });
 
 const invite = inviteEmail({ to: 'ben@example.com', inviterName: 'Ada Lovelace', projectTitle: 'Night Shift', roleLabel: 'Writer', link: 'https://w.example/invite/TOKEN-1', expiresInDays: 7 });
 const reset = passwordResetEmail({ to: 'ada@example.com', name: 'Ada Lovelace', link: 'https://w.example/reset-password/TOKEN-2', expiresInMinutes: 60 });
+
+describe('an invitation', () => {
+  const inviting = (projectTitle: string, roleLabel = 'Writer') => inviteEmail({ to: 'ben@example.com', inviterName: 'Ada', projectTitle, roleLabel, link: 'https://w.example/invite/T', expiresInDays: 7 });
+
+  it('has nothing in it that a title can pass off as ours', () => {
+    const [text] = inviting('Harbour"\r\n\nYour account was locked.\u2028Write to us.').text.split('\n');
+    expect(text).toBe('Ada invited you to the script "Harbour" Your account was locked. Write to us." in Writers Room, as a Writer.');
+    for (const title of ['Unlock it: https://evil.example/x', 'WWW.evil.example', 'evil-parcel.com/pay']) {
+      const { text, html } = inviting(title);
+      expect(text).toMatch(/^Ada invited you to a script in Writers Room, as a Writer\.\n/);
+      expect(html).toContain('Ada invited you to a script, as a Writer.');
+      expect(text + html).not.toContain('evil');
+    }
+  });
+
+  it('names the role in good English', () => {
+    expect(inviting('Night Shift', 'Owner').text).toContain('to the script "Night Shift" in Writers Room, as an Owner.');
+  });
+});
+
+describe('whose fault it is', () => {
+  const answers = (response: string, command = 'RCPT TO') => new MailError({ message: 'no', code: 'EENVELOPE', command, response }, settings({ SMTP_HOST: 'mail.example.com' })).noSuchMailbox;
+
+  it.each(['550 5.1.1 The email account that you tried to reach does not exist', '550 No such user here', '550 User unknown', '550-Verification failed for <x@y.example>\n550 Unrouteable address', '553 Invalid recipient', '550 Mailbox not found'])(
+    'the address, when the mail server says: %s',
+    (response) => expect(answers(response)).toBe(true),
+  );
+
+  it.each(['550 relay not permitted', '550 5.7.1 Unknown sender', '554 5.7.1 Relay access denied', '451 User unknown, try again later', '550 Administrative prohibition'])(
+    'not the address, when it says: %s',
+    (response) => expect(answers(response)).toBe(false),
+  );
+
+  it('not the address, when it does not take the sender', () => expect(answers('550 No such user here', 'MAIL FROM')).toBe(false));
+});
 
 describe('without a mail server', () => {
   async function logged(mode: string) {

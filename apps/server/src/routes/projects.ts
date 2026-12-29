@@ -189,7 +189,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     const source = await loadProject(ctx, request.params.id, user.id);
     const { lines } = await ctx.live.read(source.id);
     reply.code(201);
-    return { project: await createProject(ctx, user, { title: `${source.title.slice(0, 190)} (copy)`, formatProfile: source.formatProfile }, lines) };
+    return { project: await createProject(ctx, user, { title: `${source.title.slice(0, 190).replace(/[\uD800-\uDBFF]$/, '')} (copy)`, formatProfile: source.formatProfile }, lines) };
   });
 
   // ---- Members ----

@@ -128,7 +128,7 @@
 .comment-actions { visibility: hidden; display: inline-flex; }
 .comment:hover .comment-actions { visibility: visible; }
 .thread-foot { margin-top: 6px; }
-.mention { color: var(--accent); font-weight: 600; }
+.mention { color: var(--link); font-weight: 600; }
 .mention-input { position: relative; }
 .mention-input textarea { resize: vertical; min-height: 64px; font-size: 13.5px; }
 .mention-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px; box-shadow: var(--shadow); }

@@ -1,9 +1,10 @@
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import { placeOf } from './auth/attempts';
 import { Door } from './auth/door';
@@ -53,10 +54,16 @@ const REFUSED: Record<number, string> = {
   413: 'This is too large to be sent at once.',
   429: 'There have been too many requests from your connection. Wait a minute and try again.',
 };
+/** Fastify itself did not take a request. Its own words are for programmers. */
+const refused = (status: number, code = 'error') => new HttpError(status, code, REFUSED[status] ?? 'This request is not one that Writers Room knows. Load the page again.');
 
 /** `log`: where to write the log instead of to the terminal; null = nowhere. */
 export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: { write(line: string): void } | null } = {}): Promise<FastifyInstance> {
   const dev = parts.config.NODE_ENV === 'development';
+  const headers = protectiveHeaders(parts.config.APP_ORIGIN);
+  const root = parts.config.WEB_DIST && path.resolve(parts.config.WEB_DIST);
+  // A page from before an update may ask for a file that is not there any more.
+  const isPage = ({ url }: FastifyRequest) => !/^\/(api|assets)\//.test(url);
   const app = Fastify({
     logger: log !== null && {
       level: 'info',
@@ -67,12 +74,17 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
     trustProxy: ['loopback', 'linklocal', 'uniquelocal'],
     // Somebody who opens a page while the server is stopping gets it.
     return503OnClosing: false,
+    // A link that was cut off in the middle of a sign like %C3. Nothing that is set up below sees it. The app says what is wrong with it.
+    frameworkErrors: (error, request, reply: FastifyReply) => {
+      reply.headers(headers);
+      if (root && isPage(request)) reply.type('text/html; charset=utf-8').send(createReadStream(path.join(root, 'index.html')));
+      else sendError(reply, refused(error.statusCode ?? 400, error.code));
+    },
   });
 
   const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config) };
   app.addHook('onClose', () => ctx.post.settled());
 
-  const headers = protectiveHeaders(ctx.config.APP_ORIGIN);
   app.addHook('onRequest', async (_request, reply) => void reply.headers(headers));
   await app.register(cookie, { secret: ctx.config.SESSION_SECRET });
   await app.register(cors, { origin: ctx.config.APP_ORIGIN, credentials: true });
@@ -91,8 +103,7 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
   app.setErrorHandler((err: unknown, _request, reply) => {
     if (err instanceof HttpError) return sendError(reply, err);
     const e = err as { statusCode?: number; code?: string };
-    // Fastify itself did not take it. Its own words are for programmers.
-    if (e.statusCode && e.statusCode < 500) return sendError(reply, new HttpError(e.statusCode, e.code ?? 'error', REFUSED[e.statusCode] ?? 'This request is not one that Writers Room knows. Load the page again.'));
+    if (e.statusCode && e.statusCode < 500) return sendError(reply, refused(e.statusCode, e.code));
     // A zero byte, which Postgres has no room for in a text.
     if (e.code === '22021' || e.code === '22P05') return sendError(reply, badRequest('This text has a character in it that cannot be stored.'));
     app.log.error(err);
@@ -137,14 +148,9 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
   );
 
   // Production: serve the built web app and let the client router handle unknown paths.
-  if (ctx.config.WEB_DIST) {
-    const root = path.resolve(ctx.config.WEB_DIST);
+  if (root) {
     await app.register(fastifyStatic, { root, wildcard: false });
-    app.setNotFoundHandler((request, reply) => {
-      // A page from before an update may ask for a file that is not there any more.
-      if (/^\/(api|assets)\//.test(request.url)) return sendError(reply, notFound());
-      return reply.sendFile('index.html', root);
-    });
+    app.setNotFoundHandler((request, reply) => (isPage(request) ? reply.sendFile('index.html', root) : sendError(reply, notFound())));
   }
 
   return app;

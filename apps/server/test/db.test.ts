@@ -4,7 +4,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { assertNotNewer } from '../src/convert';
+import { assertNotNewer, prepareDatabase } from '../src/convert';
 import { createDb, migrate, MIGRATIONS_DIR, patiently, resetDatabase, withTransaction } from '../src/db';
 import { TEST_DATABASE_URL } from './helpers';
 
@@ -146,6 +146,7 @@ describe('migrations', () => {
     await assertNotNewer(db);
     await db.query(`insert into schema_migrations (name) values ('099_later.sql')`);
     await expect(assertNotNewer(db)).rejects.toThrow(/belongs to a newer version of Writers Room than this one \(099_later.sql\)/);
+    await expect(prepareDatabase(db, () => undefined)).rejects.toThrow(/belongs to a newer version/);
     await db.query(`delete from schema_migrations where name = '099_later.sql'`);
   });
 });

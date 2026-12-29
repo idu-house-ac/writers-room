@@ -57,6 +57,17 @@ describe('the server as it runs on the internet', () => {
     expect((await ctx.app.inject('/api/nothing')).json()).toEqual({ error: { code: 'not_found', message: 'Not found.' } });
   });
 
+  it('does the same for a link that was cut off in the middle of a sign', async () => {
+    for (const url of ['/invite/abc%', '/reset-password/%E0%A4%A']) {
+      const { statusCode, headers, body } = await ctx.app.inject(url);
+      expect([statusCode, headers['content-type'], headers['x-content-type-options']]).toEqual([200, 'text/html; charset=utf-8', 'nosniff']);
+      expect(body).toContain('Writers Room');
+    }
+    const res = await ctx.app.inject('/api/auth/invites/abc%');
+    expect([res.statusCode, res.json().error.message]).toEqual([400, 'This request is not one that Writers Room knows. Load the page again.']);
+    expect(res.headers).toHaveProperty('content-security-policy');
+  });
+
   it('gives out the app also while the database is away, so that the page can say what is going on', async () => {
     const { cookie } = await makeUser(ctx, 'away@example.com', 'Away');
     const get = async (url: string) => (await ctx.app.inject({ url, headers: { cookie } })).statusCode;
@@ -126,7 +137,8 @@ describe('the server as it runs on the internet', () => {
   });
 
   it('says so when a text has a character that the database does not take', async () => {
-    const res = await ctx.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie: ann.cookie }, payload: { title: 'Zero\u0000', formatProfile: 'feature' } });
+    const { id } = await createProject(ctx, ann.cookie, 'With a draft');
+    const res = await ctx.app.inject({ method: 'POST', url: `/api/projects/${id}/snapshots`, headers: { cookie: ann.cookie }, payload: { name: 'Zero\u0000' } });
     expect(res.statusCode).toBe(400);
     expect(res.json().error.message).toBe('This text has a character in it that cannot be stored.');
   });
@@ -235,6 +247,17 @@ describe('the server on somebody’s own computer', () => {
       expect(await status(ben)).toBeNull();
       expect((await ctx.app.inject('/api/status')).statusCode).toBe(401);
       expect(await status()).toEqual({ lastBackup: null, lastCopy: null, problems: [] });
+    });
+
+    it('when emails do not go out', async () => {
+      ctx.mailer.trouble = new Error('The password is wrong.');
+      const project = await createProject(ctx, ann.cookie, 'With a guest');
+      const invite = () => ctx.app.inject({ method: 'POST', url: `/api/projects/${project.id}/invites`, headers: { cookie: ann.cookie }, payload: { email: 'guest@example.com', role: 'reader' } });
+      await invite();
+      expect((await status()).problems).toEqual(['The last email could not be sent. The password is wrong.']);
+      ctx.mailer.trouble = null;
+      await invite();
+      expect((await status()).problems).toEqual([]);
     });
 
     it('when a backup is missing', async () => {

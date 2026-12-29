@@ -31,6 +31,9 @@ it('accounts can be looked after from the server’s own command line', async ()
     cli('set-standing', '--email', 'boss@example.com', '--standing', 'guest'),
     cli('open-account', '--email', 'nobody@example.com'),
     cli('dance'),
+    // As on the pages. Nobody could sign in with such an address.
+    cli('create-user', '--email', 'ben', '--name', 'Ben', '--password', 'blue teapot'),
+    cli('create-user', '--email', 'ben@example.com', '--name', 'https://evil.example/x', '--password', 'blue teapot'),
   ]);
   expect(refusals).toEqual([
     'There is already an account for ada@example.com.',
@@ -39,10 +42,15 @@ it('accounts can be looked after from the server’s own command line', async ()
     'There has to be an administrator. Make somebody else one first.',
     'There is no account for nobody@example.com. The command list-users shows all of them.',
     expect.stringMatching(/^Commands: list-users/),
+    'Enter a valid email address.',
+    'A name cannot be a web address.',
   ]);
   await db.query(`update users set closed_at = now(), email_confirmed_at = now() where email = 'ada@example.com'`);
   expect(await cli('list-users')).toMatch(/^boss@example.com\tBoss\tAdministrator\taddress not confirmed\t\S+\nada@example.com\tAda\tOur team\tclosed\t\S+$/);
+  await db.query(`insert into sessions (id, user_id, expires_at) select 'hers', id, now() + interval '1 day' from users where email = 'ada@example.com'`);
   expect(await cli('set-password', '--email', 'ada@example.com', '--password', 'red teapot')).toContain('But the account is closed. The command open-account opens it again.');
+  expect((await db.query('select from sessions')).rowCount).toBe(0);
+  expect(await cli('set-standing', '--email', 'ada@example.com', '--standing', 'guest')).toBe('ada@example.com: Guest. But the account is closed. The command open-account opens it again.');
   expect(await cli('open-account', '--email', 'ada@example.com')).toBe('The account ada@example.com is open.');
   expect(await cli('set-standing', '--email', 'ada@example.com', '--standing', 'admin')).toBe('ada@example.com: Administrator.');
   expect((await db.query(`select standing, closed_at from users where email = 'ada@example.com'`)).rows).toEqual([{ standing: 'admin', closed_at: null }]);

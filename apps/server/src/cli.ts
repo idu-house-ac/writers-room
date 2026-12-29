@@ -8,15 +8,16 @@
 //   pnpm cli check-mail --email a@b.c      send a test email
 //   pnpm cli skip-unconverted              for ./writers-room restore, see skipUnconverted; prints their titles
 import { parseArgs } from 'node:util';
+import { z } from 'zod';
 import { passwordProblem, STANDING_LABELS, STANDINGS, type Standing } from '@writers-room/shared';
 import { hashPassword } from './auth/password';
 import { loadConfig, SettingsError, type Config } from './config';
 import { assertNotNewer, skipUnconverted } from './convert';
 import { createDb, migrate, withTransaction, type Db } from './db';
 import { MailError, SmtpMailer, testEmail } from './mail';
-import { HttpError } from './errors';
+import { HttpError, parseBody } from './errors';
 import { changeStanding, endLinks, openAccount } from './people';
-import { createUser, findUserByEmail, holdPeople, type UserRow } from './users';
+import { createUser, emailSchema, findUserByEmail, holdPeople, nameSchema, type UserRow } from './users';
 
 /** Something that the person who typed the command can put right. */
 class Refusal extends Error {}
@@ -44,11 +45,14 @@ async function run(db: Db, command: string | undefined, { email, name, password,
     if (!user) throw new Refusal(`There is no account for ${email}. The command list-users shows all of them.`);
     return user;
   };
+  const stillClosed = (user: UserRow) => (user.closed_at ? ' But the account is closed. The command open-account opens it again.' : '');
   switch (command) {
     case 'create-user': {
       if (!email || !name || !password) throw new Refusal('create-user needs --email, --name and --password.');
-      if (await findUserByEmail(db, email)) throw new Refusal(`There is already an account for ${email}.`);
-      const user = await createUser(db, { email, name, password: good(password, { email, name }), standing: place(standing ?? 'team') });
+      // As on the pages: nobody can sign in with something that is no address.
+      const who = parseBody(z.object({ email: emailSchema, name: nameSchema }), { email, name });
+      if (await findUserByEmail(db, who.email)) throw new Refusal(`There is already an account for ${who.email}.`);
+      const user = await createUser(db, { ...who, password: good(password, who), standing: place(standing ?? 'team') });
       return `Created the account ${user.email} (${STANDING_LABELS[user.standing]}).`;
     }
     case 'set-password': {
@@ -60,7 +64,7 @@ async function run(db: Db, command: string | undefined, { email, name, password,
         await tx.query('delete from sessions where user_id = $1', [user.id]);
         await endLinks(tx, user.id);
       });
-      return `${user.email} has a new password and is signed out everywhere within a minute.${user.closed_at ? ' But the account is closed. The command open-account opens it again.' : ''}`;
+      return `${user.email} has a new password and is signed out everywhere within a minute.${stillClosed(user)}`;
     }
     case 'set-standing': {
       if (!standing) throw new Refusal('set-standing needs --email and --standing.');
@@ -70,7 +74,7 @@ async function run(db: Db, command: string | undefined, { email, name, password,
         await holdPeople(tx, 'change');
         await changeStanding(tx, user, to);
       });
-      return `${user.email}: ${STANDING_LABELS[to]}.`;
+      return `${user.email}: ${STANDING_LABELS[to]}.${stillClosed(user)}`;
     }
     case 'open-account': {
       const user = await account();

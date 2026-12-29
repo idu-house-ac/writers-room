@@ -199,7 +199,7 @@ describe('who is what', () => {
     expect((await place(ada, 'king')).statusCode).toBe(400);
     for (const id of ['nonsense', '00000000-0000-4000-8000-000000000000']) expect((await call('PATCH', `/people/${id}`, boss, { standing: 'team' })).statusCode).toBe(404);
     await close(ada);
-    expect((await place(ada, 'admin')).json().error.code).toBe('account_closed');
+    expect((await place(ada, 'admin')).json().error).toEqual({ code: 'account_closed', message: `The account of ${ada.name} is closed. Open it first.` });
   });
 });
 

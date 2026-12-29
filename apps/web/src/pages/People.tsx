@@ -178,7 +178,7 @@ function WhoIsOnTheTeam({ onList, onRefused }: Changing) {
       </p>
       <Said error={error} />
       <div>
-        <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void change('checked', async () => onList(await api<PeopleList>('/people/checked', { method: 'POST', body: {} })))}>
+        <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void change('checked', async () => onList(await api<PeopleList>('/people/checked', { method: 'POST', body: {} }), { done: 'Good. You can change it at any time.' }))}>
           This is right
         </button>
       </div>
@@ -444,7 +444,7 @@ function PersonCard({ person, onlyAdmin, onList, onRefused }: Changing & { perso
                 Cancel
               </button>
               {/* This card goes away with it: closed accounts stand at the end of the page. */}
-              <button className="btn btn-danger" disabled={Boolean(busy)} onClick={() => act('close', async () => onList(await api<PeopleList>(`${path}/close`, { method: 'POST', body: {} })))}>
+              <button className="btn btn-danger" disabled={Boolean(busy)} onClick={() => act('close', async () => onList(await api<PeopleList>(`${path}/close`, { method: 'POST', body: {} }), { done: `The account of ${name} is closed. It stands at the end of this page now.` }))}>
                 {busy ? 'Closing…' : 'Close account'}
               </button>
             </div>
@@ -463,7 +463,7 @@ function ClosedCard({ person, onList, onRefused }: Changing & { person: Person }
     <article className="card panel stack person" aria-label={person.name}>
       <div className="row wrap" style={{ gap: 12 }}>
         <Who person={person} badge={<span className="badge">Closed {timeAgo(person.closedAt!)}</span>} />
-        <button className="btn btn-sm" disabled={Boolean(busy)} onClick={() => void change('open', async () => onList(await api<PeopleList>(`/people/${person.id}/open`, { method: 'POST', body: {} })), person.id)}>
+        <button className="btn btn-sm" disabled={Boolean(busy)} onClick={() => void change('open', async () => onList(await api<PeopleList>(`/people/${person.id}/open`, { method: 'POST', body: {} }), { done: `The account of ${person.name} is open again.` }), person.id)}>
           {busy ? 'Opening…' : 'Open again'}
         </button>
       </div>

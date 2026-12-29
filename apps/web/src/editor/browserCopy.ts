@@ -167,6 +167,8 @@ export class BrowserCopy {
   /** Remember that there are words in here that the server has not stored yet, or that it has them all. */
   async setUnsent(unsent: Unsent | null): Promise<void> {
     if (unsent) {
+      // Nothing gets into this one any more. The next one notes for itself what is not stored yet.
+      if (this.broken) return;
       this.release ??= hold(this.tab);
       return this.note(this.tab, JSON.stringify(unsent));
     }

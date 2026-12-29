@@ -30,7 +30,8 @@ export class Door {
 
   async check(request: FastifyRequest, email: string, password: string, user: { id: string; password_hash: string } | null): Promise<boolean> {
     const known = user !== null && isKnown(request, this.config, user.id);
-    const address = known ? here(user.id) : email;
+    // Wrong passwords count against the one that is set, so a new one starts from nothing, wherever it was set.
+    const address = `${known ? here(user.id) : email} ${user?.password_hash ?? ''}`;
     const place = known ? null : placeOf(request.ip);
     const wait = Math.max(this.addresses.wait(address), place === null ? 0 : this.places.wait(place));
     if (wait) throw new HttpError(429, 'too_many_tries', `Too many wrong passwords. Wait ${inWords(wait)} and try again, or choose a new password with “Forgot your password?”.`);
@@ -41,10 +42,5 @@ export class Door {
     this.addresses.forget(address);
     if (place !== null) this.places.takeBack(place);
     return true;
-  }
-
-  /** Somebody has a new password. */
-  forget({ id, email }: { id: string; email: string }): void {
-    for (const address of [here(id), email]) this.addresses.forget(address);
   }
 }

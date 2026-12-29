@@ -115,7 +115,8 @@ export function ShareDialog(props: {
       applyInvites(r.invites);
       const account = r.invites.find((invitation) => invitation.email === to)?.account ?? null;
       setAnswer({ place: 'form', text: inviteAnswer(r.mail, to, account, iAmAdmin), email: to, link: r.link, copied: false, sent: r.mail === 'sent' });
-      setEmail('');
+      // They can be typing the next one already.
+      setEmail((now) => (now.trim().toLowerCase() === to ? '' : now));
     });
   };
 
@@ -230,9 +231,10 @@ export function ShareDialog(props: {
           </h3>
           {project.members.map((m) => {
             const mine = m.id === me;
-            const picked = asking?.place === m.id && asking.what === 'role' ? asking.to : null;
+            // The question goes with the right to ask it.
+            const picked = canManage && asking?.place === m.id && asking.what === 'role' ? asking.to : null;
             const question = picked && picked !== m.role ? roleQuestion(m, picked, me, project.invites) : null;
-            const removing = asking?.place === m.id && asking.what === 'remove';
+            const removing = canManage && asking?.place === m.id && asking.what === 'remove';
             return (
               <div className="member" key={m.id}>
                 <div className="member-row wrap">

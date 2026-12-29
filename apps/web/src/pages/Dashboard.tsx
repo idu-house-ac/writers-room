@@ -14,6 +14,7 @@ import { lostScripts } from '../components/LostScript';
 import { LastBackup, ServerProblems, useServerStatus } from '../components/ServerNotes';
 import { TopBar } from '../components/TopBar';
 import { keptScripts, type KeptScript } from '../editor/browserCopy';
+import { focusAgain } from '../lib/focus';
 
 /** Whoever comes back to this window sees the projects as they are now, but not more often than this. */
 const AGAIN_MS = 5_000;
@@ -125,7 +126,10 @@ export function DashboardPage() {
   }, []);
 
   const asked = useRef(0);
-  async function load() {
+  /** There is a list to show. */
+  const listed = useRef(false);
+  /** `unasked`: somebody has only come back to this window. When that does not work, the list stays as it is, without a word. */
+  async function load(unasked = false) {
     const turn = ++asked.current;
     const find = async (also: boolean) => (await api<{ projects: ProjectSummary[] }>(`/projects${also ? '?archived=1' : ''}`)).projects;
     try {
@@ -134,11 +138,12 @@ export function DashboardPage() {
       const hidden = found.length || showArchived ? 0 : (await find(true)).length;
       // An older answer does not replace a newer one.
       if (turn !== asked.current) return;
+      listed.current = true;
       setProjects(found);
       setArchived(hidden);
       setError(null);
     } catch (err) {
-      if (!signInEnds(err) && turn === asked.current) setError(errorMessage(err));
+      if (!signInEnds(err) && turn === asked.current && !(unasked && listed.current)) setError(errorMessage(err));
     }
   }
   useEffect(() => {
@@ -146,7 +151,7 @@ export function DashboardPage() {
     const again = () => {
       if (document.visibilityState === 'hidden' || Date.now() - last < AGAIN_MS) return;
       last = Date.now();
-      void load();
+      void load(true);
     };
     void load();
     window.addEventListener('focus', again);
@@ -158,10 +163,23 @@ export function DashboardPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showArchived]);
 
+  /** The list as it was before one of its cards had to go. Whoever uses the keyboard was on that card. */
+  const before = useRef<ProjectSummary[] | null>(null);
+  const headline = useRef<HTMLHeadingElement>(null);
+  function oneLess() {
+    before.current = projects;
+    void load();
+  }
+  useEffect(() => {
+    if (doing || !before.current || before.current === projects) return;
+    before.current = null;
+    focusAgain(headline.current);
+  }, [doing, projects]);
+
   /** Somebody has removed them since the list was loaded. */
   function gone(project: ProjectSummary) {
     setDoing({ what: 'gone', project });
-    void load();
+    oneLess();
   }
 
   const visible = useMemo(() => {
@@ -199,7 +217,9 @@ export function DashboardPage() {
         </div>
         <div className="page-head">
           <div>
-            <h1>Projects</h1>
+            <h1 ref={headline} tabIndex={-1}>
+              Projects
+            </h1>
             <p className="muted small">Everything you are a member of, most recently edited first.</p>
           </div>
           {team ? (
@@ -241,7 +261,7 @@ export function DashboardPage() {
         ))}
 
         {projects === null && error ? (
-          <button className="btn" onClick={load}>
+          <button className="btn" onClick={() => void load()}>
             Try again
           </button>
         ) : projects === null ? (
@@ -298,13 +318,13 @@ export function DashboardPage() {
           project={doing.project}
           onClose={() => setDoing(null)}
           onChange={(changed) => setProjects((list) => list?.map((p) => (p.id === changed.id ? changed : p)) ?? null)}
-          onLeft={() => void load()}
+          onLeft={oneLess}
           onGone={() => gone(doing.project)}
           signInEnds={signInEnds}
         />
       )}
-      {doing?.what === 'leave' && <LeaveProject project={doing.project} onClose={() => setDoing(null)} onLeft={() => void load()} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
-      {doing?.what === 'archive' && <ArchiveProject project={doing.project} onClose={() => setDoing(null)} onDone={() => void load()} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
+      {doing?.what === 'leave' && <LeaveProject project={doing.project} onClose={() => setDoing(null)} onLeft={oneLess} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
+      {doing?.what === 'archive' && <ArchiveProject project={doing.project} onClose={() => setDoing(null)} onDone={oneLess} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
       {doing?.what === 'gone' && (
         <Dialog title={doing.project.title} onClose={() => setDoing(null)}>
           <p role="alert">{NOT_IN_IT}</p>

@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashPassword } from '../src/auth/password';
+import { createSession } from '../src/auth/session';
+import { withTransaction } from '../src/db';
 import { addMember, afterQuery, confirmAddress, cookieFrom, createProject, createTestApp, forgotPassword, makeUser, signIn, tokenFromMail, until, wait, whileChanging, type TestContext, type TestUser } from './helpers';
 import { openPage } from './page';
 
@@ -327,6 +330,18 @@ describe('guessing', () => {
     await confirmAddress(ctx, ada.email);
     await call('POST', '/auth/reset-password', '', { token: await forgotPassword(ctx, ada.email), password: 'blue teapot' });
     expect([(await guess(ada.email, 'blue teapot')).statusCode, (await guess(ada.email, 'blue teapot', known)).statusCode]).toEqual([200, 200]);
+
+    // Also when it was set with the command on the server, which is another program.
+    const elsewhere = (password: string, headers = {}) => guess(ada.email, password, headers, '203.0.113.9');
+    for (let i = 0; i < 11; i++) await Promise.all([elsewhere('wrong one'), elsewhere('wrong one', known)]);
+    expect((await elsewhere('blue teapot')).statusCode).toBe(429);
+    await ctx.db.query('update users set password_hash = $2 where id = $1', [ada.id, await hashPassword('red teapot')]);
+    expect([(await elsewhere('red teapot')).statusCode, (await elsewhere('red teapot', known)).statusCode]).toEqual([200, 200]);
+  });
+
+  it('signing in many times at the same moment is no trouble', async () => {
+    const session = () => withTransaction(ctx.db, async (tx) => Boolean(await createSession(tx, ada.id)));
+    expect(await Promise.all(Array.from({ length: 12 }, session))).toEqual(Array(12).fill(true));
   });
 
   it('the present password on the account page counts, too', async () => {

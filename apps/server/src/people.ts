@@ -101,10 +101,13 @@ export async function changeStanding(tx: Queryable, person: UserRow, standing: S
   return projects;
 }
 
+/** With the name: the page can stand somewhere else by the time this is read. */
+const accountIsClosed = ({ name }: UserRow) => conflict(`The account of ${name} is closed. Open it first.`, 'account_closed');
+
 export async function setStanding(ctx: AppContext, admin: UserRow, userId: string, standing: Standing): Promise<void> {
   const projects = await asAdmin(ctx, admin, userId, async (tx, person) => {
     if (person.standing === standing) return [];
-    if (person.closed_at) throw conflict('This account is closed. Open it first.', 'account_closed');
+    if (person.closed_at) throw accountIsClosed(person);
     if (userId !== admin.id) await notify(tx, [userId], 'standing', { actor: actor(admin), standing });
     return changeStanding(tx, person, standing);
   });
@@ -185,7 +188,7 @@ export const passwordLinkWorks = `(password_resets.made_by is null or exists (se
 export async function makePasswordLink(ctx: AppContext, admin: UserRow, userId: string): Promise<string> {
   const token = randomToken();
   await asAdmin(ctx, admin, userId, async (tx, person) => {
-    if (person.closed_at) throw conflict('This account is closed. Open it first.', 'account_closed');
+    if (person.closed_at) throw accountIsClosed(person);
     await tx.query('insert into password_resets (token_hash, user_id, made_by, expires_at) values ($1, $2, $3, now() + make_interval(hours => $4))', [hashToken(token), userId, admin.id, LINK_HOURS]);
     if (userId !== admin.id) await notify(tx, [userId], 'password_link', { actor: actor(admin) });
   });
@@ -198,7 +201,7 @@ export async function ownProject(ctx: AppContext, admin: UserRow, projectId: str
     await holdMembers(tx, projectId);
     const { rows } = await tx.query<{ title: string; free: boolean }>(`select title, ${WITHOUT_OWNER('p.id')} as free from projects p where id = $1`, [projectId]);
     if (!rows[0]) throw notFound('There is no such project.');
-    if (!rows[0].free) throw conflict('This project has an Owner. Ask them to invite you.', 'has_owner');
+    if (!rows[0].free) throw conflict(`“${rows[0].title}” has an Owner. Ask them to invite you.`, 'has_owner');
     await tx.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner') on conflict (project_id, user_id) do update set role = 'owner'`, [projectId, admin.id]);
     await notifyProject(tx, projectId, 'everybody', 'owner', { projectId, projectTitle: rows[0].title, actor: actor(admin) });
   });

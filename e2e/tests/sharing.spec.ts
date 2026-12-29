@@ -77,7 +77,7 @@ test('whoever withdraws an invitation too late is told who has joined with it', 
   await person.dispose();
   await box.getByRole('button', { name: `Withdraw the invitation to ${eve}` }).click();
   await box.getByRole('button', { name: 'Withdraw it' }).click();
-  await expect(box.getByRole('alert')).toHaveText('Eve Stranger has joined with this invitation already. To take that back, remove them from the project.');
+  await expect(box.getByRole('alert')).toHaveText('Eve Stranger is in this project already. To take that back, remove them from the project.');
   await expect(box.getByRole('alert')).toBeInViewport();
   await expect(box.getByRole('button', { name: 'Remove Eve Stranger' })).toBeVisible();
   await expect(box.getByRole('button', { name: `Withdraw the invitation to ${eve}` })).toHaveCount(0);
@@ -88,6 +88,72 @@ test('whoever withdraws an invitation too late is told who has joined with it', 
   await expect(box).toContainText('No open invitations.');
   await expect(box.getByRole('heading', { name: 'Open invitations' })).toBeFocused();
   await expect(box.getByRole('alert')).toHaveCount(0);
+});
+
+test('whoever invites several people can type the next address while the first email is on its way', async ({ arrive, project }) => {
+  const { page } = await arrive(OLIVE);
+  let goOn!: () => void;
+  const slow = new Promise<void>((resolve) => (goOn = resolve));
+  await page.route('**/api/projects/*/invites', async (route) => {
+    if (route.request().method() === 'POST') await slow;
+    await route.continue();
+  });
+  await page.goto('/');
+  await choose(page, project, 'Share…');
+  const box = page.getByRole('dialog');
+  const field = box.getByLabel('Email address');
+  const [eve, fay] = [newAddress('Eve'), newAddress('Fay')];
+  await field.fill(eve);
+  await field.press('Enter');
+  await expect(box.getByRole('button', { name: 'One moment…' })).toBeVisible();
+  await field.fill(fay);
+  goOn();
+  await expect(box.getByLabel(`Invitation link for ${eve}`)).toBeVisible();
+  await expect(field).toHaveValue(fay);
+  await field.press('Enter');
+  await expect(box.getByLabel(`Invitation link for ${fay}`)).toBeVisible();
+  await expect(field).toHaveValue('');
+});
+
+test('a question in the Share window goes with the right to ask it', async ({ owner, project, somebody }) => {
+  const [cleo, dov] = [await somebody('Cleo'), await somebody('Dov')];
+  const giveHer = async (role: string) => expect(await owner.patch(`/api/projects/${project.id}/members/${cleo.id}`, { data: { role } })).toBeOK();
+  await changePerson(owner, cleo.id, { standing: 'team' });
+  await giveHer('owner');
+  await cleo.page.goto('/');
+  await choose(cleo.page, project, 'Share…');
+  const box = cleo.page.getByRole('dialog');
+  await box.getByLabel('Role for Dov').selectOption('reader');
+  await giveHer('commenter');
+  await box.getByRole('button', { name: 'Change to Reader' }).click();
+  await expect(box.getByRole('alert')).toHaveText('Your role does not allow that.');
+  await expect(box.getByRole('group', { name: 'Question' })).toHaveCount(0);
+  await expect(box).toContainText('Only Owners can invite people and change roles');
+  expect((await (await dov.api.get(`/api/projects/${project.id}`)).json()).project.myRole).toBe('writer');
+});
+
+test('the list of projects says nothing when it cannot be loaded anew, as long as it has one to show', async ({ arrive, project }) => {
+  const { page } = await arrive(OLIVE);
+  const away = () => page.route('**/api/projects', (route) => route.abort('internetdisconnected'));
+  await page.goto('/');
+  const card = page.getByRole('article', { name: project.title });
+  await expect(card).toBeVisible();
+  await away();
+  let failed = 0;
+  page.on('requestfailed', (request) => void (failed += Number(request.url().endsWith('/api/projects'))));
+  await expect(async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect.poll(() => failed, { timeout: 500 }).toBeGreaterThan(0);
+  }).toPass();
+  await expect(card).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  // But whoever has nothing yet is told.
+  await page.reload();
+  await expect(page.getByRole('alert')).toHaveText('Writers Room cannot be reached right now.');
+  await page.unroute('**/api/projects');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(card).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('the link of an invitation goes from the window when somebody else withdraws it', async ({ arrive, owner, project }) => {
@@ -121,9 +187,11 @@ test('the list of projects goes with the times: another role, removed, archived,
   await choose(page, project, 'Leave…');
   await page.getByRole('dialog').getByRole('button', { name: 'Leave' }).click();
   await expect(page.getByRole('dialog', { name: project.title }).getByRole('alert')).toHaveText('You are not in this project any more.');
-  await page.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Close' }).press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(card).toHaveCount(0);
+  // Whoever does this with the keyboard was on the card that has gone.
+  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeFocused();
 
   await archive(owner, other.id);
   await comeBack(page, page.getByText('Your project is archived.'));
@@ -190,12 +258,19 @@ test('two administrators at once: an address and an account that have changed si
   await post(owner, `/people/${cleo.id}/close`, {});
   await card.getByRole('button', { name: 'Link for a new password' }).click();
   await card.getByRole('button', { name: 'Make the link' }).click();
-  await expect(page.getByRole('alert')).toHaveText('This account is closed. Open it first.');
+  await expect(page.getByRole('alert')).toHaveText('The account of Cleo is closed. Open it first.');
   await expect(page.getByRole('alert')).toBeInViewport();
   const closed = page.getByRole('region', { name: 'Closed accounts' }).getByRole('article').filter({ hasText: right });
-  await closed.getByRole('button', { name: 'Open again' }).click();
+  await closed.getByRole('button', { name: 'Open again' }).press('Enter');
   await expect(card).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
+  const top = page.locator(':focus').getByRole('status');
+  await expect(top).toHaveText('The account of Cleo is open again.');
+  await expect(top).toBeInViewport();
+  await card.getByRole('button', { name: 'Close account' }).press('Enter');
+  await page.getByRole('dialog').getByRole('button', { name: 'Close account' }).press('Enter');
+  await expect(top).toHaveText('The account of Cleo is closed. It stands at the end of this page now.');
+  await expect(closed).toBeVisible();
 });
 
 test('whoever takes over a project without an Owner is told so, and gets there', async ({ arrive, owner, somebody }) => {
@@ -267,6 +342,8 @@ test('a new address: what the links say when something has come in between', asy
   };
   const old = await change(newAddress('Leonew'));
   // A new password ends that, and the page does not go on speaking of an email.
+  await address.getByRole('button', { name: 'Change address' }).click();
+  await address.getByLabel('New address').fill('half@typed');
   const password = page.getByRole('region', { name: 'Password' });
   await password.getByLabel('Present password').fill(PASSWORD);
   await password.getByLabel('New password').fill(PASSWORD);
@@ -274,6 +351,8 @@ test('a new address: what the links say when something has come in between', asy
   await expect(password).toContainText('You have a new password.');
   await expect(address).not.toContainText('An email is on its way');
   await expect(address).not.toContainText('You want to change it');
+  await expect(address.getByLabel('New address')).toHaveValue('half@typed');
+  await address.getByRole('button', { name: 'Cancel' }).click();
 
   // Somebody makes an account with the address that he wanted before he opens the link.
   const wanted = newAddress('Leonew');
@@ -287,7 +366,7 @@ test('a new address: what the links say when something has come in between', asy
   await expect(page.getByRole('main')).toContainText(`You sign in with ${leo.email}, as before.`);
   await expect(page.getByRole('button', { name: 'Sign out and use the other account' })).toHaveCount(0);
   await page.goto(old);
-  await expect(page.getByRole('main')).toContainText('or your password was changed since');
+  await expect(page.getByRole('main')).toContainText('or something about your address or your password has changed since');
 
   const elsewhere = (await arrive()).page;
   await elsewhere.goto(link);

@@ -274,6 +274,30 @@ test('signing out leaves no script in the browser, unless it does not work', asy
   await expect.poll(() => hasCopy(page, project)).toBe(false);
 });
 
+for (const twice of [true, false]) {
+  test(`signing out leaves no script when it has worked but no answer came, ${twice ? 'and somebody tries it again' : 'also when nobody tries it again'}`, async ({ room, newcomer }) => {
+    const { project } = await room();
+    const { page } = await newcomer('Cleo', project);
+    await expect.poll(() => hasCopy(page, project)).toBe(true);
+    await page.goto('/');
+    await expect(projects(page)).toBeVisible();
+    await page.route(
+      '**/api/auth/sign-out',
+      async (route) => {
+        await route.fetch();
+        await route.abort('connectionreset');
+      },
+      { times: 1 },
+    );
+    await menu(page, 'Sign out');
+    await expect(page.getByRole('alert')).toContainText('You are still signed in');
+    if (twice) await menu(page, 'Sign out');
+    // The page asks for something every few seconds, and so it hears that nobody is signed in any more.
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => hasCopy(page, project)).toBe(false);
+  });
+}
+
 test('whoever signs in again over a script has a copy of it in the browser again', async ({ room, newcomer }) => {
   const { project, olive } = await room();
   const cleo = await newcomer('Cleo', project);

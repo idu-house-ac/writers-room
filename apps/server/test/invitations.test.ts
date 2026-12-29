@@ -135,6 +135,17 @@ describe('a link', () => {
     expect((await join(tokenOf(link), { as: person.id }, person)).json().error.code).toBe('used');
   });
 
+  it('that has been used is over for as long as the account of whoever joined is closed', async () => {
+    const person = await someone();
+    const { link } = (await inviting(person.email)).json();
+    await join(tokenOf(link), { as: person.id }, person);
+    await ctx.db.query('update users set closed_at = now() where id = $1', [person.id]);
+    await call('PATCH', `/projects/${project.id}`, owner, { title: 'Secret' });
+    expect(await preview(tokenOf(link))).toMatchObject({ state: 'ended', project: null });
+    await ctx.db.query('update users set closed_at = null where id = $1', [person.id]);
+    expect(await preview(tokenOf(link))).toMatchObject({ state: 'used', project: { title: 'Secret' } });
+  });
+
   it('that has ended still brings somebody to the project who is in it', async () => {
     const person = await someone();
     const { link: first } = (await inviting(person.email)).json();
@@ -292,11 +303,20 @@ describe('who may invite, and as what', () => {
     const { link, invites } = (await inviting('eve@example.com')).json();
     const cookie = cookieFrom(await join(tokenOf(link), { name: 'Eve', password: 'blue teapot' }));
     const res = await withdrawing(invites[0].id);
-    expect([res.statusCode, res.json().error]).toEqual([409, { code: 'already_joined', message: 'Eve has joined with this invitation already. To take that back, remove them from the project.' }]);
+    expect([res.statusCode, res.json().error]).toEqual([409, { code: 'already_joined', message: 'Eve is in this project already. To take that back, remove them from the project.' }]);
     const { user } = (await call('GET', '/auth/me', { cookie })).json();
     await call('DELETE', `/projects/${project.id}/members/${user.id}`, owner);
     // Nobody is in with it any more, so that is as good as withdrawn.
     expect((await withdrawing(invites[0].id)).statusCode).toBe(200);
+  });
+
+  it('withdrawing one says the same when they came in with another one, for their other address', async () => {
+    const person = await someone();
+    const { invites } = (await inviting(person.email)).json();
+    const { link } = (await inviting('person@work.example')).json();
+    await join(tokenOf(link), { as: person.id }, person);
+    const res = await withdrawing(invites[0].id);
+    expect([res.statusCode, res.json().error]).toEqual([409, { code: 'already_joined', message: `${person.name} is in this project already. To take that back, remove them from the project.` }]);
   });
 
   it('withdrawing and declining it are seen at once by whoever has Share open', async () => {

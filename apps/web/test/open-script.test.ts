@@ -1136,15 +1136,23 @@ describe('the copy in this browser', () => {
       await until(() => page.status() === 'saved');
       await signOut(page);
       office.storing = false;
+      const goOn = lastPersonIsStillHere();
       signIn(page);
       await until(() => sockets.size);
       page.write('Rain.');
+      await pause(300);
+      expect([page.state.kept, await copies()]).toEqual([false, 0]);
+      goOn();
       await until(() => page.state.kept);
-      await until(async () => (await waiting('ann')).length);
+      await pause(100);
+      expect(await waiting('ann')).toEqual([PROJECT]);
       await until(() => office.marks.at(-1)! > 0);
       office.say({ type: 'saved', upTo: office.marks.at(-1)! });
       await until(() => page.status() === 'saved');
       await until(async () => !(await waiting('ann')).length);
+      // The lock says that a page still has words of its own. The one of the copy before must not stay behind either.
+      const { held = [] } = await navigator.locks.query();
+      expect(held.map(({ name }) => name).filter((name) => name!.startsWith('pending-'))).toEqual([]);
     });
 
     it('what another tab of theirs has left in the meantime is sent', async () => {

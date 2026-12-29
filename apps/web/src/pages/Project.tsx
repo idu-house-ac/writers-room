@@ -184,6 +184,7 @@ function OpenProject(props: {
 
   /** Who is in the project, their roles and its title. An older answer does not replace a newer one. */
   const asked = useRef(0);
+  const halfWritten = useRef('');
   const refresh = useCallback(() => {
     const turn = ++asked.current;
     loadProject(project.id).then((p) => turn === asked.current && onProject(() => p), console.error);
@@ -229,7 +230,10 @@ function OpenProject(props: {
       }
       // The page must not go on showing what nobody else has. Opened anew, it says what this browser holds back,
       // and that goes in as soon as this person may edit again.
-      if (lost || (can(role, 'edit') && script.withoutCopy)) reopen.current();
+      if (lost || (can(role, 'edit') && script.withoutCopy)) {
+        if (halfWritten.current) tell({ text: 'You were writing a comment. Copy it if you want to keep it.', words: halfWritten.current });
+        reopen.current();
+      }
     };
     const stop = script.onLive((message) => message.type === 'role' && onRole(message.role));
     // The server may have said it before anybody listened.
@@ -296,6 +300,7 @@ function OpenProject(props: {
         script={script}
         onProjectChange={(p) => onProject(() => p)}
         onLeft={onLeft}
+        halfWritten={halfWritten}
         notices={notices}
         onNoticeClose={(notice) => onNotices((list) => list.filter((n) => n !== notice))}
       />

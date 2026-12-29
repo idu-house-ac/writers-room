@@ -83,11 +83,11 @@ export function ConfirmEmailPage() {
     case 'dead':
       return (
         <AuthCard title="This link does not work any more">
-          <p>It has been used, it is too old, there is a newer one, or your password was changed since.</p>
+          <p>It has been used, it is too old, there is a newer one, or something about your address or your password has changed since.</p>
           <p>
             {user.emailConfirmed ? (
               <>
-                The address of your account is <b>{user.email}</b>, and it is confirmed.
+                The address of your account is <b>{user.email}</b>, and it is confirmed. If you want to change it, you can get a new link on the page <Link to="/account">Account</Link>.
               </>
             ) : (
               <>

@@ -50,6 +50,8 @@ export function CommentsPanel(props: {
   onApply: (thread: CommentThread | null, removedId?: string) => void;
   draft: Anchors | null;
   onDraftDone: () => void;
+  /** Always holds what is half-written here, for whoever has to close this panel. */
+  halfWritten: { current: string };
   onClose: () => void;
 }) {
   const { project, editor, threads, activeId, draft } = props;
@@ -157,8 +159,12 @@ export function CommentsPanel(props: {
       props.onApply(r.thread, t.id);
     });
 
-  /** What somebody was writing when they got a role in which they may not comment. */
-  const unsent = canComment ? [] : [draft && composer.text, reply?.text, editing?.text].filter((text) => text?.trim());
+  const unsent = [draft && composer.text, reply?.text, editing?.text].filter((text) => text?.trim()).join('\n\n');
+  const { halfWritten } = props;
+  useEffect(() => {
+    halfWritten.current = unsent;
+    return () => void (halfWritten.current = '');
+  }, [halfWritten, unsent]);
 
   const counts = { open: threads.filter((t) => t.status === 'open').length, resolved: threads.filter((t) => t.status === 'resolved').length };
 
@@ -186,10 +192,10 @@ export function CommentsPanel(props: {
       {props.failed && <p className="small muted" style={{ padding: '0 12px 8px' }}>Comments could not be loaded just now. Trying again…</p>}
 
       <div className="comments-list">
-        {unsent.length > 0 && (
+        {unsent && !canComment && (
           <div className="thread composing">
             <p className="small">You can no longer comment here. Copy this if you want to keep it.</p>
-            <Words text={unsent.join('\n\n')} />
+            <Words text={unsent} />
           </div>
         )}
         {draft && canComment && (

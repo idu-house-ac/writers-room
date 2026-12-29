@@ -80,7 +80,7 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post('/auth/forgot-password', strictLimit, async (request) => {
     const { email } = parseBody(z.object({ email: emailSchema }), request.body);
     // Asked for every address, and nothing that these emails themselves have led to counts: only addresses with an account cause one.
-    const mail = !ctx.post.on ? 'off' : (await ctx.post.works()) && (await ctx.post.trouble('password')) === null ? 'on' : 'trouble';
+    const mail = !ctx.post.on ? 'off' : (await ctx.post.works()) && (await ctx.post.trouble('password', 1)) === null ? 'on' : 'trouble';
     ctx.post.later(() => helpWithPassword(email));
     return { mail };
   });
@@ -119,8 +119,6 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!id) throw accountClosed();
       return id;
     });
-    // The wrong passwords were for the one before.
-    ctx.door.forget(user);
     await ctx.live.recheck({ userId: user.id });
     await letIn(request, reply, user.id, sessionId);
     return { user: toCurrentUser(ctx, user) };

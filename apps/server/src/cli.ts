@@ -16,6 +16,7 @@ import { assertNotNewer, skipUnconverted } from './convert';
 import { createDb, migrate, withTransaction, type Db } from './db';
 import { MailError, SmtpMailer, testEmail } from './mail';
 import { HttpError, parseBody } from './errors';
+import { notify } from './notify';
 import { changeStanding, endLinks, openAccount } from './people';
 import { createUser, emailSchema, findUserByEmail, holdPeople, nameSchema, type UserRow } from './users';
 
@@ -73,6 +74,8 @@ async function run(db: Db, command: string | undefined, { email, name, password,
       await withTransaction(db, async (tx) => {
         await holdPeople(tx, 'change');
         await changeStanding(tx, user, to);
+        // They hear of it, as they do when it is done on the page. And taking back an update that was cut off sees by it that something was changed.
+        if (user.standing !== to) await notify(tx, [user.id], 'standing', { actor: { id: '', name: 'Somebody with access to the server' }, standing: to });
       });
       return `${user.email}: ${STANDING_LABELS[to]}.${stillClosed(user)}`;
     }

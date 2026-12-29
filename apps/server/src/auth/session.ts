@@ -45,7 +45,7 @@ export async function createSession(db: Queryable, userId: string, passwordHash:
   const id = randomToken(32);
   const { rowCount } = await db.query(
     `insert into sessions (id, user_id, expires_at)
-     select $1, id, now() + ($3 || ' days')::interval from users where id = $2 and closed_at is null and ($4::text is null or password_hash = $4) for share`,
+     select $1, id, now() + ($3 || ' days')::interval from users where id = $2 and closed_at is null and ($4::text is null or password_hash = $4) for no key update`,
     [id, userId, String(SESSION_DAYS), passwordHash],
   );
   if (!rowCount) return null;

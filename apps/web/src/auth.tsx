@@ -163,9 +163,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [notSignedOut]);
 
+  /** What is to be done once nobody is signed in any more. Signing out can also have worked without an answer: then this page finds it out later. */
+  const clearUps = useRef<(() => Promise<void>)[]>([]);
+  useEffect(() => {
+    if (user === null) for (const clearUp of clearUps.current.splice(0)) void clearUp();
+  }, [user]);
+
   const signIn = useCallback(
     async (email: string, password: string) => {
       const r = await api<{ user: CurrentUser }>('/auth/sign-in', { method: 'POST', body: { email, password } });
+      clearUps.current = [];
       if (mayGoTo(r.user, now.current)) arrive(r.user);
       tellOthers();
       return r.user;
@@ -179,13 +186,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const ask = (behind: Behind) => new Promise<boolean>((answer) => setAsking({ behind, answer })).finally(() => setAsking(null));
       const clearUp = now.current ? await readyToLeave(now.current.id, ask) : async () => undefined;
       if (!clearUp) return false;
+      clearUps.current.push(clearUp);
       try {
         await api('/auth/sign-out', { method: 'POST' });
       } catch {
         setNotSignedOut((n) => n + 1);
         return false;
       }
-      void clearUp();
       setNotSignedOut(0);
       setUser(null);
       setLeft(then);

@@ -50,6 +50,42 @@ describe('an email', () => {
     vi.useRealTimers();
   });
 
+  it('counts when the mail server takes it after all, but later than anybody waits: otherwise a slow one would have no limits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let end!: { take: () => void; refuse: (error: Error) => void };
+    const slow = () => new Promise<void>((take, refuse) => (end = { take, refuse }));
+    const send = vi.spyOn(mailer, 'send');
+    const late = async () => {
+      send.mockImplementationOnce(slow);
+      const calls = send.mock.calls.length;
+      const sending = post.send('password', message);
+      while (send.mock.calls.length === calls) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await sending).toBe('failed');
+    };
+    const { toAddress } = MAIL_LIMITS.password;
+    try {
+      for (let i = 0; i < toAddress!; i++) {
+        await late();
+        // Nobody knows yet.
+        expect((await noted()).at(-1)).toMatchObject({ result: null });
+        end.take();
+        // The clock must not jump again before this is written.
+        await expect.poll(async () => (await noted()).at(-1)!.result).toBe('sent');
+      }
+      expect((await noted()).map(({ result }) => result)).toEqual(Array(toAddress).fill('sent'));
+      expect(await post.send('password', message)).toBe('limit');
+
+      await db.query('delete from sent_mail');
+      await late();
+      end.refuse(new Error('Too busy.'));
+      await expect.poll(noted).toMatchObject([{ result: 'failed', problem: 'Too busy.' }]);
+    } finally {
+      send.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('is not sent without a mail server, and that is no trouble', async () => {
     mailer.on = false;
     expect(await post.send('password', message)).toBe('off');
@@ -80,6 +116,14 @@ describe('trouble', () => {
     mailer.trouble = null;
     await post.send('password', message);
     expect([await post.trouble(), await post.trouble('password')]).toEqual([null, 'down']);
+  });
+
+  it('can be asked for the last hour alone: one full mailbox yesterday says nothing about now', async () => {
+    mailer.trouble = new Error('Mailbox full.');
+    await post.send('invite', message, sender);
+    expect(await post.trouble('password', 1)).toBe('Mailbox full.');
+    await db.query(`update sent_mail set sent_at = now() - interval '2 hours'`);
+    expect([await post.trouble('password', 1), await post.trouble('password')]).toEqual([null, 'Mailbox full.']);
   });
 });
 

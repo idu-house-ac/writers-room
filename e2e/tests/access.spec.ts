@@ -72,6 +72,23 @@ test('somebody who becomes a reader while offline sees the script as it is, and 
   await Promise.all([ben.reads(expected), olive.reads(expected)]);
 });
 
+test('a comment that somebody was writing can also be copied when the script is opened anew for their other role', async ({ room }) => {
+  const { olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
+  await ben.click('Rain. Tomas drags');
+  await ben.disconnect();
+  await ben.type(' He wrote this on a train.');
+  await expect(ben.status).toHaveText('Offline, changes saved locally');
+  await ben.select('Twelve');
+  await ben.page.getByRole('button', { name: 'Comment', exact: true }).last().click();
+  await ben.page.getByRole('complementary', { name: 'Comments' }).getByLabel('Comment', { exact: true }).fill('Why twelve?');
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  await giveRole(olive.page, 'Ben', 'commenter');
+  ben.reconnect();
+  const notice = ben.page.locator('.editor-notice').filter({ hasText: 'You were writing a comment. Copy it if you want to keep it.' });
+  await expect(notice.getByLabel('Your last words')).toHaveValue('Why twelve?');
+  await ben.reads(SCRIPT);
+});
+
 test('somebody who was a reader for a moment writes on, and their words survive as before', async ({ room }) => {
   const { project, olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
   await olive.page.getByRole('button', { name: 'Share' }).click();

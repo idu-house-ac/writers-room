@@ -53,5 +53,10 @@ it('accounts can be looked after from the server’s own command line', async ()
   expect(await cli('set-standing', '--email', 'ada@example.com', '--standing', 'guest')).toBe('ada@example.com: Guest. But the account is closed. The command open-account opens it again.');
   expect(await cli('open-account', '--email', 'ada@example.com')).toBe('The account ada@example.com is open.');
   expect(await cli('set-standing', '--email', 'ada@example.com', '--standing', 'admin')).toBe('ada@example.com: Administrator.');
+  expect(await cli('set-standing', '--email', 'ada@example.com', '--standing', 'admin')).toBe('ada@example.com: Administrator.');
   expect((await db.query(`select standing, closed_at from users where email = 'ada@example.com'`)).rows).toEqual([{ standing: 'admin', closed_at: null }]);
+  // She hears of it each time that something has changed.
+  expect((await db.query('select type, payload from notifications order by created_at')).rows).toEqual(
+    ['guest', 'admin'].map((standing) => ({ type: 'standing', payload: { actor: { id: '', name: 'Somebody with access to the server' }, standing } })),
+  );
 }, 60_000);

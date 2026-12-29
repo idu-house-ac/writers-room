@@ -73,6 +73,7 @@ export function EditorScreen(props: {
   onProjectChange: (p: ProjectDetail) => void;
   /** This person has left the project. */
   onLeft: () => void;
+  halfWritten: { current: string };
   notices: readonly Notice[];
   onNoticeClose: (notice: Notice) => void;
 }) {
@@ -462,6 +463,7 @@ export function EditorScreen(props: {
             onApply={comments.apply}
             draft={draft}
             onDraftDone={() => setDraft(null)}
+            halfWritten={props.halfWritten}
             onClose={() => {
               setCommentsOpen(false);
               setDraft(null);

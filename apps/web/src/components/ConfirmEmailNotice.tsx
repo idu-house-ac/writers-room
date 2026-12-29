@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { NO_NAME, type CurrentUser, type MailResult } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { confirmAnswer, type Answer } from '../lib/accountWords';
+import { focusAgain } from '../lib/focus';
 
 const NOT_NOW = 'wr-not-now';
 
@@ -91,9 +92,16 @@ function NameForm() {
 export function ConfirmEmailNotice({ butAddress = false }: { butAddress?: boolean }) {
   const { user } = useAuth();
   const [away, setAway] = useState(putAway);
-  if (!user) return null;
-  const about = user.name === NO_NAME ? 'name' : user.askToConfirm && !butAddress ? 'address' : null;
-  if (!about || away.includes(`${about}:${user.id}`)) return null;
+  const missing = user?.name === NO_NAME ? 'name' : user?.askToConfirm && !butAddress ? 'address' : null;
+  const about = user && missing && !away.includes(`${missing}:${user.id}`) ? missing : null;
+  // When it goes away, the keyboard goes to the next one, or to the headline of the page.
+  const section = useRef<HTMLElement>(null);
+  const last = useRef(about);
+  useEffect(() => {
+    if (last.current && last.current !== about) focusAgain(section.current, document.querySelector('main h1'));
+    last.current = about;
+  }, [about]);
+  if (!user || !about) return null;
 
   const close = () => {
     const next = [...away, `${about}:${user.id}`];
@@ -106,7 +114,7 @@ export function ConfirmEmailNotice({ butAddress = false }: { butAddress?: boolea
   };
 
   return (
-    <section className="notice account-notice" aria-label={about === 'name' ? 'Your name' : 'Your email address'}>
+    <section className="notice account-notice" ref={section} tabIndex={-1} aria-label={about === 'name' ? 'Your name' : 'Your email address'}>
       <div className="grow account-ask">
         {about === 'name' ? (
           <>

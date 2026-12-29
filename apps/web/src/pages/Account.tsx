@@ -55,7 +55,7 @@ export function AccountPage() {
         )}
         <div className="stack" style={{ gap: 16 }}>
           <Name user={user} />
-          <Address key={passwords} user={user} details={details} onChange={load} />
+          <Address passwords={passwords} user={user} details={details} onChange={load} />
           <Password
             user={user}
             onChange={() => {
@@ -112,12 +112,13 @@ function Name({ user }: { user: CurrentUser }) {
   );
 }
 
-function Address({ user, details, onChange }: { user: CurrentUser; details: AccountDetails | null; onChange: () => Promise<void> }) {
+function Address({ passwords, user, details, onChange }: { passwords: number; user: CurrentUser; details: AccountDetails | null; onChange: () => Promise<void> }) {
   const [changing, setChanging] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const { busy, error, done, act, clear } = useAct();
   const sends = details?.sendsEmail;
+  useEffect(() => clear(), [passwords, clear]);
 
   function change(e: FormEvent) {
     e.preventDefault();
@@ -144,7 +145,7 @@ function Address({ user, details, onChange }: { user: CurrentUser; details: Acco
       {!user.emailConfirmed && sends && (
         <>
           <p>When you confirm that it is yours, you can get a new password by email if you ever forget yours.</p>
-          <ConfirmEmailButton label="Send me a link to confirm it" className="btn" />
+          <ConfirmEmailButton key={passwords} label="Send me a link to confirm it" className="btn" />
         </>
       )}
 

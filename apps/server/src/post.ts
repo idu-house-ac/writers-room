@@ -23,10 +23,13 @@ export const MAIL_LIMITS: Record<MailKind, { bySender?: number; toAddress?: numb
   note: { hours: 1 },
 };
 
+/** It was we who did not want to wait any longer. The mail server may well take the email after all. */
+class Late extends Error {}
+
 const inTime = <T>(work: Promise<T>): Promise<T> => {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`The mail server has not taken the email within ${PATIENCE_MS / 1000} seconds.`)), PATIENCE_MS);
+    timer = setTimeout(() => reject(new Late(`The mail server has not taken the email within ${PATIENCE_MS / 1000} seconds.`)), PATIENCE_MS);
   });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 };
@@ -67,20 +70,25 @@ export class Post {
     }
     const id = await this.note(kind, message.to, sender);
     if (id === null) return 'limit';
-    let result: MailResult = 'sent';
-    let problem: string | null = null;
+    const became = async (result: MailResult, problem: string | null = null): Promise<MailResult> => {
+      await this.db.query('update sent_mail set result = $2, problem = $3 where id = $1', [id, result, problem]).catch(() => undefined);
+      return result;
+    };
+    const failed = (error: unknown) => became(error instanceof MailError && error.noSuchMailbox ? 'refused' : 'failed', (error as Error).message);
+    const sending = this.mailer.send(message);
     try {
-      await inTime(this.mailer.send(message));
+      await inTime(sending);
+      return await became('sent');
     } catch (error) {
-      problem = (error as Error).message;
-      result = error instanceof MailError && error.noSuchMailbox ? 'refused' : 'failed';
-      this.log(`An email (${kind}) could not be sent. ${problem}`);
+      this.log(`An email (${kind}) could not be sent. ${(error as Error).message}`);
+      if (!(error instanceof Late)) return failed(error);
+      // It counts until we know: an email that arrives late is one, too.
+      void sending.then(() => became('sent'), failed);
+      return 'failed';
     }
-    await this.db.query('update sent_mail set result = $2, problem = $3 where id = $1', [id, result, problem]).catch(() => undefined);
-    return result;
   }
 
-  /** The number under which this one is noted; null when there have been too many. One that did not get out does not count. */
+  /** The number under which this one is noted; null when there have been too many. One that failed because of the mail server does not count. One to an address that does not exist does. */
   private note(kind: MailKind, to: string, sender: string | null): Promise<string | null> {
     const { bySender = null, toAddress = null, hours } = MAIL_LIMITS[kind];
     return withTransaction(this.db, async (tx) => {
@@ -99,12 +107,12 @@ export class Post {
     });
   }
 
-  /** Why the last email of today did not go out, when that was not the fault of its address; null when it did. `besides`: not one of these. */
-  async trouble(besides: MailKind | null = null): Promise<string | null> {
+  /** Why the last email of these hours did not go out, when that was not the fault of its address; null when it did. `besides`: not one of these. */
+  async trouble(besides: MailKind | null = null, hours = 24): Promise<string | null> {
     if (!this.on) return null;
     const { rows } = await this.db.query<{ problem: string | null }>(
-      `select problem from sent_mail where result in ('sent', 'failed') and kind is distinct from $1 and sent_at > now() - interval '1 day' order by sent_at desc limit 1`,
-      [besides],
+      `select problem from sent_mail where result in ('sent', 'failed') and kind is distinct from $1 and sent_at > now() - make_interval(hours => $2) order by sent_at desc limit 1`,
+      [besides, hours],
     );
     return rows[0]?.problem ?? null;
   }

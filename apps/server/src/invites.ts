@@ -149,13 +149,13 @@ export async function withdraw(ctx: AppContext, projectId: string, inviteId: str
   await withTransaction(ctx.db, async (tx) => {
     await holdMembers(tx, projectId);
     if (await endInvite(tx, projectId, inviteId, 'revoked_at')) return;
-    // Whoever withdraws it believes that nobody gets in with it.
+    // Whoever withdraws it believes that this person does not get in, with this invitation or with another one.
     const { rows } = await tx.query<{ name: string }>(
-      `select u.name from invites i join project_members m on m.project_id = i.project_id and m.user_id = i.accepted_by join users u on u.id = m.user_id
-        where i.id = $1 and i.project_id = $2`,
+      `select u.name from invites i join users u on u.id = i.accepted_by or u.email = i.email join project_members m on m.project_id = i.project_id and m.user_id = u.id
+        where i.id = $1 and i.project_id = $2 limit 1`,
       [inviteId, projectId],
     );
-    if (rows[0]) throw conflict(`${rows[0].name} has joined with this invitation already. To take that back, remove them from the project.`, 'already_joined');
+    if (rows[0]) throw conflict(`${rows[0].name} is in this project already. To take that back, remove them from the project.`, 'already_joined');
   });
   ctx.live.tell(projectId, { type: 'project' });
 }
@@ -198,11 +198,11 @@ interface FoundInvite {
   by_email: boolean;
 }
 
-/** One that was used says so for as long as whoever joined is there. After that it is over, and nobody learns the title from it any more. */
+/** One that was used says so for as long as whoever joined can get in. After that it is over, and nobody learns the title from it any more. */
 export async function findByLink(db: Queryable, token: string): Promise<FoundInvite> {
   const { rows } = await db.query<FoundInvite>(
     `select i.id, i.email, i.role, i.project_id, p.title as project_title, u.name as inviter_name, l.by_email,
-            case when exists (select from project_members m where m.project_id = i.project_id and m.user_id = i.accepted_by) then 'used'
+            case when exists (select from project_members m join users j on j.id = m.user_id and j.closed_at is null where m.project_id = i.project_id and j.id = i.accepted_by) then 'used'
                  when not (${OPEN('i')}) then 'ended' when l.expires_at <= now() then 'expired' else 'open' end as state
        from invite_links l join invites i on i.id = l.invite_id
        join projects p on p.id = i.project_id join users u on u.id = l.created_by

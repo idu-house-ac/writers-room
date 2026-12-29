@@ -74,7 +74,7 @@ export const join = (api: APIRequestContext, link: string, as: { name: string; p
   post<{ user: { id: string; email: string } }>(api, `/auth/invites/${link.split('/').pop()}/accept`, as);
 
 /** What an administrator can change on the page People. */
-export async function changePerson(admin: APIRequestContext, person: string, change: { standing?: 'guest' | 'team'; confirm?: string }): Promise<void> {
+export async function changePerson(admin: APIRequestContext, person: string, change: { standing?: 'guest' | 'team' | 'admin'; email?: string; confirm?: string }): Promise<void> {
   const response = await admin.patch(`/api/people/${person}`, { data: change });
   if (!response.ok()) throw new Error(`${response.status()} ${await response.text()}`);
 }

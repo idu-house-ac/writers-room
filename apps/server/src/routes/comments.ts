@@ -7,7 +7,7 @@ import type { Queryable } from '../db';
 import { forbidden, notFound, parseBody } from '../errors';
 import { requireUser } from '../plugins/auth';
 import { requireAction } from '../permissions';
-import { notify } from '../notify';
+import { MAY_READ, notify } from '../notify';
 import { userJson } from '../users';
 
 const bodySchema = z.string('Write something first.').trim().min(1, 'Write something first.').max(5000, 'A comment has room for 5,000 characters. Split this one.');
@@ -72,6 +72,9 @@ async function validMentions(db: Queryable, projectId: string, authorId: string,
   return rows.map((r) => r.user_id);
 }
 
+/** How a comment begins, for the bell. Never half an emoji: the database does not take that. */
+const excerpt = (body: string) => [...body].slice(0, 140).join('');
+
 /** Tell everyone who has the script open that comments changed, so panels refresh at once. */
 const broadcast = (ctx: AppContext, projectId: string) => ctx.live.tell(projectId, { type: 'comments' });
 
@@ -103,7 +106,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
       projectTitle: pr[0]?.title ?? '',
       threadId,
       actor: { id: user.id, name: user.name },
-      excerpt: body.body.slice(0, 140),
+      excerpt: excerpt(body.body),
     });
     broadcast(ctx, request.params.id);
     ctx.live.commented(request.params.id, threadId);
@@ -125,7 +128,7 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
       projectTitle: pr[0]?.title ?? '',
       threadId: thread.id,
       actor: { id: user.id, name: user.name },
-      excerpt: body.body.slice(0, 140),
+      excerpt: excerpt(body.body),
     };
     await notify(ctx.db, mentions, 'mention', payload);
     // Everyone who took part in the thread hears about the reply, unless they were just mentioned.
@@ -202,10 +205,10 @@ export async function commentRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get('/notifications', async (request) => {
     const user = requireUser(request);
     const { rows } = await ctx.db.query<{ id: string; type: NotificationType; payload: NotificationPayload; read_at: Date | null; created_at: Date }>(
-      'select id, type, payload, read_at, created_at from notifications where user_id = $1 order by created_at desc limit 50',
+      `select id, type, payload, read_at, created_at from notifications where user_id = $1 and ${MAY_READ} order by created_at desc limit 50`,
       [user.id],
     );
-    const { rows: unread } = await ctx.db.query<{ n: string }>('select count(*)::text as n from notifications where user_id = $1 and read_at is null', [user.id]);
+    const { rows: unread } = await ctx.db.query<{ n: string }>(`select count(*)::text as n from notifications where user_id = $1 and read_at is null and ${MAY_READ}`, [user.id]);
     const notifications: Notification[] = rows.map((r) => ({
       id: r.id,
       type: r.type,

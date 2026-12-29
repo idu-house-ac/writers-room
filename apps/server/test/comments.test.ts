@@ -76,6 +76,31 @@ describe('comment threads', () => {
     await ctx.db.query('delete from comment_threads where id = $1', [thread.id]);
   });
 
+  it('what somebody was told in the project and has not read yet is gone when they are', async () => {
+    const former = await makeUser(ctx, 'removed@example.com', 'Removed');
+    await addMember(ctx, projectId, former.id, 'commenter');
+    const { thread } = (await post(`/api/projects/${projectId}/comments`, writer.cookie, { ...anchor, body: 'The killer is the gardener. @Removed', mentions: [former.id] })).json();
+    const bell = async () => {
+      const { notifications, unread } = (await get('/api/notifications', former.cookie)).json();
+      return [unread, notifications.map(({ type }: { type: string }) => type)];
+    };
+    expect(await bell()).toEqual([1, ['mention']]);
+    await del(`/api/projects/${projectId}/members/${former.id}`, owner.cookie);
+    expect(await bell()).toEqual([1, ['removed']]);
+    await ctx.db.query('delete from comment_threads where id = $1', [thread.id]);
+  });
+
+  it('the bell shows how a comment begins, and never half an emoji', async () => {
+    const body = `${'x'.repeat(139)}🎬 and more`;
+    const { statusCode, json } = await post(`/api/projects/${projectId}/comments`, owner.cookie, { ...anchor, body, mentions: [writer.id] });
+    expect(statusCode).toBe(201);
+    const { id } = json().thread;
+    expect((await post(`/api/projects/${projectId}/comments/${id}/replies`, writer.cookie, { body })).statusCode).toBe(201);
+    for (const { cookie } of [writer, owner]) expect((await get('/api/notifications', cookie)).json().notifications[0].payload.excerpt).toBe(`${'x'.repeat(139)}🎬`);
+    await ctx.db.query('delete from comment_threads where id = $1', [id]);
+    await ctx.db.query(`delete from notifications where payload->>'threadId' = $1`, [id]);
+  });
+
   it('marks notifications read', async () => {
     const before = await get('/api/notifications', owner.cookie);
     const id = before.json().notifications[0].id;
@@ -138,6 +163,11 @@ describe('the permissions table, enforced by the server', () => {
     ['reader', true, false, false, false, false],
   ] as const;
 
+  let version: string;
+  beforeAll(async () => {
+    version = (await post(`/api/projects/${projectId}/snapshots`, owner.cookie, { name: 'First draft' })).json().snapshots[0].id;
+  });
+
   for (const [role, canRead, canComment, canEdit, canDuplicate, canManage] of table) {
     it(`${role}: read ${canRead}, comment ${canComment}, edit ${canEdit}, duplicate ${canDuplicate}, manage ${canManage}`, async () => {
       const cookie = { owner, writer, commenter, reader }[role].cookie;
@@ -145,6 +175,8 @@ describe('the permissions table, enforced by the server', () => {
       ok((await get(`/api/projects/${projectId}`, cookie)).statusCode, canRead);
       ok((await get(`/api/projects/${projectId}/comments`, cookie)).statusCode, canRead);
       ok((await get(`/api/projects/${projectId}/snapshots`, cookie)).statusCode, canComment);
+      ok((await get(`/api/projects/${projectId}/snapshots/${version}`, cookie)).statusCode, canComment);
+      ok((await post(`/api/projects/${projectId}/snapshots/${version}/restore`, cookie)).statusCode, canEdit);
       ok((await post(`/api/projects/${projectId}/comments`, cookie, { ...anchor, body: 'hello' })).statusCode, canComment);
       ok((await patch(`/api/projects/${projectId}`, cookie, { title: 'Notes' })).statusCode, canEdit);
       ok((await post(`/api/projects/${projectId}/duplicate`, cookie)).statusCode, canDuplicate);

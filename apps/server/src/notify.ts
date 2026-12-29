@@ -5,6 +5,8 @@ import { OPEN_ADMIN } from './users';
 
 /** What is said in comments is only for those who are in the project, right now. */
 const FOR_MEMBERS: readonly NotificationType[] = ['mention', 'reply'];
+/** The same for those that nobody has looked at yet, in a query for the ones of `$1`. */
+export const MAY_READ = `(type not in ('mention', 'reply') or exists (select from project_members m where m.project_id = (payload->>'projectId')::uuid and m.user_id = $1))`;
 
 export async function notify(db: Queryable, userIds: readonly string[], type: NotificationType, payload: NotificationPayload): Promise<void> {
   if (!userIds.length) return;

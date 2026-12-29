@@ -141,7 +141,7 @@ Since then Writers Room knows who belongs to your team, and who is a guest. **Gu
 3. Make somebody whom you trust the second administrator. Then a forgotten password never needs this server.
 4. If emails are set up, everybody is asked above their projects whether their address is theirs, until they have confirmed it. They click **Send me a link** and open the link in the email. Only then can they get a new password by email.
 
-Readers now see the script and its comments, and no longer the earlier versions or the email addresses of the others.
+Readers now see the script and its comments, and no longer the earlier versions. The email addresses of the others are now only shown to the Owners of a project, and to administrators on the page People.
 
 If you should ever want the version from before back: only by [putting back the backup](backups.md#bringing-back-everything) from before the update, together with the person who looks after the program. It must not simply be undone on GitHub: the old version does not know that an account is closed, and lets that person in again.
 

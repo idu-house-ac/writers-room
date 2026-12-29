@@ -152,7 +152,7 @@ SQL
 # scripts, and adds tables and columns. (Every change of a script changes updated_at of its project.) That an account was closed,
 # an address confirmed or an invitation declined stands in columns that older backups do not have: the update leaves them empty.
 # What somebody is (administrator, team, guest) is given to everybody by the update itself, so it can only be compared if both
-# have it; that an administrator has changed it since then also shows in the message to that person.
+# have it; that it has been changed since then also shows in the message to that person.
 written_since() {
   WRITTEN=unknown
   cat >"$WORK/signs.sql" <<'SQL'
@@ -331,6 +331,15 @@ SQL
 ONLY_COPY='There is no backup file of this one.'
 exists() { [ "$(sql -d "$ADMIN" -c "select 1 from pg_database where datname = '$1'")" = 1 ]; }
 
+# still_signed_out <prepared database>: whoever has been signed out since that backup stays so. If this cannot be found out,
+# everybody signs in anew.
+still_signed_out() {
+  sql -d "$LIVE" -c 'copy (select id from public.sessions) to stdout' |
+    sql -1 -d "$1" -c 'create temp table still (id text)' -c 'copy still from stdin' \
+      -c 'delete from public.sessions s where not exists (select from still where still.id = s.id)' ||
+    detail 'The sessions that have ended since that backup could not be removed from it.'
+}
+
 go_live() {
   case ${1:-} in "$LIVE"_restore_[0-9]*) ;; *) give_up 'go-live needs the name of a prepared database.' ;; esac
   wait_for_db 60 any && write_questions || give_up "$REASON"
@@ -341,6 +350,7 @@ go_live() {
   if [ "${2:-}" = unless-written ]; then
     written_since "$1"
     if [ "$WRITTEN" != no ]; then tell refused "$WRITTEN" && give_up 'Something may have been written since that backup was made.'; fi
+    still_signed_out "$1"
   fi
   is_writers_room "$LIVE"
   case $? in 1) tell usable no ;; 2) tell usable damaged ;; esac # what goes now could not be put live again

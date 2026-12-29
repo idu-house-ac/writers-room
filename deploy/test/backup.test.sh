@@ -379,12 +379,16 @@ sql "insert into invites (email, project_id, role, token_hash, invited_by, expir
 # The stand-in for the app makes nobody an administrator.
 SOMEBODY=$(sql "select '''' || id || '''' from users order by created_at, email limit 1")
 sql "update users set standing = 'admin' where id = $SOMEBODY"
+# What earlier parts have done to accounts would count as well: a backup from before the accounts cannot have it.
+sql 'update users set closed_at = null, email_confirmed_at = null'
 COUNT=$(databases before)
 for from in 'the same version' 'the version before the accounts'; do
   # The columns that came with migration 007, and what they say about everybody.
+  sql "insert into sessions (id, user_id, expires_at) select v, $SOMEBODY, now() + interval '30 days' from unnest(array['laptop', 'phone']) v on conflict do nothing"
   other_backup before.dump "$([ "$from" = 'the same version' ] || echo "alter table users drop column standing, drop column closed_at, drop column email_confirmed_at; alter table invites drop column declined_at")"
   box cp /work/before.dump /backups/before.dump
   PREPARED=$(with_functions 'backup_tool note restore.sh prepare before.dump keep-sessions; echo "${TOLD[database]}"')
+  sql "delete from sessions where id = 'laptop'"
   while IFS='|' read -r what do undo <&3; do
     sql "$do"
     check "$what, compared with $from" is "$(goes_back)" written
@@ -401,6 +405,7 @@ SQL
     sql "update users set standing = 'admin' where id = $SOMEBODY"
   fi
   check "nothing at all, compared with $from: then it may" eval 'is "$(goes_back)" "" && is "$(databases before)" $((COUNT + 1))'
+  check 'and whoever was signed out in the meantime stays so, but nobody else is' is "$(sql "select string_agg(id, ' ') from sessions where id in ('laptop', 'phone')")" phone
   with_functions "backup_tool note restore.sh go-back $(kept)"
   box rm /backups/before.dump
 done

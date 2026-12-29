@@ -23,16 +23,20 @@ export const address = config.use!.baseURL!;
 
 const file = (person: string) => fileURLToPath(new URL(`../results/people/${person}.json`, import.meta.url));
 
+/** Several processes run tests at the same time, and in more than one of them there can be a Cleo. The files are for those whom the setup has made. */
+const kept = new Map<string, SessionCookie[]>();
+
 /** Remember who somebody is signed in as, for the tests that follow. */
 export async function keep(api: APIRequestContext, person: string): Promise<void> {
-  const { cookies } = await api.storageState();
+  const cookies = (await api.storageState()).cookies.map(({ name, value }) => ({ name, value }));
+  kept.set(person, cookies);
   mkdirSync(dirname(file(person)), { recursive: true });
-  writeFileSync(file(person), JSON.stringify(cookies.map(({ name, value }) => ({ name, value }))));
+  writeFileSync(file(person), JSON.stringify(cookies));
 }
 
 /** The session cookie of a person. It is given to a browser by address, because it belongs to exactly one host. */
 export const cookiesOf = (person: string) =>
-  (JSON.parse(readFileSync(file(person), 'utf8')) as SessionCookie[]).map((cookie) => ({
+  (kept.get(person) ?? (JSON.parse(readFileSync(file(person), 'utf8')) as SessionCookie[])).map((cookie) => ({
     ...cookie,
     url: address,
     httpOnly: true,

@@ -159,7 +159,7 @@ export function inviteEmail(opts: { to: string; inviterName: string; projectTitl
   const { inviterName, projectTitle, roleLabel, link } = opts;
   const about = `Use this link within ${opts.expiresInDays} days. After that it still brings you to the sign-in page. Scripts are best read on a computer; the same link works there.`;
   const unexpected = `If you do not know ${inviterName}, ignore this email.`;
-  const text = `${inviterName} invited you to the script "${projectTitle}" in Writers Room, as ${roleLabel}.
+  const text = `${inviterName} invited you to the script "${projectTitle}" in Writers Room, as a ${roleLabel}.
 
 Accept the invitation: ${link}
 
@@ -168,7 +168,7 @@ ${about}
 ${unexpected}`;
   const html = layout(
     'You are invited to a script',
-    `<p>${escapeHtml(inviterName)} invited you to <strong>${escapeHtml(projectTitle)}</strong>, as ${escapeHtml(roleLabel)}.</p>${button(link, 'Accept the invitation')}${small(escapeHtml(about))}${small(escapeHtml(unexpected))}`,
+    `<p>${escapeHtml(inviterName)} invited you to <strong>${escapeHtml(projectTitle)}</strong>, as a ${escapeHtml(roleLabel)}.</p>${button(link, 'Accept the invitation')}${small(escapeHtml(about))}${small(escapeHtml(unexpected))}`,
   );
   return { to: opts.to, subject: `${inviterName} invited you to Writers Room`, text, html, unsent: 'It was an invitation: whoever sent it can copy the link in the Share dialog.' };
 }

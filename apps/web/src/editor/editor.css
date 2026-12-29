@@ -170,7 +170,7 @@
 /* Messages that must not be missed, and the card over a script that is not connected any more */
 .editor-notice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: rgba(224, 176, 74, 0.12); font-size: 13.5px; }
 .editor-notice p { max-width: 900px; padding-top: 5px; }
-.editor-screen .account-notice { margin: 8px 16px; }
+.editor-screen .account-notice { margin: 6px 16px; padding: 4px 6px 4px 12px; font-size: 13.5px; }
 .words { font-family: var(--font-mono); font-size: 13px; resize: vertical; }
 .ended { position: fixed; inset: 0; z-index: 45; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, 0.45); overflow: auto; outline: none; }
 .ended-card { width: 100%; max-width: 440px; padding: 24px; box-shadow: var(--shadow); }

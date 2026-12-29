@@ -85,13 +85,14 @@ function NameForm() {
 
 /**
  * Asks for what is still missing in somebody's account: their name, and that the address is theirs. Nothing when nothing is
- * missing. It can be put away until the browser is opened the next time; `onClose` hears of that.
+ * missing. It can be put away until the browser is opened the next time. `butAddress`: something else on the
+ * page asks for the address already.
  */
-export function ConfirmEmailNotice({ onClose }: { onClose?: () => void }) {
+export function ConfirmEmailNotice({ butAddress = false }: { butAddress?: boolean }) {
   const { user } = useAuth();
   const [away, setAway] = useState(putAway);
   if (!user) return null;
-  const about = user.name === NO_NAME ? 'name' : user.askToConfirm ? 'address' : null;
+  const about = user.name === NO_NAME ? 'name' : user.askToConfirm && !butAddress ? 'address' : null;
   if (!about || away.includes(`${about}:${user.id}`)) return null;
 
   const close = () => {
@@ -102,12 +103,11 @@ export function ConfirmEmailNotice({ onClose }: { onClose?: () => void }) {
     } catch {
       /* then it is away until the page is loaded again */
     }
-    onClose?.();
   };
 
   return (
     <section className="notice account-notice" aria-label={about === 'name' ? 'Your name' : 'Your email address'}>
-      <div className="grow stack" style={{ gap: 8 }}>
+      <div className="grow account-ask">
         {about === 'name' ? (
           <>
             <p>

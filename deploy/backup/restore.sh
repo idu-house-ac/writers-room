@@ -134,12 +134,12 @@ SQL
 }
 
 # end_sessions: whoever signed out or had an access ended since the backup was made must not be signed in again by it.
-# Links for a new password that were sent before then stop working as well, and so do invitations: one of them may have been
-# withdrawn since.
+# Links for a new password and for confirming an address that were sent before then stop working as well, and so do
+# invitations: one of them may have been withdrawn since.
 end_sessions() {
   sql -d "$1" >/dev/null <<'SQL'
 select format('delete from public.%I', table_name) from information_schema.tables
- where table_schema = 'public' and table_name in ('sessions', 'password_resets')
+ where table_schema = 'public' and table_name in ('sessions', 'password_resets', 'email_links')
 \gexec
 select 'update public.invites set revoked_at = now() where revoked_at is null and accepted_at is null'
  where to_regclass('public.invites') is not null
@@ -149,7 +149,8 @@ SQL
 
 # written_since <loaded database>: is there anything in the live database that people have made, changed or removed since that
 # backup? Sets WRITTEN to written, no, or unknown. What an update does to a database by itself is not looked at: it converts the
-# scripts, and adds tables and columns. (Every change of a script changes updated_at of its project.)
+# scripts, and adds tables and columns. (Every change of a script changes updated_at of its project.) That an account was closed
+# is a column of its own, which older backups do not have.
 written_since() {
   WRITTEN=unknown
   cat >"$WORK/signs.sql" <<'SQL'
@@ -162,6 +163,9 @@ select format('select %L, to_jsonb(t) from (select %s from public.%I) t', tab, c
                ('comments', 'id, thread_id, body, edited_at'),
                ('snapshots', 'id, project_id, name, created_at')) as v(tab, cols)
  where to_regclass('public.' || tab) is not null
+\gexec
+select 'select ''closed'', id from public.users where closed_at is not null'
+  from information_schema.columns where table_schema = 'public' and table_name = 'users' and column_name = 'closed_at'
 \gexec
 SQL
   for _db in "$LIVE" "$1"; do
@@ -352,6 +356,7 @@ go_back() {
 # has been noted since the exchange stays as well: the services do not wait for the app.
 # And when a browser still has words that a restored script does not have, it hands them in as a version of the history, "Own
 # copy of ...". If that restore is taken back, those versions have to come along: the browser does not have the words any more.
+# Accounts that were closed since the backup are open in it. They stay so, but it is said how many there are.
 carry_over() {
   case ${1:-} in "$LIVE"_before_[0-9]*) ;; *) give_up 'carry-over needs the name of a kept database.' ;; esac
   for _db in "$1" "$LIVE"; do
@@ -363,6 +368,7 @@ carry_over() {
     sql -1 -c "create temp table kept as select $_columns from public.backup_runs limit 0" -c 'copy kept from stdin' \
       -c "delete from public.backup_runs where exists (select from kept) and finished_at < to_timestamp('${_exchanged:-infinity}')" \
       -c "insert into public.backup_runs ($_columns) select $_columns from kept order by finished_at"
+  reopened "$1"
   # The same columns on both sides: only between databases that have the same changes behind them.
   _known='select string_agg(name, chr(32) order by name) from public.schema_migrations'
   [ "$(sql -d "$1" -c "$_known")" = "$(sql -c "$_known")" ] || return 0
@@ -375,6 +381,12 @@ carry_over() {
             where exists (select from public.projects p where p.id = k.project_id)
               and not exists (select from public.snapshots s where s.id = k.id) returning 1) select count(*) from taken")
   tell versions "${_taken:-0}"
+}
+reopened() {
+  _closed="select id from public.users where closed_at is not null"
+  _reopened=$(sql -d "$1" -c "copy ($_closed) to stdout" 2>/dev/null |
+    sql -1 -c 'create temp table kept (id uuid)' -c 'copy kept from stdin' -c "select count(*) from kept join public.users u using (id) where u.closed_at is null")
+  tell reopened "${_reopened:-0}"
 }
 
 # removable: kept databases that may go, but none from today.

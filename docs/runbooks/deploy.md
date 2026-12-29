@@ -8,7 +8,8 @@ For the person who looks after the server of Writers Room. You do not have to kn
 | --- | --- |
 | Get onto the server. Always the first step | [Getting onto the server](#getting-onto-the-server) |
 | Install the newest version | [Updating](#updating) |
-| Change a setting, send emails, give somebody a new password | [Settings](#settings) |
+| Change a setting, send emails | [Settings](#settings) |
+| Give somebody a new password, close an account | [People and passwords](#people-and-passwords) |
 | Get the site going again | [The site does not work](#the-site-does-not-work) |
 | Understand a message on the screen | [After an update](#if-an-update-looks-different), [after a change of settings](#settings), [with the backups](backups.md#when-something-does-not-work) |
 | The round to do once a month | [Once a month](#once-a-month) |
@@ -131,6 +132,19 @@ The two lines about the backups come after every update until there is [a second
 
 It says the same things, without the list of file names. As soon as you see the word "Building", you can close the window or lose the connection: the work goes on. `./writers-room status` tells you later how it ended. If you type the update command again in the meantime, it shows the update that is running. Should the server itself have restarted in the middle, type it again, too: it finishes the update, or takes it back.
 
+### The update that brings the page "People"
+
+Since then Writers Room knows who belongs to your team, and who is a guest. **Guests** see only the projects they are invited to. **Our team** can also start projects and invite people. **Administrators** look after the accounts as well. Nobody has to prepare anything, and everybody stays signed in. When the update is done:
+
+1. Sign in with the account that was the first one here. It is the administrator now. Click on your name at the top right, then on **People**. (If that is not in the menu, somebody else is the administrator. [This command](#nobody-can-open-the-page-people) makes you one, too.)
+2. Look at everybody in the list. Whoever is an Owner of a project is on the team already, everybody else is a guest: choose **Our team** for those who should start projects or invite people. If you do not know somebody, click **Close account**. When you are through, click **This is right** above the list.
+3. Make somebody whom you trust the second administrator. Then a forgotten password never needs this server.
+4. If emails are set up, everybody is asked once whether their address is theirs, and gets a link to confirm it. Only then can they get a new password by email.
+
+Readers now see the script and its comments, and no longer the earlier versions or the email addresses of the others.
+
+If you should ever want the version from before back: only by [putting back the backup](backups.md#bringing-back-everything) from before the update, together with the person who looks after the program. It must not simply be undone on GitHub: the old version does not know that an account is closed, and lets that person in again.
+
 ### If an update looks different
 
 Nothing has changed for anybody:
@@ -199,7 +213,7 @@ One line must never be changed on a running site: `POSTGRES_PASSWORD`. The datab
 
 ### Sending emails
 
-Without this, everything works except that no emails are sent. To invite somebody, open a script, click **Share**, enter the address, click **Send invite** and then **Copy link**, and send the link yourself. A new password is given [on the server](#somebody-has-forgotten-the-password).
+Without this, everything works except that no emails are sent, and you pass on the links yourself. To invite somebody, open a script, click **Share**, enter the address, click **Make an invitation link** and then **Copy link**, and send them the link. A link for a new password is on the page [People](#people-and-passwords).
 
 To have invitations and links for new passwords sent by email, you need an account at a company that sends emails for programs, or a mailbox that allows it. Look for "SMTP" in its settings. It gives you a server name, a user name and a password for these lines:
 
@@ -238,7 +252,11 @@ If it says `No emails can be sent` instead, the site works as before, and the re
 - `No encrypted connection`: SMTP_PORT and SMTP_SECURE do not belong together.
 - `does not take the email` (only the test email can tell): the company does not accept the address in MAIL_FROM, or wants something else to be set up first. Its own words stand after `It says:`.
 
-Until it works, inviting somebody fails as well. To go on without emails, delete what stands after `SMTP_HOST=` and run `./writers-room settings` again.
+Until it works, the app says so to whoever invites somebody, and shows the link to pass on by hand. Administrators also read above their projects that the last email could not be sent, and why. To go on without emails, delete what stands after `SMTP_HOST=` and run `./writers-room settings` again.
+
+Once it works, ask everybody to confirm their address: Writers Room does it by itself above their projects, with a link that it sends them. A link for a new password only goes to a confirmed address.
+
+So that nobody can use your server to send junk, there is a limit of 40 invitations by email per person and day. After that the links can still be passed on by hand.
 
 ### Google Workspace
 
@@ -258,27 +276,6 @@ When somebody changes the password of that mailbox, Google ends the app password
 2. Give it a name, for example `Writers Room`. **Allowed senders**: Only addresses in my domains. **Authentication**: switch on **Only accept mail from the specified IP addresses** and add the address of your server, the four numbers from [Getting onto the server](#getting-onto-the-server). Leave **Require SMTP Authentication** off. **Encryption**: switch on **Require TLS encryption**. Click **Save**.
 3. Leave SMTP_USER and SMTP_PASS empty. `./writers-room settings` then only says that the mail server `answers`; whether it takes your emails, the test email shows. Google says that the change can take up to 24 hours, but is usually faster. Until then the test email ends with `does not take the email`.
 
-### Somebody has forgotten the password
-
-If emails are set up, "Forgot your password?" on the sign-in page is all it takes. Otherwise set a new one here.
-
-This happens on the server, not on your Mac. First [get onto the server](#getting-onto-the-server) and into the folder: the line you type in must end in `~/writers-room#`.
-
-Replace both parts in capitals. The password needs at least 8 characters; leave the quotes, and do not use a `'` in it.
-
-```bash
-docker compose exec app node --import tsx src/cli.ts set-password --email THE-ADDRESS --password 'THE-NEW-PASSWORD'
-```
-
-It answers that the address has a new password and is signed out everywhere. If it looks different:
-
-- `service "app" is not running`, `no configuration file provided`, `no such file or directory` or `command not found`: most likely you are on your Mac, or not in the folder. Look at the beginning of the line. If it does end in `~/writers-room#`, go to [The site does not work](#the-site-does-not-work).
-- `There is no account for`: the address is written in another way here. This shows all of them:
-
-  ```bash
-  docker compose exec app node --import tsx src/cli.ts list-users
-  ```
-
 ### Another address for the site
 
 1. At the company where your domain is managed, let the new name point to the server ([how](#2-let-the-address-point-to-the-server)), and wait until it does.
@@ -286,6 +283,54 @@ It answers that the address has a new password and is signed out everywhere. If 
 3. Run `./writers-room settings`. The last line shows the new address; compare it letter by letter.
 
 Everybody signs in once more at the new address. Links in old invitations lead to the old one.
+
+## People and passwords
+
+Administrators see everybody who has an account: click on your name at the top right, then on **People**. There you say who is on the team, close accounts, and make links for new passwords.
+
+### Somebody has forgotten the password
+
+- **By email.** "Forgot your password?" on the sign-in page sends them a link, if [emails are set up](#sending-emails) and they have confirmed their address.
+- **With a link from you.** On the page **People**, click **Link for a new password** next to their name, copy the link and send it to them and to nobody else: whoever has it can sign in as that person. It works once, for 24 hours. Any administrator can do this, for another administrator too.
+- **On the server**, if nobody can get to that page any more. First [get onto the server](#getting-onto-the-server) and into the folder: the line you type in must end in `~/writers-room#`.
+
+  Replace both parts in capitals. The password needs at least 8 characters, and one that is easy to guess is refused; leave the quotes, and do not use a `'` in it.
+
+  ```bash
+  docker compose exec app node --import tsx src/cli.ts set-password --email THE-ADDRESS --password 'THE-NEW-PASSWORD'
+  ```
+
+It answers that the address has a new password and is signed out everywhere. If it looks different:
+
+- `service "app" is not running`, `no configuration file provided`, `no such file or directory` or `command not found`: most likely you are on your Mac, or not in the folder. Look at the beginning of the line. If it does end in `~/writers-room#`, go to [The site does not work](#the-site-does-not-work).
+- `There is no account for`: the address is written in another way here. This shows all of them, and what each of them is:
+
+  ```bash
+  docker compose exec app node --import tsx src/cli.ts list-users
+  ```
+
+- `But the account is closed`: the next section says how to open it.
+
+### Nobody can open the page People
+
+If the only administrator has left, make somebody else one, [on the server](#getting-onto-the-server):
+
+```bash
+docker compose exec app node --import tsx src/cli.ts set-standing --email THE-ADDRESS --standing admin
+```
+
+And if all accounts are closed, this opens one of them again:
+
+```bash
+docker compose exec app node --import tsx src/cli.ts open-account --email THE-ADDRESS
+```
+
+### Somebody leaves
+
+- **One project:** open it, click **Share**, and click **Remove** next to the name. That works at once, also in a script that is open.
+- **Everything:** click **Close account** on the page **People**. What they wrote stays, and you can open the account again at any time. If they were the only Owner of a project, the page then lists that project, and you can take it over.
+
+Somebody who once had a script open may still have a copy of it on their computer, as with any document that you have shown to somebody.
 
 ## The site does not work
 
@@ -357,7 +402,7 @@ Steps 1 to 4 cannot delete a script. A backup is not needed only because the sit
 
 ### Nothing can be saved
 
-At the bottom of a script you read `Not saved on the server. Keep this tab open.` Owners also see `Scripts cannot be stored right now.` above their projects.
+At the bottom of a script you read `Not saved on the server. Keep this tab open.` Administrators also see `Scripts cannot be stored right now.` above their projects.
 
 1. Tell everybody to do just that: keep the page with their script open. What they have written is in their browser. It goes to the server by itself, within a minute after the server can store it again.
 
@@ -397,7 +442,7 @@ Wait a minute and load the page again. If the warning stays, the ports 80 and 44
 
 ### The disk is nearly full
 
-The app tells its Owners when more than 80% of the disk is in use, and `./writers-room status` shows how much is free. An update needs about 3 GB on a server with a disk of 40 GB, and more on a larger one (a twentieth of the disk always stays free) or if the database is large; it looks first and says how much.
+The app tells administrators when more than 80% of the disk is in use, and `./writers-room status` shows how much is free. An update needs about 3 GB on a server with a disk of 40 GB, and more on a larger one (a twentieth of the disk always stays free) or if the database is large; it looks first and says how much.
 
 1. Remove what Docker has left behind. Nothing that is in use is touched.
 
@@ -495,7 +540,9 @@ It takes about a quarter of an hour. The site is away for a minute or two, so ch
    ./writers-room backup
    ```
 
-8. Look at everything once more. Every part should be `running`, and there should be no `Please note`.
+8. In the browser, open the page **People** (in the menu at your name) and look whether everybody in the list still belongs there.
+
+9. Look at everything once more. Every part should be `running`, and there should be no `Please note`.
 
    ```bash
    ./writers-room status
@@ -597,7 +644,7 @@ Four lines are yours to change. Everything else can stay as it is.
 | `DOMAIN` | the address of the site without `https://`, for example `writers.example.com` |
 | `BOOTSTRAP_OWNER_EMAIL` | your email address. With it you sign in |
 | `BOOTSTRAP_OWNER_NAME` | your name, as the others see it |
-| `BOOTSTRAP_OWNER_PASSWORD` | the password with which you sign in, at least 8 characters, in single quotes: `'like this'` |
+| `BOOTSTRAP_OWNER_PASSWORD` | the password with which you sign in, at least 8 characters and not easy to guess, for example three or four words, in single quotes: `'like this'` |
 
 Save with Ctrl+O and Enter, leave with Ctrl+X.
 
@@ -622,7 +669,7 @@ If it says `These settings in .env must be corrected first`, do that with `nano 
 
 1. Open the address. If the browser warns about the certificate, wait a minute and load the page again.
 2. Sign in with the email address and password from step 5.
-3. Click **New project**, give it a title and click **Create project**. Open it and click **Share**. Enter the email address of somebody, choose what they may do and click **Send invite**. Then click **Copy link** and send them the link; it works once, for seven days.
+3. Click **New project**, give it a title and click **Create project**. Open it and click **Share**. Enter the email address of somebody, choose what they may do and click **Make an invitation link**. Then click **Copy link** and send them the link; it works once, for seven days. Whoever joins is a guest at first: they see only the projects they are invited to. Your account is the administrator: on the page **People**, in the menu at your name, you put others [on the team](#people-and-passwords).
 4. Your password is still in the settings file, and it is not needed there any more. Open the file with `nano .env`, delete the line `BOOTSTRAP_OWNER_PASSWORD`, save and leave.
 
 What is left for the next days: [sending emails](#sending-emails) and, more important, [the copy in a second place](backups.md#a-copy-in-a-second-place).
@@ -689,7 +736,7 @@ You will have two Terminal windows for the two servers, and a third one for your
    scp ~/Downloads/writers-room-settings root@NEW.SERVER.IP:writers-room/.env
    ```
 
-6. **New server.** Go into the folder and open the settings. After `BOOTSTRAP_OWNER_PASSWORD=` put any password with at least 8 characters; if the line is gone, write it again. It is only needed for the start: after step 9 everybody has the old password.
+6. **New server.** Go into the folder and open the settings. After `BOOTSTRAP_OWNER_PASSWORD=` put any password that is not easy to guess, for example four words in a row, in single quotes; if the line is gone, write it again. It is only needed for the start: after step 9 everybody has the old password.
 
    ```bash
    cd ~/writers-room && nano .env
@@ -768,11 +815,11 @@ The app is one container: API, web files and the collaboration WebSocket (`/coll
 | `DATABASE_URL` | the same as one address, `postgres://user:password@host:5432/name`; wins over the five above |
 | `SESSION_SECRET` | signs the cookies; at least 16 characters |
 | `APP_ORIGIN` | the address people open, for example `https://writers.example.com`. Links in emails begin with it, and requests from other sites are refused |
-| `BOOTSTRAP_OWNER_EMAIL`, `BOOTSTRAP_OWNER_NAME`, `BOOTSTRAP_OWNER_PASSWORD` | the first account, made at the start if it does not exist |
+| `BOOTSTRAP_OWNER_EMAIL`, `BOOTSTRAP_OWNER_NAME`, `BOOTSTRAP_OWNER_PASSWORD` | the first account, an administrator; made at the start if there is no account at all |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | outgoing email, see [Sending emails](#sending-emails) |
 | `NODE_ENV`, `WEB_DIST`, `HOST`, `PORT` | set by `deploy/Dockerfile` |
 
-`GET /api/health` answers with 200 when the app works, and with 503 when the database cannot be reached or does not fit this version of the app, scripts cannot be stored, or one could not be converted; `problems` says which. (One that came with a backup that was put back does not count here: `./writers-room restore` tells the app about it with `cli.ts skip-unconverted`. Owners read about it above their projects.) `GET /api/alive` answers with 200 as long as the app runs.
+`GET /api/health` answers with 200 when the app works, and with 503 when the database cannot be reached or does not fit this version of the app, scripts cannot be stored, or one could not be converted; `problems` says which. (One that came with a backup that was put back does not count here: `./writers-room restore` tells the app about it with `cli.ts skip-unconverted`. Administrators read about it above their projects.) `GET /api/alive` answers with 200 as long as the app runs.
 
 To run the image by itself, for example on your own computer with a database of your own:
 

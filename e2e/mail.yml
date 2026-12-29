@@ -1,0 +1,8 @@
+# Only for the browser tests: a mailbox that takes every email of the app and sends none on.
+#   docker compose --file docker-compose.prod.yml --file e2e/mail.yml up
+# The settings for it: SMTP_HOST=mailpit, SMTP_PORT=1025.
+services:
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - '127.0.0.1:8025:8025'

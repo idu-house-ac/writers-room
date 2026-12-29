@@ -30,7 +30,7 @@ As long as nothing else is set up, all of them are on the same disk as the site.
 
 ## Is all well?
 
-In the app: open the page with all your projects. If you are an Owner, the last line says when the last backup was made. If something is wrong with the backups, it stands at the top.
+In the app: open the page with all your projects. If you are an administrator, the last line says when the last backup was made. If something is wrong with the backups, it stands at the top.
 
 On the server:
 
@@ -162,7 +162,7 @@ This puts the whole site back to the moment of the backup, for everybody. What w
 
 6. Look whether something new is missing. A project that did not exist yet when the backup was made is not there any more. It is in the backup that was made just before the restore. The browsers of the people who had it open still have its script, too: their list of projects says so, and there they can make a new project with it. Somebody who joined a project after the backup was made has to be invited again.
 
-7. Look at who has access. Everybody signs in again, with the password they had at that time. Accounts and members that you have removed since then are there again: open each project, click **Share**, and remove them once more. Invitations that nobody had accepted yet at that time do not work any more; send them again.
+7. Look at who has access. Everybody signs in again, with the password they had at that time. Accounts that you have closed since then are open again: the end of the restore says how many, and on the page **People** (in the menu at your name) you close them once more. Members that you have removed since then are there again as well: open each project, click **Share**, and remove them. Invitations that nobody had accepted yet at that time do not work any more, and neither do links for new passwords; send them again.
 
 Whoever had a script open during all this has to sign in again there. Words that had not reached the server at that moment are not lost: they are in the History of the script, as "Own copy of" and the name of the person.
 
@@ -220,7 +220,7 @@ docker volume rm THE-NAME
 
 For the case that the server is lost. You need one backup file: on your Mac, or in the second place.
 
-1. Follow [Setting up a server](deploy.md#setting-up-a-server), steps 1 to 6. For `BOOTSTRAP_OWNER_EMAIL` use the same address as on the old server; with another one you get an additional account that sees no projects. The old settings file is not needed.
+1. Follow [Setting up a server](deploy.md#setting-up-a-server), steps 1 to 6. The account that you put in there is only needed until step 4; after that there are the accounts from the backup. The old settings file is not needed.
 
 2. Bring the backup to the new server.
 
@@ -341,7 +341,7 @@ Go on with [Switching it on](#switching-it-on).
    ./writers-room backup fetch
    ```
 
-From now on `./writers-room status` has a line `Last copy`, and the app shows Owners when the last copy was made. Once a week the server also looks whether something is missing in the second place. If so, both say it.
+From now on `./writers-room status` has a line `Last copy`, and the app shows administrators when the last copy was made. Once a week the server also looks whether something is missing in the second place. If so, both say it.
 
 ### Working with the copies
 

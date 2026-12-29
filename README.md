@@ -2,7 +2,7 @@
 
 Private, self-hosted screenwriting for the Idu House team: live co-writing, comments, version history and an index-card board. The product brief is in [BRIEF.md](BRIEF.md); build notes are in [docs/decisions.md](docs/decisions.md).
 
-**Status: milestone M4 (version history).** Accounts, invitations, roles, dashboard and backups (M0); the screenplay editor with the feature format, smart typing, page view, navigator, find and replace, themes and autosave (M1); live co-writing with named carets, presence, follow mode and offline merge (M2); comments: select text and comment, threads with replies, @mentions of members, resolve and reopen, open/resolved/mine filters, highlights that follow the text through edits, in-app notifications for mentions, replies and invitations, and server-side enforcement of every role (M3); version history: automatic copies every 10 minutes of editing and when the last person leaves, named drafts, preview, compare inline or side by side, and restore that keeps a "before restore" copy and reaches everyone connected (M4). On top of that comes Stage 1 of the improvements from the review of December 2026, *safe to write in together*: a new way to store and share scripts, "Saved" that means stored, access that ends at once, and backups, restores and updates that check themselves. Index cards arrive in M5.
+**Status: milestone M4 (version history).** Accounts, invitations, roles, dashboard and backups (M0); the screenplay editor with the feature format, smart typing, page view, navigator, find and replace, themes and autosave (M1); live co-writing with named carets, presence, follow mode and offline merge (M2); comments: select text and comment, threads with replies, @mentions of members, resolve and reopen, open/resolved/mine filters, highlights that follow the text through edits, in-app notifications for mentions, replies and invitations, and server-side enforcement of every role (M3); version history: automatic copies every 10 minutes of editing and when the last person leaves, named drafts, preview, compare inline or side by side, and restore that keeps a "before restore" copy and reaches everyone connected (M4). On top of that comes Stage 1 of the improvements from the review of December 2026, *safe to write in together*: a new way to store and share scripts, "Saved" that means stored, access that ends at once, and backups, restores and updates that check themselves. Stage 2 is *accounts and sharing*: emails that say so when they cannot be sent, confirmed addresses, an account page, a page where administrators see everybody and can close an account, invitations that can be accepted under the bell, and Readers who see the script and its comments and nothing else. Index cards arrive in M5.
 
 ## Run it on your own computer
 
@@ -22,7 +22,7 @@ The first time this takes a few minutes. Then open http://localhost:5173 and sig
 | Mailpit (every email the app sends) | http://localhost:8025 |
 | Nightly backups | `./backups/` |
 
-Create a project, open it, click **Share** and invite a second email address with a role. Open Mailpit, click the invitation link, create the second account, and it will see only the projects it belongs to. The Share dialog shows the same link to copy. **Forgot your password?** on the sign-in page sends a link to Mailpit as well.
+Create a project, open it, click **Share** and invite a second email address with a role. Open Mailpit, click the invitation link, create the second account, and it will see only the projects it belongs to. The Share window also has a link to pass on by hand. **Forgot your password?** on the sign-in page sends a link to Mailpit as well.
 
 To test co-writing on your own, sign in as two accounts in two browser profiles (for example a normal window and a private window) and open the same project in both.
 
@@ -68,7 +68,7 @@ pnpm test
 pnpm typecheck
 ```
 
-Tests in a real browser, with two people in one script. They need a copy of the app that is running on this machine (`E2E_URL`, default `http://localhost:5173`, and the first Owner's `E2E_OWNER_EMAIL` and `E2E_OWNER_PASSWORD`) and, once, `pnpm --filter @writers-room/e2e exec playwright install chromium`:
+Tests in a real browser, with two people in one script. They need a copy of the app that is running on this machine (`E2E_URL`, default `http://localhost:5173`, and the administrator's `E2E_OWNER_EMAIL` and `E2E_OWNER_PASSWORD`), the mailbox it sends its emails to (`E2E_MAIL`, default `http://localhost:8025`, which is where `docker compose up` has it) and, once, `pnpm --filter @writers-room/e2e exec playwright install chromium`:
 
 ```bash
 pnpm test:browser
@@ -94,7 +94,7 @@ Open a project and type. The editor follows the usual screenwriting flow:
 - **Ctrl/Cmd+F** finds and replaces. The Characters tab renames a character everywhere.
 - **Tab** on an empty line cycles through all eight elements in that order; Shift+Tab cycles back.
 - Page view shows pages as they will print, with (MORE) and (CONT'D) on split dialogue. Draft view hides page breaks.
-- Select text and press **Comment** (or Ctrl/Cmd+Alt+M) to start a thread. Type `@` in a comment to mention a member; they get a notification under the bell. Comments stay attached to their words as the script changes. Commenters can comment but not edit; Readers can only read.
+- Select text and press **Comment** (or Ctrl/Cmd+Alt+M) to start a thread. Type `@` in a comment to mention a member; they get a notification under the bell. Comments stay attached to their words as the script changes. Commenters can comment but not edit; Readers can read the script and its comments.
 - **History** lists every saved version. Name the current one as a draft, preview any version, compare two (or one against the script now), and restore. Restoring saves the current text first and updates everyone's screen; nothing is ever deleted.
 - Everyone in the project can type at the same time, in the same scene and in the same line. Your caret and what you have selected stay where they are when others write, and **Undo** takes back only what you did yourself. A scene can be dragged in the list while somebody is typing in it. Avatars in the header show who is here; click one to follow their cursor.
 - The status bar at the bottom says **Saved** only when everything you wrote is stored on the server. If the server cannot store it, it says so and keeps trying: leave the tab open.
@@ -112,15 +112,28 @@ docs/           Brief, mockups, decisions, runbooks
 writers-room    The one command for the server
 ```
 
-## Roles
+## Who may do what
 
-| Action | Owner | Writer | Commenter | Reader |
+What somebody may do in a project depends on their role there. An Owner sets it, under **Share**.
+
+| In a project | Owner | Writer | Commenter | Reader |
 |---|---|---|---|---|
-| Read | Yes | Yes | Yes | Yes |
+| Read the script and its comments | Yes | Yes | Yes | Yes |
 | Comment | Yes | Yes | Yes | No |
+| See earlier versions (History) | Yes | Yes | Yes | No |
 | Edit the script | Yes | Yes | No | No |
-| Name drafts, restore versions, duplicate | Yes | Yes | No | No |
-| Invite, remove, change roles | Yes | No | No | No |
+| Name drafts, go back to a version | Yes | Yes | No | No |
+| Duplicate, for people on the team | Yes | Yes | No | No |
+| Invite, remove, change roles, see email addresses | Yes | No | No | No |
 | Archive | Yes | No | No | No |
 
-The server enforces every row; the UI only hides what a role cannot do. Exporting (M6) will be open to everybody; index cards (M5), title page (M6) and notes will follow the row for the script. There are no project caps, seat limits or paid tiers anywhere in the code.
+What somebody is here at all, an administrator says, on the page **People**.
+
+| Everywhere | Administrator | Our team | Guest |
+|---|---|---|---|
+| See the projects they are invited to | Yes | Yes | Yes |
+| Start projects, be an Owner, invite | Yes | Yes | No |
+| See everybody who has an account, close accounts, make links for new passwords | Yes | No | No |
+| Hear about trouble with the server, the emails and the backups | Yes | No | No |
+
+An administrator does not see other people's projects by that; only where a project has no Owner left can they take it over, and everybody in it is told. The server enforces every row; the UI only hides what somebody cannot do. Exporting (M6) will be open to everybody; index cards (M5), title page (M6) and notes will follow the row for the script. There are no project caps, seat limits or paid tiers anywhere in the code.

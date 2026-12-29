@@ -6,6 +6,7 @@
 // E2E_URL              another address, for example https://localhost
 // E2E_OWNER_EMAIL      the account to begin with; the first one in .env unless told otherwise
 // E2E_OWNER_PASSWORD
+// E2E_MAIL             where Mailpit shows the emails of the app; http://localhost:8025 unless told otherwise
 // E2E_BROWSER          the program to use instead of the browser that Playwright has downloaded
 import { defineConfig, devices } from '@playwright/test';
 
@@ -16,8 +17,8 @@ if (!/^(127\.0\.0\.1|localhost|.+\.localhost)$/.test(url.hostname)) throw new Er
 export default defineConfig({
   testDir: 'tests',
   outputDir: 'results',
-  // Most take less than ten seconds. But everybody has to be invited, and the server lets nobody
-  // join more than ten times a minute.
+  // Most take less than ten seconds. But everybody has to be invited, and the server takes only so many
+  // people a minute from one computer.
   timeout: 120_000,
   expect: { timeout: 10_000 },
   workers: 2,

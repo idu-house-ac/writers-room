@@ -50,7 +50,7 @@ export async function post<T = unknown>(api: APIRequestContext, path: string, da
   for (;;) {
     const response = await api.post(`/api${path}`, { data });
     if (response.ok()) return (await response.json().catch(() => null)) as T;
-    // Signing in and joining is limited to a few times a minute.
+    // Signing in and joining is limited to so many times a minute.
     if (response.status() !== 429) throw new Error(`${path}: ${response.status()} ${await response.text()}`);
     await new Promise((resolve) => setTimeout(resolve, 1000 * Number(response.headers()['retry-after'] ?? 5)));
   }
@@ -61,9 +61,20 @@ export const newProject = async (api: APIRequestContext, title: string) =>
 
 export const archive = (api: APIRequestContext, id: string) => post(api, `/projects/${id}/archive`);
 
+let addresses = 0;
+/** One that nobody has had yet, in this run or an earlier one. */
+export const newAddress = (name: string) => `${name.toLowerCase()}-${Date.now().toString(36)}-${process.pid}-${++addresses}@example.com`;
+
 /** Returns the link that goes to the person who is invited. */
 export const invite = async (api: APIRequestContext, project: string, email: string, role: Role) =>
   (await post<{ link: string }>(api, `/projects/${project}/invites`, { email, role })).link;
 
-export const join = (api: APIRequestContext, link: string, as: { name: string; password: string } | object = {}) =>
-  post(api, `/auth/invites/${link.split('/').pop()}/accept`, as);
+/** With a new account, or with the one that is signed in. */
+export const join = (api: APIRequestContext, link: string, as: { name: string; password: string } | { as: string }) =>
+  post<{ user: { id: string } }>(api, `/auth/invites/${link.split('/').pop()}/accept`, as);
+
+/** What an administrator can change on the page People. */
+export async function changePerson(admin: APIRequestContext, person: string, change: { standing?: 'guest' | 'team'; emailConfirmed?: true }): Promise<void> {
+  const response = await admin.patch(`/api/people/${person}`, { data: change });
+  if (!response.ok()) throw new Error(`${response.status()} ${await response.text()}`);
+}

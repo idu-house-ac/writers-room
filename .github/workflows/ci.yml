@@ -102,9 +102,10 @@ jobs:
               -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 16)/" \
               -e 's/^BOOTSTRAP_OWNER_PASSWORD=.*/BOOTSTRAP_OWNER_PASSWORD=only-for-this-test/' \
               -e 's/^# HTTP_PORT=.*/HTTP_PORT=8080/' -e 's/^# HTTPS_PORT=.*/HTTPS_PORT=8443/' \
-              -e 's|^# APP_ORIGIN=.*|APP_ORIGIN=https://localhost:8443|' .env.example > .env
+              -e 's|^# APP_ORIGIN=.*|APP_ORIGIN=https://localhost:8443|' \
+              -e 's/^SMTP_HOST=.*/SMTP_HOST=mailpit/' -e 's/^SMTP_PORT=.*/SMTP_PORT=1025/' .env.example > .env
           # Not port 443: now and then a program of GitHub's machine has it (in December 2026 "outbound-proxy").
-          docker compose --file docker-compose.prod.yml up --detach --build --wait ||
+          docker compose --file docker-compose.prod.yml --file e2e/mail.yml up --detach --build --wait ||
             { sudo ss --tcp --udp --listening --numeric --processes; exit 1; }
       - run: pnpm test:browser
         env:

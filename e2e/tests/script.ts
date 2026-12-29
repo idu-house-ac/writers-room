@@ -1,6 +1,6 @@
 // A script the way a person at the screen meets it, and the fixtures that open one for several people.
 import { test as base, expect, type BrowserContext, type CDPSession, type Locator, type Page, type WebSocketRoute } from '@playwright/test';
-import { BEN, OLIVE, PASSWORD, archive, connect, cookiesOf, invite, join, keep, newProject, type Project } from './people';
+import { BEN, OLIVE, PASSWORD, archive, changePerson, connect, cookiesOf, invite, join, keep, newAddress, newProject, type Project, type Role } from './people';
 
 /** Lines are written down as "element: text". */
 export const SCRIPT = [
@@ -177,13 +177,34 @@ export class ScriptPage {
   }
 }
 
+/** Gives a member another role in the Share window, which is open on this page. */
+export async function giveRole(page: Page, name: string, role: Role): Promise<void> {
+  const roles = page.getByRole('dialog').getByLabel(`Role for ${name}`);
+  await roles.selectOption(role);
+  await page.getByRole('button', { name: role === 'owner' ? `Make ${name} an Owner` : /^Change to / }).click();
+  await expect(page.getByRole('group', { name: 'Question' })).toHaveCount(0);
+  await expect(roles).toHaveValue(role);
+}
+
+/** Removes a member in the Share window, which is open on this page. Returns what the window asked before. */
+export async function remove(page: Page, name: string): Promise<string> {
+  const member = page.getByRole('dialog').locator('.member', { hasText: name });
+  await member.getByRole('button', { name: 'Remove', exact: true }).click();
+  const asked = await member.getByRole('group', { name: 'Question' }).innerText();
+  await member.getByRole('button', { name: `Remove ${name}` }).click();
+  await expect(member).toHaveCount(0);
+  return asked;
+}
+
 interface Fixtures {
-  /** Another browser of somebody. */
-  arrive: (person: string) => Promise<ScriptPage>;
+  /** Another browser of somebody. Without a name nobody is signed in in it. */
+  arrive: (person?: string) => Promise<ScriptPage>;
   /** A project of Olive's in which Ben is a writer, open in front of both. Olive has put the lines there. */
   room: (options?: { script?: string[]; prepare?: (page: ScriptPage, person: string) => Promise<void> }) => Promise<{ project: Project; olive: ScriptPage; ben: ScriptPage }>;
   /** Somebody new joins the project as a writer, with an account of their own. */
   newcomer: (name: string, project: Project) => Promise<ScriptPage>;
+  /** Somebody new who is on the team, with a project of their own open. Olive's invitations soon go out without emails: there is a limit for each day. */
+  colleague: (name: string) => Promise<{ project: Project; page: ScriptPage }>;
 }
 
 export const test = base.extend<Fixtures>({
@@ -193,9 +214,9 @@ export const test = base.extend<Fixtures>({
     await use(async (person) => {
       const context = await browser.newContext();
       contexts.push(context);
-      await context.addCookies(cookiesOf(person));
+      if (person) await context.addCookies(cookiesOf(person));
       const page = await context.newPage();
-      page.on('pageerror', (error) => errors.push(`${person}: ${error.stack ?? error.message}`));
+      page.on('pageerror', (error) => errors.push(`${person ?? 'somebody new'}: ${error.stack ?? error.message}`));
       return new ScriptPage(page);
     });
     await Promise.all(contexts.map((context) => context.close()));
@@ -204,12 +225,12 @@ export const test = base.extend<Fixtures>({
 
   room: async ({ playwright, arrive }, use, { title }) => {
     const [owner, writer] = await Promise.all([connect(playwright, OLIVE), connect(playwright, BEN)]);
-    const { user } = (await (await writer.get('/api/auth/me')).json()) as { user: { email: string } };
+    const { user } = (await (await writer.get('/api/auth/me')).json()) as { user: { id: string; email: string } };
     const projects: Project[] = [];
     await use(async ({ script = SCRIPT, prepare } = {}) => {
       const project = await newProject(owner, title.slice(0, 30));
       projects.push(project);
-      await join(writer, await invite(owner, project.id, user.email, 'writer'));
+      await join(writer, await invite(owner, project.id, user.email, 'writer'), { as: user.id });
       const open = async (person: string) => {
         const page = await arrive(person);
         await prepare?.(page, person);
@@ -230,12 +251,30 @@ export const test = base.extend<Fixtures>({
   newcomer: async ({ playwright, arrive }, use) => {
     await use(async (name, project) => {
       const [owner, person] = await Promise.all([connect(playwright, OLIVE), connect(playwright)]);
-      await join(person, await invite(owner, project.id, `${name}-${Date.now()}@example.com`, 'writer'), { name, password: PASSWORD });
+      await join(person, await invite(owner, project.id, newAddress(name), 'writer'), { name, password: PASSWORD });
       await keep(person, name);
       await Promise.all([owner.dispose(), person.dispose()]);
       const page = await arrive(name);
       await page.open(project);
       return page;
+    });
+  },
+
+  colleague: async ({ playwright, arrive }, use, { title }) => {
+    await use(async (name) => {
+      const [owner, person] = await Promise.all([connect(playwright, OLIVE), connect(playwright)]);
+      const first = await newProject(owner, `An account for ${name}`);
+      const { user } = await join(person, await invite(owner, first.id, newAddress(name), 'writer'), { name, password: PASSWORD });
+      await archive(owner, first.id);
+      await changePerson(owner, user.id, { standing: 'team' });
+      await keep(person, name);
+      const project = await newProject(person, title.slice(0, 30));
+      await Promise.all([owner.dispose(), person.dispose()]);
+      const page = await arrive(name);
+      await page.open(project);
+      await page.paste(SCRIPT);
+      await expect(page.status).toHaveText('Saved');
+      return { project, page };
     });
   },
 });

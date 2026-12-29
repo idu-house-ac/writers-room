@@ -323,8 +323,11 @@ check 'and nothing was changed' is "$STATUS $(titles) $(databases 'restore|befor
 part 'An older backup over a newer database, live'
 LAST=$(basename "$(find "$SERVER/apps/server/migrations" -name '*.sql' | sort | tail -n 1)")
 sql "insert into invites (email, project_id, role, token_hash, invited_by, expires_at) select 'guest@example.com', p.id, 'reader', 'x', u.id, now() + interval '7 days' from projects p, users u limit 1"
+sql "insert into users (email, name, colour, password_hash) values ('closed@example.com', 'Closed later', '#888', '')"
+sql "insert into email_links (token_hash, user_id, email, expires_at) select 'x', id, email, now() + interval '1 day' from users limit 1"
 other_backup older.dump "delete from schema_migrations where name = '005_backup_runs.sql'; drop table backup_runs; update projects set title = 'From the older version'"
 write 'Written later'
+sql "update users set closed_at = now() where email = 'closed@example.com'"
 sql "alter table project_docs add column if not exists edition uuid not null default gen_random_uuid()"
 wr no restore "$WORK/older.dump"
 check 'without the word RESTORE nothing happens' is "$STATUS $(titles) $(databases 'restore|before')" '130 First script; Written later 0'
@@ -339,6 +342,8 @@ check 'with it the backup is live' is "$STATUS $(titles)" '0 From the older vers
 check 'and an update that was taken back counts as finished' test ! -e "$SERVER/.writers-room/journal"
 check 'nobody is signed in by a session from then' is "$(sql 'select count(*) from sessions')" 0
 check 'and no invitation from then opens anything' is "$(sql 'select count(*) from invites where revoked_at is null')" 0
+check 'nor does a link that confirms an address' is "$(sql 'select count(*) from email_links')" 0
+check 'it is said that a closed account is open again' said 'One account that was closed before this restore is open now.'
 check 'the app runs and has brought it up to date' is "$(app_is_up && sql 'select max(name) from schema_migrations')" "$LAST"
 check 'in the same container, so with the same version and settings' is "$(container app)" "$APP"
 check 'the list of backups has gone along' is "$(sql "select kind from backup_runs where ok order by finished_at desc limit 1")" before-restore

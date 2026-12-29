@@ -4,7 +4,7 @@ import { FORMAT_LABELS, FORMAT_PROFILES, onTeam, type FormatProfileId, type Peop
 import { api, errorMessage } from '../api';
 import { useAuth, useSignInEnds } from '../auth';
 import { ConfirmEmailNotice } from '../components/ConfirmEmailNotice';
-import { Invitations } from '../components/Invitations';
+import { Invitations, useInvitations } from '../components/Invitations';
 import { NewProjectDialog } from '../components/NewProjectDialog';
 import { ArchiveProject, LeaveProject, ShareProject } from '../components/ProjectActions';
 import { ProjectCard } from '../components/ProjectCard';
@@ -85,6 +85,7 @@ export function DashboardPage() {
   const { user } = useAuth();
   const signInEnds = useSignInEnds();
   const toCheck = useToCheck();
+  const { hidden } = useInvitations();
   const team = onTeam(user?.standing);
   const server = useServerStatus();
   const waiting = useWaiting();
@@ -160,7 +161,7 @@ export function DashboardPage() {
               New: only your team can start projects and invite people. Look whether the update has put the right people on it. <Link to="/people">See who is on your team</Link>
             </p>
           )}
-          <ConfirmEmailNotice />
+          <ConfirmEmailNotice butAddress={hidden > 0} />
           <Invitations />
         </div>
         <div className="page-head">

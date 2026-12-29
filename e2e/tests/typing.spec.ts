@@ -1,4 +1,4 @@
-import { SCRIPT, expect, test, withLines } from './script';
+import { SCRIPT, expect, giveRole, test, withLines } from './script';
 
 test('a scene is written with Enter and Tab, and looks like a script', async ({ room }) => {
   const { project, olive, ben } = await room({ script: [] });
@@ -63,7 +63,7 @@ test('a script opens where one wants to begin', async ({ room }) => {
   await ben.type(' He reads.');
   await olive.reads([...all.slice(0, -1), `${all.at(-1)} He reads.`]);
   await olive.page.getByRole('button', { name: 'Share' }).click();
-  await olive.page.getByRole('dialog').getByLabel('Role for Ben').selectOption('reader');
+  await giveRole(olive.page, 'Ben', 'reader');
   await expect(ben.status).toHaveText('Read only');
   for (let visit = 1; visit <= 3; visit++) {
     await ben.open(project);

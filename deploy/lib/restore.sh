@@ -48,11 +48,12 @@ restore_go_live() {
   fi
 }
 # restore_carry_over: what does not go back in time goes along: the list of backups that the app shows, and versions that
-# browsers have handed in; RESTORE_VERSIONS is how many. Only once the app has started: it may have to make the tables first.
-RESTORE_VERSIONS=0
+# browsers have handed in; RESTORE_VERSIONS is how many. RESTORE_REOPENED is how many accounts were closed before and are open
+# now. Only once the app has started: it may have to make the tables first.
+RESTORE_VERSIONS=0 RESTORE_REOPENED=0
 restore_carry_over() {
   backup_tool note restore.sh carry-over "$RESTORE_KEPT" || note 'Not everything could be taken along.'
-  RESTORE_VERSIONS=${TOLD[versions]:-0}
+  RESTORE_VERSIONS=${TOLD[versions]:-0} RESTORE_REOPENED=${TOLD[reopened]:-0}
   backup_no_copies
 }
 
@@ -141,9 +142,15 @@ restore_skip() {
 
 # restore_words: what somebody has to know after a restore, whichever way it was done.
 restore_words() {
-  say 'Everybody signs in again, with the password from then. Accounts and members that were removed since then are there' \
-    'again, with their access: look at who is in the projects (Share). Invitations that were still open then do not work any' \
-    'more; send them again.'
+  say 'Everybody signs in again, with the address and the password from then. Invitations that were still open then do not work' \
+    'any more; send them again.' '' \
+    'Accounts that were closed since then are open again, and whoever was removed from a project since then is in it again. An' \
+    'administrator should look now: at the page People, in the menu under their name, and at who is in the projects (Share).'
+  case "$RESTORE_REOPENED" in
+    0) ;;
+    1) say '' 'One account that was closed before this restore is open now.' ;;
+    *) say '' "$RESTORE_REOPENED accounts that were closed before this restore are open now." ;;
+  esac
   [ "$RESTORE_VERSIONS" = 0 ] || say '' "Taken along: words that browsers had handed in since then ($RESTORE_VERSIONS). They are in the History of their" \
     'scripts, as "Own copy of ...".'
   [ ${#RESTORE_SKIPPED[@]} -gt 0 ] || return 0

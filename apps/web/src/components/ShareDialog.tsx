@@ -19,6 +19,8 @@ interface Answer {
   email: string;
   link: string;
   copied: boolean;
+  /** An email with the link is on its way. */
+  sent?: boolean;
 }
 
 export function ShareDialog(props: {
@@ -85,7 +87,7 @@ export function ShareDialog(props: {
       const r = await api<{ invites: InviteSummary[]; link: string; mail: MailResult }>(`/projects/${project.id}/invites`, { method: 'POST', body: { email: to, role } });
       applyInvites(r.invites);
       const account = r.invites.find((invitation) => invitation.email === to)?.account ?? null;
-      setAnswer({ place: 'form', text: inviteAnswer(r.mail, to, account, iAmAdmin), email: to, link: r.link, copied: false });
+      setAnswer({ place: 'form', text: inviteAnswer(r.mail, to, account, iAmAdmin), email: to, link: r.link, copied: false, sent: r.mail === 'sent' });
       setEmail('');
     });
   };
@@ -94,7 +96,7 @@ export function ShareDialog(props: {
     run(invitation.id, async () => {
       const r = await api<{ invites: InviteSummary[]; link: string; mail: MailResult }>(`/projects/${project.id}/invites/${invitation.id}/resend`, { method: 'POST' });
       applyInvites(r.invites);
-      setAnswer({ place: invitation.id, text: inviteAnswer(r.mail, invitation.email, invitation.account, iAmAdmin), email: invitation.email, link: r.link, copied: false });
+      setAnswer({ place: invitation.id, text: inviteAnswer(r.mail, invitation.email, invitation.account, iAmAdmin), email: invitation.email, link: r.link, copied: false, sent: r.mail === 'sent' });
     });
 
   const newLink = (invitation: InviteSummary) =>
@@ -130,7 +132,7 @@ export function ShareDialog(props: {
 
   const answered = (place: Place) =>
     answer?.place === place && (
-      <div className="notice notice-ok stack">
+      <div className={`notice stack${answer.sent ? ' notice-ok' : ''}`}>
         <p role="status">{answer.text}</p>
         <CopyLink key={answer.link} link={answer.link} label={`Invitation link for ${answer.email}`} copied={answer.copied} />
       </div>
@@ -288,7 +290,7 @@ export function ShareDialog(props: {
                       </div>
                       <div className="small muted">
                         {ROLE_LABELS[invitation.role]} · invited by {invitation.invitedBy.name} {timeAgo(invitation.createdAt)} ·{' '}
-                        {invitation.expired ? <span className="error">expired, no link works any more</span> : `good until ${new Date(invitation.expiresAt).toLocaleDateString()}`}
+                        {invitation.expired ? <span className="error">expired, no link works any more</span> : `good until ${new Date(invitation.expiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`}
                       </div>
                     </div>
                     {project.sendsEmail && (

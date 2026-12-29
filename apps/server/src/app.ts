@@ -79,7 +79,7 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
   if (ctx.rateLimit) {
     await app.register(rateLimit, {
       global: true,
-      max: 600,
+      max: 1500,
       timeWindow: '1 minute',
       // A whole office can have one address. The files of the app are more than half of what it asks for, and cost nothing.
       allowList: (request) => !isService(request),

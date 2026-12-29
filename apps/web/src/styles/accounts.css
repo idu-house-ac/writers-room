@@ -26,7 +26,8 @@
 .menu a[role='menuitem'] { display: block; padding: 8px 10px; border-radius: 6px; color: var(--text); text-decoration: none; }
 .menu a[role='menuitem']:hover, .menu [role='menuitem']:focus-visible { background: var(--surface-3); }
 
-.account-notice { display: flex; align-items: flex-start; gap: 10px; border-color: var(--accent); overflow-wrap: anywhere; }
+.account-notice { display: flex; align-items: center; gap: 10px; border-color: var(--accent); overflow-wrap: anywhere; }
+.account-ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
 .page > .account-notice { margin-bottom: 20px; }
 .notice-field { width: auto; flex: 1 1 180px; max-width: 280px; padding: 6px 10px; }
 

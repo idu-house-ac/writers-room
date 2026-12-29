@@ -84,10 +84,10 @@ describe('the server as it runs on the internet', () => {
 
   it('counts what an address asks for, except the files of the app', async () => {
     const ask = async (url: string) => (await ctx.app.inject({ url, remoteAddress: '203.0.113.9' })).statusCode;
-    for (let i = 0; i < 700; i++) if ((await ask('/assets/app-123.js')) !== 200) throw new Error(`refused after ${i}`);
+    for (let i = 0; i < 1600; i++) if ((await ask('/assets/app-123.js')) !== 200) throw new Error(`refused after ${i}`);
     expect(await ask('/')).toBe(200);
     expect(await ask('/api/auth/me')).toBe(401);
-    for (let i = 0; i < 599; i++) await ask('/api/health');
+    for (let i = 0; i < 1499; i++) await ask('/api/health');
     expect(await ask('/api/auth/me')).toBe(429);
     expect(await ask('/')).toBe(200);
   });
@@ -109,7 +109,7 @@ describe('the server as it runs on the internet', () => {
     const refused = await tryLink('/api/auth/reset-password', '203.0.113.11');
     expect([refused.statusCode, refused.json().error.message]).toEqual([429, 'There have been too many requests from your connection. Wait a minute and try again.']);
     const ask = async (url: string) => (await ctx.app.inject({ url, headers: { cookie: ann.cookie }, remoteAddress: '203.0.113.12' })).statusCode;
-    for (let i = 0; i < 600; i++) if ((await ask('/%61pi/auth/me')) !== 200) throw new Error(`refused after ${i}`);
+    for (let i = 0; i < 1500; i++) if ((await ask('/%61pi/auth/me')) !== 200) throw new Error(`refused after ${i}`);
     expect(await ask('/%61pi/auth/me')).toBe(429);
     expect(await ask('/api/auth/me')).toBe(429);
     expect(await ask('/assets/%61pp-123.js')).toBe(200);

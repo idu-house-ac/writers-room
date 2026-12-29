@@ -6,7 +6,7 @@ describe('a new password', () => {
     expect(passwordProblem(password)).toMatch(/at least 8 characters/);
   });
 
-  it.each(['password', 'Password1', 'P@ssw0rd', 'p4ssw0rd!23', '12345678', '123456789', '87654321', 'qwertyuiop', 'asdfghjkl', '11111111', 'abababab', 'iloveyou', 'change-me-please', 'WritersRoom1', '1q2w3e4r', 'abcdefgh'])(
+  it.each(['password', 'Password1', 'P@ssw0rd', 'p4ssw0rd!23', '12345678', '123456789', '87654321', 'qwertyuiop', 'asdfghjkl', '11111111', 'abababab', 'iloveyou', 'change-me-please', 'WritersRoom1', '1q2w3e4r', 'abcdefgh', 'Password@123', 'P@ssw0rd@123', 'Welcome@123', 'password@', '$unshine1'])(
     'is one that everybody tries first: %s',
     (password) => {
       expect(passwordProblem(password)).toMatch(/first passwords/);

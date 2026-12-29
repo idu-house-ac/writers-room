@@ -30,6 +30,9 @@ const bare = (text: string) =>
     .replace(/7/g, 't')
     .replace(/[^a-z]/g, '');
 
+/** The signs at the ends can be letters ($unshine) or only signs (Password@123). */
+const common = (password: string) => [password, password.replace(/^[^a-z]+|[^a-z]+$/gi, '')].some((text) => COMMON.has(bare(text)));
+
 const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 /** Why this cannot be somebody's new password, in words for that person; null when it can. */
@@ -37,7 +40,7 @@ export function passwordProblem(password: string, { email = '', name = '' }: { e
   if ([...password].length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
   if (password.length > MAX_PASSWORD_LENGTH) return `Use at most ${MAX_PASSWORD_LENGTH} characters.`;
   const text = plain(password);
-  if (new Set(password.toLowerCase()).size < 4 || (text && SEQUENCES.some((row) => row.includes(text))) || (COMMON.has(bare(password)) && text.length < 16)) {
+  if (new Set(password.toLowerCase()).size < 4 || (text && SEQUENCES.some((row) => row.includes(text))) || (common(password) && text.length < 16)) {
     return 'This is one of the first passwords that somebody would try. Three or four words in a row are easy to remember and hard to guess.';
   }
   const own = [email, email.split('@')[0]!, name].map(plain).filter((part) => part.length >= 3);

@@ -8,7 +8,7 @@ import { useAct } from '../lib/useAct';
 type Mail = 'on' | 'off' | 'trouble';
 
 /** The way that always works, whatever becomes of emails. */
-const ASK = 'ask the person who invited you, or whoever looks after Writers Room for your team: they can make you a link for a new password.';
+const ASK = 'ask an administrator of Writers Room: they can make you a link for a new password. If you do not know who that is, ask the person who invited you to pass it on.';
 
 export function ForgotPasswordPage() {
   const [email, setEmail] = useState((useLocation().state as { email?: string } | null)?.email ?? '');
@@ -44,7 +44,7 @@ export function ForgotPasswordPage() {
               </p>
             </>
           )}
-          {asked.mail !== 'on' && <p className="small muted">If that is you: the guide for the server says how, under “Somebody has forgotten the password”.</p>}
+          {asked.mail !== 'on' && <p className="small muted">If you are the administrator yourself: the guide for the server says how, under “Somebody has forgotten the password”.</p>}
           <p className="small" style={{ textAlign: 'center' }}>
             <button type="button" className="link" onClick={() => setAsked(null)}>
               Use another address

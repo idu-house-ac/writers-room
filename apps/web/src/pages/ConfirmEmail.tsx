@@ -7,7 +7,7 @@ import { AuthCard } from '../components/AuthCard';
 import { Said } from '../components/Said';
 import { SignInForm } from '../components/SignInForm';
 
-type Outcome = { is: 'done' } | { is: 'dead' } | { is: 'other'; email: string | null } | { is: 'failed'; message: string };
+type Outcome = { is: 'done' } | { is: 'dead' } | { is: 'other'; email: string | null } | { is: 'taken'; message: string } | { is: 'failed'; message: string };
 
 export function ConfirmEmailPage() {
   const { token = '' } = useParams();
@@ -27,9 +27,10 @@ export function ConfirmEmailPage() {
     } catch (err) {
       // It was tried with a page that did not know yet that nobody is signed in any more.
       if (signInEnds(err)) return setUser(null);
-      const status = err instanceof ApiError ? err.status : 0;
-      if (status === 409) setOutcome({ is: 'other', email: ((err as ApiError).details as { email?: string } | undefined)?.email ?? null });
-      else setOutcome(status === 404 || status === 410 ? { is: 'dead' } : { is: 'failed', message: errorMessage(err) });
+      const refused = err instanceof ApiError ? err : null;
+      if (refused?.code === 'other_person') setOutcome({ is: 'other', email: (refused.details as { email?: string } | undefined)?.email ?? null });
+      else if (refused?.status === 409) setOutcome({ is: 'taken', message: refused.message });
+      else setOutcome(refused?.status === 404 || refused?.status === 410 ? { is: 'dead' } : { is: 'failed', message: errorMessage(err) });
     }
   }, [token, setUser, signInEnds]);
 
@@ -57,6 +58,7 @@ export function ConfirmEmailPage() {
     return (
       <AuthCard title="Confirm your address">
         <p className="muted small">Sign in to the account that the email is about. Then the address is confirmed.</p>
+        <p className="muted small">If you are changing your address, sign in with the one that you have had until now.</p>
         <SignInForm forgot />
       </AuthCard>
     );
@@ -81,7 +83,7 @@ export function ConfirmEmailPage() {
     case 'dead':
       return (
         <AuthCard title="This link does not work any more">
-          <p>It has been used, it is too old, or there is a newer one.</p>
+          <p>It has been used, it is too old, there is a newer one, or your password was changed since.</p>
           <p>
             {user.emailConfirmed ? (
               <>
@@ -108,6 +110,16 @@ export function ConfirmEmailPage() {
           <p className="small" style={{ textAlign: 'center' }}>
             <Link to="/">Go to your projects</Link>
           </p>
+        </AuthCard>
+      );
+    case 'taken':
+      return (
+        <AuthCard title="Your address stays as it is">
+          <Said error={outcome.message} />
+          <p>
+            You sign in with <b>{user.email}</b>, as before. You can change that on the page <Link to="/account">Account</Link>.
+          </p>
+          {onwards}
         </AuthCard>
       );
     case 'failed':

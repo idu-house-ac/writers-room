@@ -4,6 +4,7 @@ import { NO_NAME, ROLE_DESCRIPTIONS, ROLE_LABELS, type CurrentUser, type InviteP
 import { api, ApiError, errorMessage, isSignedOut } from '../api';
 import { useAuth, Waiting, type CameFrom } from '../auth';
 import { AuthCard } from '../components/AuthCard';
+import { Invitations } from '../components/Invitations';
 import { AddressField, PasswordField } from '../components/PasswordField';
 import { Said } from '../components/Said';
 import { ForgotLink, SignInForm } from '../components/SignInForm';
@@ -68,8 +69,9 @@ export function AcceptInvitePage() {
   if (problem) {
     return problem.unknown ? (
       <AuthCard title="This link leads to no invitation">
-        <p>Perhaps a part of it got lost on the way. Open it once more from the message in which you got it, or copy all of it. If that does not help, ask the person who invited you for a new link.</p>
-        <SignInLink />
+        <p>Perhaps a part of it got lost on the way. Open it once more from the message in which you got it, or copy all of it.</p>
+        <p>It can also be that the invitation has ended, because whoever sent it can no longer invite people. Then ask somebody who writes there for a new one.</p>
+        <Onwards />
       </AuthCard>
     ) : (
       <AuthCard title="Your invitation">
@@ -90,22 +92,8 @@ export function AcceptInvitePage() {
 
   const { project, email } = invite;
   const inviter = inviterName(invite.invitedBy.name);
-  const toProject = project && (
-    <Link className="btn btn-primary btn-block btn-wrap" to={`/projects/${project.id}`}>
-      Open {project.title}
-    </Link>
-  );
 
-  if (invite.state === 'ended' || !project) {
-    return (
-      <AuthCard title="This invitation has ended">
-        <p>It was withdrawn or declined, so nobody can join with it any more. If you think that this is a mistake, ask {inviter}.</p>
-        <SignInLink />
-      </AuthCard>
-    );
-  }
-
-  if (invite.member) {
+  if (invite.member && project) {
     // Whoever has joined comes back with the same link.
     if (invite.state === 'used') return <Navigate to={`/projects/${project.id}`} replace />;
     return (
@@ -115,7 +103,18 @@ export function AcceptInvitePage() {
             This invitation is for <b>{email}</b>. It has not been used up. Pass the link on to them.
           </p>
         )}
-        {toProject}
+        <Link className="btn btn-primary btn-block btn-wrap" to={`/projects/${project.id}`}>
+          Open {project.title}
+        </Link>
+      </AuthCard>
+    );
+  }
+
+  if (invite.state === 'ended' || !project) {
+    return (
+      <AuthCard title="This invitation has ended">
+        <p>It was withdrawn or declined, or whoever joined with it is not in the project any more. Nobody can join with it now. If you think that this is a mistake, ask {inviter}.</p>
+        <Onwards />
       </AuthCard>
     );
   }
@@ -136,6 +135,7 @@ export function AcceptInvitePage() {
           {who} You are signed in as <b>{user.name}</b> ({user.email}), and this account is not in <b>{project.title}</b>.
         </p>
         <p className="small muted">If you have another account, use that one. Otherwise ask {inviter} for an invitation of your own.</p>
+        <Invitations />
         <button className="btn btn-primary btn-block btn-wrap" onClick={() => void signOut()}>
           Use another account
         </button>
@@ -147,6 +147,7 @@ export function AcceptInvitePage() {
       <AuthCard title={`Sign in to open ${project.title}`}>
         <p className="muted small">{who} If that was you, sign in to go on.</p>
         <SignInForm email={invite.joinedAs ? '' : email} forgot onDone={() => navigate(`/projects/${project.id}`, { replace: true })} />
+        <p className="small muted">If it was not you, ask {inviter} for an invitation of your own.</p>
       </AuthCard>
     );
   }
@@ -175,7 +176,7 @@ export function AcceptInvitePage() {
         <p>
           It was for <b>{email}</b>, to join <b>{project.title}</b>. An invitation can be used for a few days only. {capital(inviter)} can send you a new one.
         </p>
-        <SignInLink />
+        <Onwards />
       </AuthCard>
     );
   }
@@ -218,11 +219,18 @@ export function AcceptInvitePage() {
   );
 }
 
-const SignInLink = () => (
-  <p className="small" style={{ textAlign: 'center' }}>
-    <Link to="/sign-in">Go to sign in</Link>
-  </p>
-);
+/** Under a link with which nobody can join. Perhaps there is a newer invitation for whoever has opened it. */
+function Onwards() {
+  const { user } = useAuth();
+  return (
+    <>
+      {user && <Invitations />}
+      <p className="small" style={{ textAlign: 'center' }}>
+        {user ? <Link to="/">Go to your projects</Link> : <Link to="/sign-in">Go to sign in</Link>}
+      </p>
+    </>
+  );
+}
 
 /** For somebody who is not signed in: makes the account for the invited address, or uses it when it is there already. */
 function JoinForm(props: { email: string; known: boolean; inviter: string; busy: boolean; onJoin: (body: Joining) => void; children: ReactNode }) {

@@ -16,6 +16,8 @@ export function AccountPage() {
   const signInEnds = useSignInEnds();
   const [details, setDetails] = useState<AccountDetails | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** A new password ends the links that are on their way, so what the page says about them goes as well. */
+  const [passwords, setPasswords] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -53,8 +55,14 @@ export function AccountPage() {
         )}
         <div className="stack" style={{ gap: 16 }}>
           <Name user={user} />
-          <Address user={user} details={details} onChange={load} />
-          <Password user={user} onChange={load} />
+          <Address key={passwords} user={user} details={details} onChange={load} />
+          <Password
+            user={user}
+            onChange={() => {
+              setPasswords((n) => n + 1);
+              return load();
+            }}
+          />
           <Elsewhere details={details} onChange={load} />
         </div>
       </main>

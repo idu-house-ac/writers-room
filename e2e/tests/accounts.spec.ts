@@ -325,6 +325,8 @@ test('an attempt to sign out that did not work removes nothing much later', asyn
   await page.goto('/');
   await expect(projects(page)).toBeVisible();
   await page.route('**/api/auth/sign-out', (route) => route.abort());
+  // Nor is it known at once that they are still signed in.
+  await page.route('**/api/auth/me', (route) => route.abort(), { times: 1 });
   const asked = page.waitForResponse('**/api/auth/me');
   await menu(page, 'Sign out');
   await expect(page.getByRole('alert')).toContainText('You are still signed in');
@@ -419,6 +421,20 @@ test('whoever is signed in with the wrong one of two accounts comes to the scrip
   await signIn(dan.page, email, PASSWORD);
   await expect(dan.status).toHaveText('Saved');
   await dan.reads(SCRIPT);
+});
+
+test('whoever opens an invitation with the wrong account can use another one, also when signing out worked without an answer', async ({ room, newcomer, playwright }) => {
+  const { project } = await room();
+  const { page } = await newcomer('Cleo', project);
+  const owner = await connect(playwright, OLIVE);
+  const other = await newProject(owner, 'Another script');
+  await page.goto(await invite(owner, other.id, newAddress('Dan'), 'writer'));
+  await loseTheAnswer(page);
+  await page.getByRole('button', { name: 'Use another account' }).click();
+  await expect(page.getByRole('button', { name: 'Create account and join' })).toBeVisible();
+  await expect(page.getByText('is signed in')).toHaveCount(0);
+  await archive(owner, other.id);
+  await owner.dispose();
 });
 
 test('whoever is removed finds out why under the bell, and can be invited again', async ({ room, newcomer }) => {

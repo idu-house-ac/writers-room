@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { NO_NAME, ROLE_DESCRIPTIONS, ROLE_LABELS, type CurrentUser, type InvitePreview } from '@writers-room/shared';
 import { api, ApiError, errorMessage, isSignedOut } from '../api';
-import { useAuth, Waiting, type CameFrom } from '../auth';
+import { useAuth, useSignInEnds, Waiting, type CameFrom } from '../auth';
 import { AuthCard } from '../components/AuthCard';
 import { Invitations } from '../components/Invitations';
 import { AddressField, PasswordField } from '../components/PasswordField';
@@ -17,6 +17,7 @@ type Joining = { name: string; password: string } | { password: string } | { as:
 export function AcceptInvitePage() {
   const { token = '' } = useParams();
   const { user, loading, setUser, signOut, check } = useAuth();
+  useSignInEnds();
   const navigate = useNavigate();
   const [invite, setInvite] = useState<InvitePreview | null>(null);
   const [problem, setProblem] = useState<{ unknown: boolean; message: string } | null>(null);

@@ -63,6 +63,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /** What is to be done once nobody is signed in any more: one for each "Sign out". */
   const clearUps = useRef<(() => Promise<void>)[]>([]);
   const leaving = useRef<Promise<boolean> | null>(null);
+  const again = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const put = useCallback((next: CurrentUser | null) => {
     turn.current++;
@@ -106,7 +107,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         window.dispatchEvent(new CustomEvent(STILL_HERE, { detail: next.id }));
       } else if (mayGoTo(next, before)) arrive(next);
     } catch (err) {
-      if (asked === turn.current && now.current && err instanceof ApiError && err.status === 401) window.dispatchEvent(new Event(SIGNED_OUT));
+      if (err instanceof ApiError && err.status === 401) {
+        if (asked === turn.current && now.current) window.dispatchEvent(new Event(SIGNED_OUT));
+      } else if (clearUps.current.length) {
+        // Whether signing out has worked has to be known.
+        clearTimeout(again.current);
+        again.current = setTimeout(() => void check(), ASK_AGAIN_MS);
+      }
     }
   }, [put, arrive]);
 

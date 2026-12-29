@@ -3,7 +3,7 @@ import { BEN, OLIVE, PASSWORD, archive, changePerson, connect, invite, join, kee
 
 setup('the owner signs in and a colleague gets an account', async ({ playwright }) => {
   const olive = await connect(playwright);
-  const { user } = await post<{ user: { id: string } }>(olive, '/auth/sign-in', {
+  const { user } = await post<{ user: { id: string; email: string } }>(olive, '/auth/sign-in', {
     email: process.env.E2E_OWNER_EMAIL ?? 'owner@example.com',
     password: process.env.E2E_OWNER_PASSWORD ?? 'change-me-please',
   });
@@ -13,7 +13,7 @@ setup('the owner signs in and a colleague gets an account', async ({ playwright 
   const ben = await connect(playwright);
   const { user: him } = await join(ben, await invite(olive, project.id, newAddress('Ben'), 'writer'), { name: 'Ben', password: PASSWORD });
   // So that nobody is asked for it above a script.
-  for (const { id } of [user, him]) await changePerson(olive, id, { emailConfirmed: true });
+  for (const { id, email } of [user, him]) await changePerson(olive, id, { confirm: email });
   await keep(ben, BEN);
   await archive(olive, project.id);
 });

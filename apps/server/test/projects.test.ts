@@ -53,6 +53,16 @@ describe('projects dashboard', () => {
     expect((await ctx.app.inject({ method: 'POST', url: '/api/projects', payload: { title: 'x', formatProfile: 'feature' } })).statusCode).toBe(401);
   });
 
+  it('a title is one line, whoever gives it, and nothing is refused for that', async () => {
+    const title = 'Harbour"\r\n\nYour account was locked.\u2028Unlock it';
+    const { project } = (await post('/api/projects', stranger.cookie, { title, formatProfile: 'feature' })).json();
+    expect(project.title).toBe('Harbour" Your account was locked. Unlock it');
+    const url = `/api/projects/${project.id}`;
+    expect((await patch(url, stranger.cookie, { title: '\tNight\nShift\n' })).json().project.title).toBe('Night Shift');
+    expect((await patch(url, stranger.cookie, { title: '\n\n' })).statusCode).toBe(400);
+    await ctx.db.query('delete from projects where id = $1', [project.id]);
+  });
+
   it('archives and unarchives (owner only) and hides archived projects by default', async () => {
     const archived = await post(`/api/projects/${projectId}/archive`, owner.cookie);
     expect(archived.statusCode).toBe(200);

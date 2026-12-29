@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { addMember, afterQuery, confirmAddress, cookieFrom, createProject, createTestApp, forgotPassword, makeUser, signIn, tokenFromMail, until, wait, type TestContext, type TestUser } from './helpers';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addMember, afterQuery, confirmAddress, cookieFrom, createProject, createTestApp, forgotPassword, makeUser, signIn, tokenFromMail, until, wait, whileChanging, type TestContext, type TestUser } from './helpers';
+import { openPage } from './page';
 
 let ctx: TestContext;
 let ada: TestUser;
@@ -9,6 +10,7 @@ beforeAll(async () => {
   ctx = await createTestApp();
 });
 beforeEach(async () => {
+  vi.useRealTimers();
   Object.assign(ctx.mailer, { on: true, trouble: null });
   ctx.mailer.clear();
   await ctx.db.query('delete from sent_mail');
@@ -48,6 +50,45 @@ describe('somebody’s own account', () => {
     expect([(await me())?.name, await me(other)]).toEqual(['Ada', undefined]);
     await expect(signIn(ctx, ada.email)).rejects.toThrow('sign-in failed');
     await signIn(ctx, ada.email, 'blue teapot');
+  });
+
+  it('ends links for a new password from before when it gets one', async () => {
+    await confirmAddress(ctx, ada.email);
+    const token = await forgotPassword(ctx, ada.email);
+    await call('POST', '/account/password', ada.cookie, { current: 'password123', password: 'blue teapot' });
+    expect((await call('GET', `/auth/reset-password/${token}`, '')).statusCode).toBe(404);
+  });
+
+  it.each([
+    ['a new password', '/account/password', { current: 'password123', password: 'blue teapot' }],
+    ['signing out everywhere else', '/account/sign-out-others', {}],
+  ])('%s closes the windows in other browsers at once', async (_what, url, payload) => {
+    const project = await createProject(ctx, ada.cookie, 'Hers');
+    const there = await openPage(ctx, await signIn(ctx, ada.email), project);
+    await call('POST', url, ada.cookie, payload);
+    await until('the window hears it', () => there.heard('ended').length).finally(() => there.close());
+    expect(there.heard('ended')).toEqual([{ type: 'ended', reason: 'signed-out' }]);
+  });
+
+  it('has its new name at once on the pages of others, also when its own are closed', async () => {
+    const project = await createProject(ctx, ada.cookie, 'Hers');
+    const dan = await makeUser(ctx, `dan${n}@example.com`, 'Dan', 'guest');
+    await addMember(ctx, project.id, dan.id, 'writer');
+    const page = await openPage(ctx, ada.cookie, project);
+    const isTold = async (name: string) => {
+      const before = page.heard('project').length;
+      await call('PATCH', '/account', dan.cookie, { name });
+      await until('the page hears it', () => page.heard('project').length > before);
+    };
+    await isTold('Daniel');
+    // And at the caret, when they write themselves.
+    const his = await openPage(ctx, dan.cookie, project);
+    await isTold('Danny');
+    his.provider.awareness!.setLocalState({ cursor: null });
+    await until('the caret has the name', () => [...page.provider.awareness!.getStates().values()].some(({ user }) => user?.name === 'Danny')).finally(() => {
+      his.close();
+      page.close();
+    });
   });
 
   it('can be signed out of everywhere else', async () => {
@@ -109,6 +150,54 @@ describe('an address', () => {
     await signIn(ctx, `new${n}@example.com`);
   });
 
+  it('the email to a new one does not say whose account it is, but with which address to sign in', async () => {
+    await call('POST', '/account/email', ada.cookie, { email: `new${n}@example.com`, password: 'password123' });
+    const { text, html } = ctx.mailer.last()!;
+    for (const part of [text, html]) {
+      expect(part).toContain('sign in with the address that you have had until now');
+      expect(part).not.toMatch(/\bAda\b|ada\d/);
+    }
+    // The one for the present address is another.
+    await call('POST', '/account/confirm-email');
+    expect(ctx.mailer.last()!.text).toMatch(/^Hello Ada,\n\nPlease confirm/);
+  });
+
+  it('only waits for a link that really went out', async () => {
+    const change = async (email: string) => (await call('POST', '/account/email', ada.cookie, { email, password: 'password123' })).json().mail;
+    ctx.mailer.trouble = new Error('down');
+    expect([await change(`lost${n}@example.com`), (await account()).newEmail]).toEqual(['failed', null]);
+    ctx.mailer.trouble = null;
+    expect([await change(`there${n}@example.com`), (await account()).newEmail]).toEqual(['sent', `there${n}@example.com`]);
+    ctx.mailer.trouble = new Error('down');
+    expect([await change(`lost${n}@example.com`), (await account()).newEmail]).toEqual(['failed', `there${n}@example.com`]);
+    expect((await call('POST', '/auth/confirm-email', ada.cookie, { token: tokenFromMail(ctx, 'confirm-email') })).json().user.email).toBe(`there${n}@example.com`);
+  });
+
+  it('cannot be used to write to strangers all day', async () => {
+    const guest = await makeUser(ctx, `guest${n}@example.com`, 'Gus', 'guest');
+    const write = async (i: number) => (await call('POST', '/account/email', guest.cookie, { email: `stranger${i}@example.com`, password: 'password123' })).json().mail;
+    const said = [];
+    for (let i = 0; i < 11; i++) said.push(await write(i));
+    expect(said).toEqual([...Array<string>(10).fill('sent'), 'limit']);
+    await ctx.db.query(`update sent_mail set sent_at = now() - interval '23 hours'`);
+    expect(await write(11)).toBe('limit');
+    await ctx.db.query(`update sent_mail set sent_at = now() - interval '25 hours'`);
+    expect(await write(12)).toBe('sent');
+    // Nor to fill one mailbox.
+    const again = [];
+    for (let i = 0; i < 6; i++) again.push((await call('POST', '/account/confirm-email')).json().mail);
+    expect(again).toEqual([...Array<string>(5).fill('sent'), 'limit']);
+  });
+
+  it('that two people get at the same moment belongs to the first of them', async () => {
+    const email = `both${n}@example.com`;
+    await call('POST', '/account/email', ada.cookie, { email, password: 'password123' });
+    const token = tokenFromMail(ctx, 'confirm-email');
+    const ben = await makeUser(ctx, `ben${n}@example.com`, 'Ben');
+    const res = await whileChanging(ctx, (tx) => tx.query('update users set email = $2 where id = $1', [ben.id, email]), () => call('POST', '/auth/confirm-email', ada.cookie, { token }));
+    expect([res.statusCode, res.json().error]).toEqual([409, { code: 'taken', message: `There is an account with the address ${email} already.` }]);
+  });
+
   it('that somebody else has got in the meantime is not taken from them', async () => {
     await call('POST', '/account/email', ada.cookie, { email: `soon${n}@example.com`, password: 'password123' });
     const token = tokenFromMail(ctx, 'confirm-email');
@@ -131,17 +220,45 @@ describe('a forgotten password', () => {
     expect([await forgot(), await forgot('ghost@example.com')]).toEqual([{ mail: 'on' }, { mail: 'on' }]);
     ctx.mailer.on = false;
     expect([await forgot(), await forgot('ghost@example.com')]).toEqual([{ mail: 'off' }, { mail: 'off' }]);
-    Object.assign(ctx.mailer, { on: true, trouble: new Error('down') });
-    await confirmAddress(ctx, ada.email);
-    await forgot();
-    await until('that has failed', async () => (await ctx.db.query('select from sent_mail where result = \'failed\'')).rowCount);
-    expect([await forgot(), await forgot('ghost@example.com')]).toEqual([{ mail: 'trouble' }, { mail: 'trouble' }]);
   });
 
-  it('an address that nobody has confirmed gets a hint, not a key', async () => {
+  it('nor does it give an account away when the mail server stops working, or works again', async () => {
+    await confirmAddress(ctx, ada.email);
+    const start = Date.now();
+    const answers = async (minutes: number) => {
+      // For a minute it remembers how the mail server is.
+      vi.useFakeTimers({ toFake: ['Date'], now: start + minutes * 61_000 });
+      const said = [await forgot('ghost@example.com'), await forgot()];
+      await until('the email to the account is over', async () => (await ctx.db.query('select from sent_mail where result is not null and recipient = $1', [ada.email])).rowCount === minutes);
+      return [...said, await forgot('ghost@example.com')].map(({ mail }) => mail);
+    };
+    ctx.mailer.trouble = new Error('down');
+    expect(await answers(1)).toEqual(['trouble', 'trouble', 'trouble']);
+    ctx.mailer.trouble = null;
+    expect(await answers(2)).toEqual(['on', 'on', 'on']);
+    // Any other email says how it is as well, for example that it does not take ours.
+    await ctx.db.query(`insert into sent_mail (kind, recipient, result, problem) values ('invite', 'x@example.com', 'failed', 'no')`);
+    expect(await answers(3)).toEqual(['trouble', 'trouble', 'trouble']);
+  });
+
+  it('an address that nobody has confirmed gets a hint, not a key, and the administrators hear of it', async () => {
+    const boss = await makeUser(ctx, `boss${n}@example.com`, 'Bo', 'admin');
+    const news = async () => (await call('GET', '/notifications', boss.cookie)).json().notifications;
     await forgot();
-    await until('the email is there', () => ctx.mailer.last()?.to === ada.email);
+    await until('the administrator is told', async () => (await news()).length);
+    expect(ctx.mailer.last()!.to).toBe(ada.email);
+    expect(ctx.mailer.last()!.text).toContain('ask an administrator of Writers Room: they know about it now');
     expect(ctx.mailer.last()!.text).not.toContain('/reset-password/');
+    expect(await news()).toMatchObject([{ type: 'stuck', payload: { actor: { name: 'Ada' }, email: ada.email } }]);
+
+    // With a confirmed address it is not the address that keeps them out.
+    const eve = await makeUser(ctx, `eve${n}@example.com`, 'Eve');
+    await confirmAddress(ctx, eve.email);
+    ctx.mailer.trouble = new Error('down');
+    await forgot(eve.email);
+    await until('the administrator is told', async () => (await news()).length === 2);
+    expect((await news())[0].payload).toEqual({ actor: { id: eve.id, name: 'Eve' } });
+    await ctx.db.query(`update users set standing = 'team' where id = $1`, [boss.id]);
   });
 
   it('the link shows whose it is, works once, confirms the address and ends all others', async () => {
@@ -202,6 +319,16 @@ describe('guessing', () => {
     expect(answers.at(-1)).toBe(429);
   });
 
+  it('is forgotten with a new password: it was about the one before', async () => {
+    const res = await guess(ada.email, 'password123');
+    const known = { cookie: [res.headers['set-cookie']].flat().find((cookie) => cookie!.startsWith('wr_known='))!.split(';')[0]! };
+    for (let i = 0; i < 11; i++) await Promise.all([guess(ada.email), guess(ada.email, 'wrong one', known)]);
+    expect((await guess(ada.email, 'password123')).statusCode).toBe(429);
+    await confirmAddress(ctx, ada.email);
+    await call('POST', '/auth/reset-password', '', { token: await forgotPassword(ctx, ada.email), password: 'blue teapot' });
+    expect([(await guess(ada.email, 'blue teapot')).statusCode, (await guess(ada.email, 'blue teapot', known)).statusCode]).toEqual([200, 200]);
+  });
+
   it('the present password on the account page counts, too', async () => {
     const codes = [];
     for (let i = 0; i < 11; i++) codes.push((await call('POST', '/account/password', ada.cookie, { current: 'wrong one', password: 'blue teapot' })).statusCode);
@@ -242,7 +369,12 @@ describe('guests', () => {
   it('see no addresses and nothing about who is what, unless they are Owners', async () => {
     const guest = await makeUser(ctx, `guest${n}@example.com`, 'Gus', 'guest');
     const project = await createProject(ctx, ada.cookie, 'Hers');
-    await addMember(ctx, project.id, guest.id, 'reader');
+    await call('POST', `/projects/${project.id}/invites`, ada.cookie, { email: 'x@example.com', role: 'reader' });
+    for (const role of ['writer', 'commenter', 'reader']) {
+      await ctx.db.query('delete from project_members where user_id = $1', [guest.id]);
+      await addMember(ctx, project.id, guest.id, role);
+      expect((await call('GET', `/projects/${project.id}`, guest.cookie)).json().project.invites, role).toEqual([]);
+    }
     const [theirs, hers] = [await call('GET', `/projects/${project.id}`, guest.cookie), await call('GET', `/projects/${project.id}`)];
     expect(theirs.body).not.toContain('@');
     expect(theirs.json().project.members[0]).not.toHaveProperty('standing');

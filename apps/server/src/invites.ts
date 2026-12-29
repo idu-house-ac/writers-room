@@ -8,13 +8,14 @@ import { conflict, forbidden, gone, HttpError, notFound } from './errors';
 import { inviteEmail } from './mail';
 import { notifyProject } from './notify';
 import { requireAction } from './permissions';
-import { holdPeople, userJson, type UserRow } from './users';
+import { holdPeople, userColumns, userJson, type UserRow } from './users';
 
 export const INVITE_DAYS = 7;
 
 /** Nobody has answered it yet. It can be too old all the same. */
 const OPEN = (alias: string) => `${alias}.accepted_at is null and ${alias}.revoked_at is null and ${alias}.declined_at is null`;
 
+const NOT_OPEN = 'This invitation is not open any more.';
 export const NOT_VALID = 'This invitation link is not valid any more.';
 const EXPIRED = 'This invitation is more than a week old. Ask for a new one.';
 export const accountClosed = (words = 'This account is closed. An administrator of Writers Room can open it again.') => new HttpError(403, 'account_closed', words);
@@ -24,6 +25,8 @@ export const holdMembers = (tx: Queryable, projectId: string) => tx.query('selec
 
 /** Only somebody on the team can be an Owner. In invitations from before December 2026 it can still be anybody. */
 const roleFor = (role: Role, standing: Standing | null | undefined): Role => (role === 'owner' && !onTeam(standing) ? 'writer' : role);
+/** What the account with the invited address is, if there is one; in a query about the invitation `i`. */
+const THEIR_STANDING = '(select standing from users where email = i.email)';
 
 // ---- For Owners ----
 
@@ -37,10 +40,12 @@ export async function loadInvites(db: Queryable, projectId: string): Promise<Inv
     expired: boolean;
     inviter: UserSummary;
     account: InviteSummary['account'];
+    standing: Standing | null;
     links_by: string[];
   }>(
     `select i.id, i.email, i.role, i.created_at, i.expires_at, i.expires_at <= now() as expired, ${userJson('u')} as inviter,
             (select json_build_object('name', a.name, 'emailConfirmed', a.email_confirmed_at is not null) from users a where a.email = i.email) as account,
+            ${THEIR_STANDING} as standing,
             coalesce((select json_agg(distinct l.created_by) from invite_links l where l.invite_id = i.id and l.expires_at > now()), '[]'::json) as links_by
        from invites i join users u on u.id = i.invited_by
       where i.project_id = $1 and ${OPEN('i')}
@@ -50,7 +55,7 @@ export async function loadInvites(db: Queryable, projectId: string): Promise<Inv
   return rows.map((r) => ({
     id: r.id,
     email: r.email,
-    role: r.role,
+    role: roleFor(r.role, r.standing),
     invitedBy: r.inviter,
     createdAt: r.created_at.toISOString(),
     expiresAt: r.expires_at.toISOString(),
@@ -117,9 +122,42 @@ async function forAddress(tx: Queryable, projectId: string, senderId: string, { 
 }
 
 async function existing(tx: Queryable, projectId: string, inviteId: string): Found {
-  const { rows } = await tx.query<{ id: string; email: string; role: Role }>(`select id, email, role from invites i where id = $1 and project_id = $2 and ${OPEN('i')} for update`, [inviteId, projectId]);
-  if (!rows[0]) throw notFound('This invitation is not open any more.');
-  return { invite: rows[0], again: true };
+  const { rows } = await tx.query<{ id: string; email: string; role: Role; standing: Standing | null }>(
+    `select id, email, role, ${THEIR_STANDING} as standing from invites i where id = $1 and project_id = $2 and ${OPEN('i')} for update`,
+    [inviteId, projectId],
+  );
+  if (!rows[0]) throw notFound(NOT_OPEN);
+  const { id, email, role, standing } = rows[0];
+  return { invite: { id, email, role: roleFor(role, standing) }, again: true };
+}
+
+/**
+ * One answer, or one withdrawal, is for the address: a double click long ago made two invitations for one. Null when the one that is
+ * named is not open any more. Call this after `holdMembers`.
+ */
+async function endInvite(tx: Queryable, projectId: string, inviteId: string, how: 'declined_at' | 'revoked_at'): Promise<Role | null> {
+  const { rows } = await tx.query<{ role: Role }>(
+    `update invites i set ${how} = now() from invites named
+      where named.id = $1 and named.project_id = $2 and ${OPEN('named')} and i.project_id = named.project_id and i.email = named.email and ${OPEN('i')}
+      returning named.role`,
+    [inviteId, projectId],
+  );
+  return rows[0]?.role ?? null;
+}
+
+export async function withdraw(ctx: AppContext, projectId: string, inviteId: string): Promise<void> {
+  await withTransaction(ctx.db, async (tx) => {
+    await holdMembers(tx, projectId);
+    if (await endInvite(tx, projectId, inviteId, 'revoked_at')) return;
+    // Whoever withdraws it believes that nobody gets in with it.
+    const { rows } = await tx.query<{ name: string }>(
+      `select u.name from invites i join project_members m on m.project_id = i.project_id and m.user_id = i.accepted_by join users u on u.id = m.user_id
+        where i.id = $1 and i.project_id = $2`,
+      [inviteId, projectId],
+    );
+    if (rows[0]) throw conflict(`${rows[0].name} has joined with this invitation already. To take that back, remove them from the project.`, 'already_joined');
+  });
+  ctx.live.tell(projectId, { type: 'project' });
 }
 
 /**
@@ -160,10 +198,12 @@ interface FoundInvite {
   by_email: boolean;
 }
 
+/** One that was used says so for as long as whoever joined is there. After that it is over, and nobody learns the title from it any more. */
 export async function findByLink(db: Queryable, token: string): Promise<FoundInvite> {
   const { rows } = await db.query<FoundInvite>(
     `select i.id, i.email, i.role, i.project_id, p.title as project_title, u.name as inviter_name, l.by_email,
-            case when i.accepted_at is not null then 'used' when not (${OPEN('i')}) then 'ended' when l.expires_at <= now() then 'expired' else 'open' end as state
+            case when exists (select from project_members m where m.project_id = i.project_id and m.user_id = i.accepted_by) then 'used'
+                 when not (${OPEN('i')}) then 'ended' when l.expires_at <= now() then 'expired' else 'open' end as state
        from invite_links l join invites i on i.id = l.invite_id
        join projects p on p.id = i.project_id join users u on u.id = l.created_by
       where l.token_hash = $1`,
@@ -190,7 +230,7 @@ export async function preview(db: Queryable, token: string, viewer: UserRow | nu
     state: found.state,
     email: found.email,
     role: roleFor(found.role, account),
-    project: found.state === 'ended' ? null : { id: found.project_id, title: found.project_title },
+    project: found.state === 'ended' && !member ? null : { id: found.project_id, title: found.project_title },
     invitedBy: { name: found.inviter_name },
     accountExists: account !== null,
     joinedAs: joined_as && joined_as !== found.email ? hidden(joined_as) : null,
@@ -219,7 +259,10 @@ export async function accept<T extends { user: UserRow }>(ctx: AppContext, id: s
     if (!invite.open) throw notFound('This invitation has been withdrawn.');
     if (invite.expired) throw gone(EXPIRED);
     const found = await who(tx);
-    const { user } = found;
+    // As they are now: an administrator can have closed the account, or made them a guest, since it was looked up.
+    const { rows: now } = await tx.query<UserRow>(`select ${userColumns()} from users where id = $1 and closed_at is null`, [found.user.id]);
+    const user = now[0];
+    if (!user) throw accountClosed();
     const role = roleFor(invite.role, user.standing);
     const { rowCount } = await tx.query('insert into project_members (project_id, user_id, role) values ($1, $2, $3) on conflict do nothing', [projectId, user.id, role]);
     if (!rowCount) throw conflict(`You are in this project already. This invitation is for ${email}, and it is still open.`, 'already_member');
@@ -239,7 +282,7 @@ export async function accept<T extends { user: UserRow }>(ctx: AppContext, id: s
       // As long as no emails go out, every link is passed on by hand, and whoever does that knows it.
       ...(user.email === email && ctx.post.on && !user.email_confirmed_at && { unconfirmed: true }),
     });
-    return { ...found, projectId, role };
+    return { ...found, user, projectId, role };
   });
   ctx.live.tell(joined.projectId, { type: 'project' });
   return joined;
@@ -267,18 +310,20 @@ export async function myInvitations(ctx: AppContext, user: UserRow): Promise<MyI
 /** That an invitation is for whoever is signed in. */
 export async function requireMine(ctx: AppContext, user: UserRow, id: string): Promise<void> {
   const { rowCount } = await ctx.db.query('select from invites where id = $1 and email = $2', [id, user.email]);
-  if (!rowCount) throw notFound('This invitation is not open any more.');
+  if (!rowCount) throw notFound(NOT_OPEN);
   if (!maySee(ctx, user)) throw forbidden('Confirm your email address first.');
 }
 
 export async function decline(ctx: AppContext, user: UserRow, id: string): Promise<void> {
-  await withTransaction(ctx.db, async (tx) => {
-    const { rows } = await tx.query<{ project_id: string; title: string; role: Role }>(
-      `update invites i set declined_at = now() from projects p where p.id = i.project_id and i.id = $1 and i.email = $2 and ${OPEN('i')} returning i.project_id, p.title, i.role`,
-      [id, user.email],
-    );
-    if (!rows[0]) throw notFound('This invitation is not open any more.');
-    const { project_id: projectId, title, role } = rows[0];
+  const projectId = await withTransaction(ctx.db, async (tx) => {
+    const { rows } = await tx.query<{ project_id: string; title: string }>('select i.project_id, p.title from invites i join projects p on p.id = i.project_id where i.id = $1 and i.email = $2', [id, user.email]);
+    if (!rows[0]) throw notFound(NOT_OPEN);
+    const { project_id: projectId, title } = rows[0];
+    await holdMembers(tx, projectId);
+    const role = await endInvite(tx, projectId, id, 'declined_at');
+    if (!role) throw notFound(NOT_OPEN);
     await notifyProject(tx, projectId, 'owners', 'declined', { projectId, projectTitle: title, actor: { id: user.id, name: user.name }, role });
+    return projectId;
   });
+  ctx.live.tell(projectId, { type: 'project' });
 }

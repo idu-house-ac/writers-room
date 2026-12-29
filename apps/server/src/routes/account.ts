@@ -6,8 +6,8 @@ import { hashPassword, hashToken, randomToken } from '../auth/password';
 import { deleteSessions, toCurrentUser } from '../auth/session';
 import { withTransaction } from '../db';
 import { badRequest, conflict, gone, HttpError, notFound, parseBody } from '../errors';
-import { addressChangedEmail, confirmEmail } from '../mail';
-import { assertFree, endLinks } from '../people';
+import { addressChangedEmail, confirmEmail, newAddressEmail } from '../mail';
+import { assertFree, endLinks, unlessTaken } from '../people';
 import { requireUser } from '../plugins/auth';
 import { emailSchema, nameSchema, newPassword, typedPassword, userColumns, type UserRow } from '../users';
 
@@ -26,7 +26,11 @@ export async function accountRoutes(app: FastifyInstance, ctx: AppContext) {
   const sendConfirmation = async (user: UserRow, email: string): Promise<MailResult> => {
     const token = randomToken();
     await ctx.db.query('insert into email_links (token_hash, user_id, email, expires_at) values ($1, $2, $3, now() + make_interval(days => $4))', [hashToken(token), user.id, email, CONFIRM_DAYS]);
-    return ctx.post.send('confirm', confirmEmail({ to: email, name: user.name, link: `${ctx.config.APP_ORIGIN}/confirm-email/${token}`, expiresInDays: CONFIRM_DAYS }), user.id);
+    const parts = { to: email, link: `${ctx.config.APP_ORIGIN}/confirm-email/${token}`, expiresInDays: CONFIRM_DAYS };
+    const mail = await ctx.post.send('confirm', email === user.email ? confirmEmail({ ...parts, name: user.name }) : newAddressEmail(parts), user.id);
+    // The account page says where a link went, so one that went nowhere must not stay. While developing it is in the terminal (`off`).
+    if (mail !== 'sent' && mail !== 'off') await ctx.db.query('delete from email_links where token_hash = $1', [hashToken(token)]);
+    return mail;
   };
 
   app.get('/account', async (request): Promise<{ account: AccountDetails }> => {
@@ -44,6 +48,8 @@ export async function accountRoutes(app: FastifyInstance, ctx: AppContext) {
     const { name } = parseBody(z.object({ name: nameSchema }), request.body);
     await ctx.db.query('update users set name = $2 where id = $1', [user.id, name]);
     ctx.live.rename(user.id, name);
+    const { rows } = await ctx.db.query<{ project_id: string }>('select project_id from project_members where user_id = $1', [user.id]);
+    for (const { project_id: id } of rows) ctx.live.tell(id, { type: 'project' });
     return { user: toCurrentUser(ctx, { ...user, name }) };
   });
 
@@ -100,8 +106,7 @@ export async function accountRoutes(app: FastifyInstance, ctx: AppContext) {
       const { rows: before } = await tx.query<UserRow>(`select ${userColumns()} from users where id = $1 for update`, [user.id]);
       // Used in another window, or an administrator has corrected the address.
       if (!(await tx.query('select from email_links where token_hash = $1', [hashToken(token)])).rowCount) throw notFound('This link is not valid any more.');
-      if (before[0]!.email !== link.email) await assertFree(tx, link.email);
-      await tx.query('update users set email = $2, email_confirmed_at = now() where id = $1', [user.id, link.email]);
+      await unlessTaken(link.email, tx.query('update users set email = $2, email_confirmed_at = now() where id = $1', [user.id, link.email]));
       await endLinks(tx, user.id);
       return before[0]!;
     });

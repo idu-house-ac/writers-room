@@ -3,7 +3,8 @@ import type { InviteSummary, Notification, ProjectDetail } from '@writers-room/s
 import { MailError } from '../src/mail';
 import { MAIL_LIMITS } from '../src/post';
 import { loadConfig } from '../src/config';
-import { addMember, confirmAddress, cookieFrom, createProject, createTestApp, makeUser, TEST_DATABASE_URL, tokenFromMail, wait, type TestContext, type TestUser } from './helpers';
+import { addMember, confirmAddress, cookieFrom, createProject, createTestApp, makeUser, TEST_DATABASE_URL, tokenFromMail, until, wait, type TestContext, type TestUser } from './helpers';
+import { openPage } from './page';
 
 let ctx: TestContext;
 let owner: TestUser;
@@ -22,9 +23,11 @@ beforeEach(async () => {
 });
 afterAll(() => ctx.close());
 
-const call = (method: 'GET' | 'POST' | 'DELETE', url: string, who: { cookie: string } | null = null, payload?: object) =>
+const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, who: { cookie: string } | null = null, payload?: object) =>
   ctx.app.inject({ method, url: `/api${url}`, headers: who ? { cookie: who.cookie } : {}, ...(payload && { payload }) });
 const inviting = (email: string, role = 'writer', by = owner) => call('POST', `/projects/${project.id}/invites`, by, { email, role });
+const withdrawing = (id: string, by = owner) => call('DELETE', `/projects/${project.id}/invites/${id}`, by);
+const listed = async (): Promise<InviteSummary[]> => (await call('GET', `/projects/${project.id}/invites`, owner)).json().invites;
 const tokenOf = (link: string) => link.split('/').at(-1)!;
 const preview = async (token: string, who: { cookie: string } | null = null) => (await call('GET', `/auth/invites/${token}`, who)).json().invite;
 const join = (token: string, payload: object, who: { cookie: string } | null = null) => call('POST', `/auth/invites/${token}/accept`, who, payload);
@@ -122,6 +125,25 @@ describe('a link', () => {
     expect(await preview(token, { cookie })).toMatchObject({ state: 'used', member: true, project: { id: project.id } });
   });
 
+  it('that has been used is over when whoever joined has to go: nobody learns from it what the project is called now', async () => {
+    const person = await someone();
+    const { link } = (await inviting(person.email)).json();
+    await join(tokenOf(link), { as: person.id }, person);
+    await call('DELETE', `/projects/${project.id}/members/${person.id}`, owner);
+    await call('PATCH', `/projects/${project.id}`, owner, { title: 'Secret' });
+    for (const who of [person, null]) expect(await preview(tokenOf(link), who)).toMatchObject({ state: 'ended', project: null, member: false });
+    expect((await join(tokenOf(link), { as: person.id }, person)).json().error.code).toBe('used');
+  });
+
+  it('that has ended still brings somebody to the project who is in it', async () => {
+    const person = await someone();
+    const { link: first } = (await inviting(person.email)).json();
+    const { link: second } = (await inviting('person@work.example')).json();
+    await join(tokenOf(second), { as: person.id }, person);
+    expect(await preview(tokenOf(first), person)).toMatchObject({ state: 'ended', member: true, project: { id: project.id } });
+    expect(await preview(tokenOf(first))).toMatchObject({ state: 'ended', member: false, project: null });
+  });
+
   it('is not used up by somebody who tries out what a colleague will see', async () => {
     const { link } = (await inviting('colleague@example.com')).json();
     expect(await preview(tokenOf(link), owner)).toMatchObject({ state: 'open', member: true });
@@ -133,8 +155,9 @@ describe('a link', () => {
   it('lets somebody join with the account that they have, under another address', async () => {
     const nadia = await someone();
     const { link } = (await inviting('nadia@work.example')).json();
-    const res = await join(tokenOf(link), { as: nadia.id }, nadia);
-    expect(res.statusCode).toBe(200);
+    const res = await join(tokenFromMail(ctx, 'invite'), { as: nadia.id }, nadia);
+    // The link came by email, but to the other address. That says nothing about hers.
+    expect([res.statusCode, res.json().user.emailConfirmed]).toEqual([200, false]);
     expect(await members()).toEqual(['olive@example.com owner', `${nadia.email} writer`]);
     expect((await bell(owner))[0]!.payload).toMatchObject({ otherAddress: true, email: 'nadia@work.example' });
     // Later, on another computer: a hint, but not the whole address.
@@ -215,11 +238,17 @@ describe('under the bell', () => {
     const person = await someone();
     await confirmAddress(ctx, person.email);
     await inviting(person.email);
+    const [{ id }] = (await mine(person)).invitations;
+    const accepting = () => call('POST', `/invitations/${id}/accept`, person);
     await ctx.db.query(`update invites set expires_at = now() - interval '1 minute' where email = $1`, [person.email]);
     expect(await mine(person)).toEqual({ invitations: [], hidden: 0 });
+    // Their page may still show it.
+    expect((await accepting()).statusCode).toBe(410);
     await ctx.db.query(`update invites set expires_at = now() + interval '1 day' where email = $1`, [person.email]);
     await addMember(ctx, project.id, person.id, 'reader');
     expect(await mine(person)).toEqual({ invitations: [], hidden: 0 });
+    await call('DELETE', `/projects/${project.id}/members/${person.id}`, owner);
+    expect((await accepting()).statusCode).toBe(404);
   });
 });
 
@@ -232,13 +261,62 @@ describe('who may invite, and as what', () => {
     expect([res.statusCode, res.json().error.message]).toEqual([400, expect.stringContaining('change their role once they have joined')]);
   });
 
-  it('an invitation as Owner from before makes a guest a Writer, and somebody on the team an Owner', async () => {
+  it('an invitation as Owner from before makes a guest a Writer, and somebody on the team an Owner, and says so everywhere', async () => {
     const [guest, colleague] = [await someone(), await someone('team')];
-    for (const [person, role] of [[guest, 'writer'], [colleague, 'owner']] as const) {
+    for (const [person, role, words] of [[guest, 'writer', 'as a Writer.'], [colleague, 'owner', 'as an Owner.']] as const) {
       const { link } = (await inviting(person.email)).json();
       await ctx.db.query(`update invites set role = 'owner' where email = $1`, [person.email]);
       expect((await preview(tokenOf(link))).role).toBe(role);
+      const [invite] = await listed();
+      expect(invite!.role).toBe(role);
+      await call('POST', `/projects/${project.id}/invites/${invite!.id}/resend`, owner);
+      expect(ctx.mailer.last()!.text).toContain(words);
       expect((await join(tokenOf(link), { as: person.id }, person)).json().role).toBe(role);
+    }
+  });
+
+  it('Owners of another project cannot do anything with it', async () => {
+    const other = await someone('team');
+    const theirs = await createProject(ctx, other.cookie, 'Theirs');
+    const { link, invites } = (await inviting('x@example.com')).json();
+    const url = `/projects/${theirs.id}/invites/${invites[0].id}`;
+    for (const what of ['link', 'resend']) expect((await call('POST', `${url}/${what}`, other)).statusCode, what).toBe(404);
+    await call('DELETE', url, other);
+    expect(await listed()).toHaveLength(1);
+    await join(tokenOf(link), { name: 'X', password: 'blue teapot' });
+    // Nor does it tell them who has joined.
+    expect((await call('DELETE', url, other)).body).not.toContain('X has joined');
+  });
+
+  it('withdrawing it too late says who is in already', async () => {
+    const { link, invites } = (await inviting('eve@example.com')).json();
+    const cookie = cookieFrom(await join(tokenOf(link), { name: 'Eve', password: 'blue teapot' }));
+    const res = await withdrawing(invites[0].id);
+    expect([res.statusCode, res.json().error]).toEqual([409, { code: 'already_joined', message: 'Eve has joined with this invitation already. To take that back, remove them from the project.' }]);
+    const { user } = (await call('GET', '/auth/me', { cookie })).json();
+    await call('DELETE', `/projects/${project.id}/members/${user.id}`, owner);
+    // Nobody is in with it any more, so that is as good as withdrawn.
+    expect((await withdrawing(invites[0].id)).statusCode).toBe(200);
+  });
+
+  it('withdrawing and declining it are seen at once by whoever has Share open', async () => {
+    const person = await someone();
+    await confirmAddress(ctx, person.email);
+    const page = await openPage(ctx, owner.cookie, project);
+    const isTold = async (what: () => PromiseLike<unknown>) => {
+      const before = page.heard('project').length;
+      await what();
+      await until('the page hears it', () => page.heard('project').length > before);
+    };
+    try {
+      for (const what of [(id: string) => withdrawing(id), (id: string) => call('POST', `/invitations/${id}/decline`, person)]) {
+        const { invites } = (await inviting(person.email)).json();
+        await until('the page has heard of the invitation', () => page.heard('project').length);
+        await isTold(() => what(invites[0].id));
+        expect(await listed()).toEqual([]);
+      }
+    } finally {
+      page.close();
     }
   });
 
@@ -253,14 +331,36 @@ describe('who may invite, and as what', () => {
     ]);
   });
 
-  it('two open invitations for one address, from a double click long ago, are no trouble', async () => {
-    const person = await someone();
+  /** Two for one address, from a double click long ago. Returns the keys of their links. */
+  const twice = async (email: string): Promise<string[]> => {
     const tokens = [];
     for (let i = 0; i < 2; i++) {
       tokens.push(tokenOf((await inviting('double@example.com')).json().link));
       await ctx.db.query(`update invites set email = 'double${i}@example.com' where email = 'double@example.com'`);
     }
-    await ctx.db.query(`update invites set email = $1 where email like 'double%'`, [person.email]);
+    await ctx.db.query(`update invites set email = $1 where email like 'double%'`, [email]);
+    return tokens;
+  };
+
+  it('two open invitations for one address end together: one answer, or one withdrawal, is enough', async () => {
+    const person = await someone();
+    await confirmAddress(ctx, person.email);
+    for (const end of [(id: string) => withdrawing(id), (id: string) => call('POST', `/invitations/${id}/decline`, person)]) {
+      const tokens = await twice(person.email);
+      const { invites } = (await inviting('somebody.else@example.com')).json();
+      const { invitations } = await mine(person);
+      expect([invites.length, invitations.length]).toEqual([3, 2]);
+      expect((await end(invitations[0].id)).statusCode).toBe(200);
+      expect((await mine(person)).invitations).toEqual([]);
+      expect((await listed()).map(({ email }) => email)).toEqual(['somebody.else@example.com']);
+      for (const token of tokens) expect((await preview(token)).state).toBe('ended');
+    }
+    expect((await bell(owner)).filter(({ type, payload }) => type === 'declined' && payload.projectId === project.id)).toHaveLength(1);
+  });
+
+  it('two open invitations for one address, from a double click long ago, are no trouble', async () => {
+    const person = await someone();
+    const tokens = await twice(person.email);
     expect((await inviting(person.email, 'reader')).statusCode).toBe(200);
     expect((await join(tokens[0]!, { as: person.id }, person)).statusCode).toBe(200);
     expect((await call('GET', `/projects/${project.id}/invites`, owner)).json().invites).toEqual([]);

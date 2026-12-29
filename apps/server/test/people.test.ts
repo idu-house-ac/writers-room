@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PeopleList, Person } from '@writers-room/shared';
-import { addMember, afterQuery, confirmAddress, createProject, createTestApp, makeUser, signIn, tokenFromMail, until, type TestContext, type TestUser } from './helpers';
+import { addMember, afterQuery, confirmAddress, createProject, createTestApp, makeUser, signIn, tokenFromMail, until, whileChanging, type TestContext, type TestUser } from './helpers';
 import { openPage } from './page';
 
 let ctx: TestContext;
@@ -111,6 +111,29 @@ describe('closing an account', () => {
     expect([res.statusCode, res.json().error.code]).toEqual([403, 'account_closed']);
   });
 
+  it('also ends invitations to them, and links for new passwords that they made as an administrator', async () => {
+    const project = await createProject(ctx, boss.cookie, 'Night Shift');
+    const other = await makeUser(ctx, `other${n}@example.com`, 'Other', 'admin');
+    await call('POST', `/projects/${project.id}/invites`, boss, { email: other.email, role: 'writer' });
+    const token = (await call('POST', `/people/${ada.id}/password-link`, other)).json().link.split('/').at(-1);
+    await close(other);
+    expect((await call('GET', `/projects/${project.id}/invites`)).json().invites).toEqual([]);
+    expect((await call('GET', `/auth/reset-password/${token}`, null)).statusCode).toBe(404);
+    expect((await call('POST', '/auth/reset-password', null, { token, password: 'blue teapot' })).statusCode).toBe(404);
+  });
+
+  it('leaves the other Owner as the last one, who has to stay', async () => {
+    const [other, project] = [await makeUser(ctx, `other${n}@example.com`, 'Other'), await createProject(ctx, ada.cookie, 'Night Shift')];
+    const member = (who: TestUser) => `/projects/${project.id}/members/${who.id}`;
+    await addMember(ctx, project.id, other.id, 'owner');
+    await close(other);
+    expect((await call('DELETE', member(ada), ada)).statusCode).toBe(400);
+    expect((await call('PATCH', member(ada), ada, { role: 'writer' })).statusCode).toBe(400);
+    // Nor can somebody who cannot sign in become one.
+    expect((await call('PATCH', member(other), ada, { role: 'writer' })).statusCode).toBe(200);
+    expect((await call('PATCH', member(other), ada, { role: 'owner' })).json().error.code).toBe('account_closed');
+  });
+
   it('nobody stays in who was just signing in', async () => {
     afterQuery(ctx, /from users where email = \$1/, () => close(ada));
     const res = await call('POST', '/auth/sign-in', null, { email: ada.email, password: 'password123' });
@@ -164,6 +187,14 @@ describe('who is what', () => {
     expect(await me(boss)).toBe(200);
   });
 
+  it('changes one thing at a time, so that nobody has to find out how far it got', async () => {
+    for (const change of [{}, { standing: 'admin', email: boss.email }, { standing: 'admin', confirm: ada.email }]) {
+      const res = await call('PATCH', `/people/${ada.id}`, boss, change);
+      expect([res.statusCode, res.json().error.message]).toEqual([400, 'Change one thing at a time.']);
+    }
+    expect(await person(ada.id)).toMatchObject({ standing: 'team', emailConfirmed: false });
+  });
+
   it('is nothing else, and for nobody who is not there', async () => {
     expect((await place(ada, 'king')).statusCode).toBe(400);
     for (const id of ['nonsense', '00000000-0000-4000-8000-000000000000']) expect((await call('PATCH', `/people/${id}`, boss, { standing: 'team' })).statusCode).toBe(404);
@@ -173,14 +204,38 @@ describe('who is what', () => {
 });
 
 describe('an address', () => {
+  const change = (email: string) => call('PATCH', `/people/${ada.id}`, boss, { email });
+  const confirm = (email: string) => call('PATCH', `/people/${ada.id}`, boss, { confirm: email });
+
   it('that was mistyped can be corrected, until it is confirmed', async () => {
-    const change = (email: string) => call('PATCH', `/people/${ada.id}`, boss, { email });
+    const { link } = (await call('POST', `/people/${ada.id}/password-link`)).json();
     expect((await change(boss.email)).json().error.code).toBe('taken');
     expect((await change(`right${n}@example.com`)).statusCode).toBe(200);
     expect((await news(ada))[0]).toMatchObject({ type: 'address', payload: { email: `right${n}@example.com` } });
-    await call('PATCH', `/people/${ada.id}`, boss, { emailConfirmed: true });
+    // Whoever has the wrong mailbox gets nowhere with what was sent there.
+    expect((await call('GET', `/auth/reset-password/${link.split('/').at(-1)}`, null)).statusCode).toBe(404);
+    expect((await confirm(`right${n}@example.com`)).statusCode).toBe(200);
     expect(await person(ada.id)).toMatchObject({ email: `right${n}@example.com`, emailConfirmed: true });
     expect((await change(`other${n}@example.com`)).json().error.code).toBe('confirmed');
+  });
+
+  it('is only confirmed when it is the one that the administrator has seen', async () => {
+    await change(`right${n}@example.com`);
+    const res = await confirm(ada.email);
+    expect([res.statusCode, res.json().error]).toEqual([409, { code: 'address_changed', message: `The address has been changed to right${n}@example.com in the meantime. Look at it again.` }]);
+    expect((await person(ada.id)).emailConfirmed).toBe(false);
+  });
+
+  it('that they are confirming at this very moment stays theirs', async () => {
+    const res = await whileChanging(ctx, (tx) => tx.query('update users set email_confirmed_at = now() where id = $1', [ada.id]), () => change(`stranger${n}@example.com`));
+    expect([res.statusCode, res.json().error.code]).toEqual([409, 'confirmed']);
+    expect((await person(ada.id)).email).toBe(ada.email);
+  });
+
+  it('that somebody else gets at this very moment is taken', async () => {
+    const [ben, email] = [await makeUser(ctx, `ben${n}@example.com`, 'Ben'), `both${n}@example.com`];
+    const res = await whileChanging(ctx, (tx) => tx.query('update users set email = $2 where id = $1', [ben.id, email]), () => change(email));
+    expect([res.statusCode, res.json().error.code]).toEqual([409, 'taken']);
   });
 });
 
@@ -191,6 +246,8 @@ describe('a link for a new password', () => {
   it('is for whoever cannot get an email; they hear that there was one', async () => {
     const token = await make();
     expect((await news(ada))[0]).toMatchObject({ type: 'password_link', payload: { actor: { name: 'Boss' } } });
+    const { rows } = await ctx.db.query(`select round(extract(epoch from expires_at - now()) / 3600)::int as hours from password_resets where user_id = $1`, [ada.id]);
+    expect(rows).toEqual([{ hours: 24 }]);
     const res = await use(token);
     // It came from an administrator, not by email: that shows nothing about the address.
     expect(res.json().user).toMatchObject({ email: ada.email, emailConfirmed: false });
@@ -221,6 +278,23 @@ describe('at the same moment', () => {
       if (left) await call('POST', `/people/projects/${project.id}/own`);
       expect((await ctx.db.query('select from invite_links where created_by = $1', [one.id])).rowCount).toBe(0);
     }
+  });
+
+  it('nobody joins with an account that is being closed, and nobody becomes an Owner who is being made a guest', async () => {
+    const project = await createProject(ctx, boss.cookie, 'Ours');
+    const { link } = (await call('POST', `/projects/${project.id}/invites`, boss, { email: `new${n}@example.com`, role: 'writer' })).json();
+    await ctx.db.query(`update invites set role = 'owner' where project_id = $1`, [project.id]);
+    const token = link.split('/').at(-1);
+    const joining = () => call('POST', `/auth/invites/${token}/accept`, ada, { as: ada.id });
+    afterQuery(ctx, /from invite_links l join invites/, () => close(ada));
+    const res = await joining();
+    expect([res.statusCode, res.json().error.code]).toEqual([403, 'account_closed']);
+    expect((await call('GET', `/auth/invites/${token}`, null)).json().invite.state).toBe('open');
+    await open(ada);
+    ada = { ...ada, cookie: await signIn(ctx, ada.email) };
+    afterQuery(ctx, /from invite_links l join invites/, () => place(ada, 'guest'));
+    expect((await joining()).json()).toMatchObject({ role: 'writer', user: { standing: 'guest' } });
+    expect((await call('GET', `/projects/${project.id}`, ada)).json().project.myRole).toBe('writer');
   });
 
   it('an invitation that is being sent does not outlive the account of whoever sends it', async () => {

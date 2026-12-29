@@ -203,7 +203,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
     clear();
     setOpen(next);
   };
-  const change = (what: string, body: { standing?: Standing; email?: string; emailConfirmed?: true }, then: string) =>
+  const change = (what: string, body: { standing?: Standing; email?: string; confirm?: string }, then: string) =>
     void act(what, async () => {
       onList(await api<PeopleList>(path, { method: 'PATCH', body }));
       setOpen(null);
@@ -302,7 +302,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
               Do you know that {name} reads the emails that go to <b className="break">{person.email}</b>? Links for a new password then go there, and whoever reads them can sign in as {name}.
             </>
           ),
-          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => change('theirs', { emailConfirmed: true }, 'The address is confirmed.')}>
+          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => change('theirs', { confirm: person.email }, 'The address is confirmed.')}>
             {busy ? 'Saving…' : me ? 'Yes, it is mine' : 'Yes, it is theirs'}
           </button>,
         )}

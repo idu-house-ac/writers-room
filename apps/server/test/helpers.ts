@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { ProjectDetail, Standing } from '@writers-room/shared';
 import { buildApp } from '../src/app';
 import { loadConfig } from '../src/config';
-import { createDb, resetDatabase, type Db } from '../src/db';
+import { createDb, resetDatabase, type Db, type Queryable } from '../src/db';
 import { LiveScripts, type LiveOptions } from '../src/live';
 import { MemoryMailer } from '../src/mail';
 import { createUser } from '../src/users';
@@ -158,6 +158,21 @@ export function afterQuery(ctx: TestContext, like: RegExp, work: () => Promise<u
     return answer;
   };
   ctx.db.query = asked as unknown as typeof query;
+}
+
+/** Two people do something at the same moment: `change` is not over before `meanwhile` waits for it. */
+export async function whileChanging<T>(ctx: TestContext, change: (tx: Queryable) => Promise<unknown>, meanwhile: () => PromiseLike<T>): Promise<T> {
+  const tx = await ctx.db.connect();
+  try {
+    await tx.query('begin');
+    await change(tx);
+    const answer = Promise.resolve(meanwhile());
+    await until('that waits', async () => (await ctx.db.query(`select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rowCount);
+    await tx.query('commit');
+    return await answer;
+  } finally {
+    tx.release(true);
+  }
 }
 
 /** The database refuses statements like this until the returned function is called. */

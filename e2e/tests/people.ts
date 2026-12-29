@@ -71,10 +71,10 @@ export const invite = async (api: APIRequestContext, project: string, email: str
 
 /** With a new account, or with the one that is signed in. */
 export const join = (api: APIRequestContext, link: string, as: { name: string; password: string } | { as: string }) =>
-  post<{ user: { id: string } }>(api, `/auth/invites/${link.split('/').pop()}/accept`, as);
+  post<{ user: { id: string; email: string } }>(api, `/auth/invites/${link.split('/').pop()}/accept`, as);
 
 /** What an administrator can change on the page People. */
-export async function changePerson(admin: APIRequestContext, person: string, change: { standing?: 'guest' | 'team'; emailConfirmed?: true }): Promise<void> {
+export async function changePerson(admin: APIRequestContext, person: string, change: { standing?: 'guest' | 'team'; confirm?: string }): Promise<void> {
   const response = await admin.patch(`/api/people/${person}`, { data: change });
   if (!response.ok()) throw new Error(`${response.status()} ${await response.text()}`);
 }

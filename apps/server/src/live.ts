@@ -540,11 +540,7 @@ export class LiveScripts {
 
   /** Somebody has another name now. The others see it at the latest when that person's caret moves. */
   rename(userId: string, name: string): void {
-    for (const { context: seat, document } of this.pages()) {
-      if (seat.user.id !== userId) continue;
-      seat.user = { ...seat.user, name };
-      this.tell(document.name, { type: 'project' });
-    }
+    for (const { context: seat } of this.pages()) if (seat.user.id === userId) seat.user = { ...seat.user, name };
   }
 
   /** A comment was put somewhere. */

@@ -2,8 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { STANDINGS } from '@writers-room/shared';
 import type { AppContext } from '../app';
-import { parseBody } from '../errors';
-import { closeAccount, listPeople, makePasswordLink, ownProject, reopenAccount, requireAdmin, setAddress, setStanding } from '../people';
+import { badRequest, parseBody } from '../errors';
+import { closeAccount, confirmAddress, listPeople, makePasswordLink, ownProject, reopenAccount, requireAdmin, setAddress, setStanding } from '../people';
 import { requireUser } from '../plugins/auth';
 import { emailSchema } from '../users';
 
@@ -16,11 +16,13 @@ export async function peopleRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get('/people', () => listPeople(ctx));
 
   app.patch<P>('/people/:id', async (request) => {
-    const change = parseBody(z.object({ standing: z.enum(STANDINGS).optional(), email: emailSchema.optional(), emailConfirmed: z.literal(true).optional() }), request.body);
+    const change = parseBody(z.object({ standing: z.enum(STANDINGS).optional(), email: emailSchema.optional(), confirm: z.string().optional() }), request.body);
+    // Each is done by itself, and nobody should have to find out which of them were.
+    if (Object.keys(change).length !== 1) throw badRequest('Change one thing at a time.');
     const [admin, { id }] = [requireUser(request), request.params];
     if (change.standing) await setStanding(ctx, admin, id, change.standing);
-    if (change.email) await setAddress(ctx, admin, id, { email: change.email });
-    if (change.emailConfirmed) await setAddress(ctx, admin, id, 'confirm');
+    if (change.email) await setAddress(ctx, admin, id, change.email);
+    if (change.confirm !== undefined) await confirmAddress(ctx, admin, id, change.confirm);
     return listPeople(ctx);
   });
 

@@ -6,7 +6,8 @@ import type { AppContext } from '../app';
 import { withTransaction, type Queryable } from '../db';
 import { badRequest, conflict, HttpError, notFound, parseBody } from '../errors';
 import { newScript, pageCountOf, stateOf } from '../docs';
-import { decline, holdMembers, invite, loadInvites, myInvitations, accept, requireMine, withdrawInvites } from '../invites';
+import { decline, holdMembers, invite, loadInvites, myInvitations, accept, requireMine, withdraw, withdrawInvites } from '../invites';
+import { oneLine } from '../mail';
 import { notify, notifyProject } from '../notify';
 import { requireUser } from '../plugins/auth';
 import { getRole, requireAction } from '../permissions';
@@ -15,7 +16,8 @@ import { LARGE, linesSchema } from './snapshots';
 
 const roleSchema = z.enum(ROLES, 'Choose a role.');
 const invitedRoleSchema = z.enum(['writer', 'commenter', 'reader'], 'Invite them as Writer, Commenter or Reader. To make somebody an Owner, change their role once they have joined.');
-const titleSchema = z.string('Give the project a title.').trim().min(1, 'Give the project a title.').max(200, 'Use at most 200 characters for the title.');
+/** A title stands in invitations. With a line break in it, it is made one line and not refused: a script that only a browser still has must get in. */
+const titleSchema = z.string('Give the project a title.').overwrite(oneLine).trim().min(1, 'Give the project a title.').max(200, 'Use at most 200 characters for the title.');
 
 const teamOnly = (message: string) => new HttpError(403, 'team_only', message);
 const NO_NEW_ONES = 'New projects are started by the team. Ask whoever invited you, if you need one.';
@@ -284,7 +286,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = requireUser(request);
     const { id, inviteId } = request.params;
     await requireAction(ctx.db, id, user.id, 'manage_members');
-    await ctx.db.query('update invites set revoked_at = now() where id = $1 and project_id = $2 and accepted_at is null and revoked_at is null and declined_at is null', [inviteId, id]);
+    await withdraw(ctx, id, inviteId);
     return { invites: await loadInvites(ctx.db, id) };
   });
 

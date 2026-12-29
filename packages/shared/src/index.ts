@@ -170,11 +170,11 @@ export interface ProjectDetail extends ProjectSummary {
 
 /** What somebody sees who opens the link of an invitation. */
 export interface InvitePreview {
-  /** `used`: somebody has joined with it. `ended`: withdrawn or declined. */
+  /** `used`: somebody has joined with it. `ended`: withdrawn or declined, or whoever joined with it is not in the project any more. */
   state: 'open' | 'expired' | 'used' | 'ended';
   email: string;
   role: Role;
-  /** Null when it has ended. */
+  /** Null when it has ended, except for whoever is in the project. */
   project: { id: string; title: string } | null;
   invitedBy: { name: string };
   /** There is an account with this address already. */
@@ -277,7 +277,7 @@ export interface CommentThread {
 /**
  * mention, reply: in a comment. joined, declined: an invitation, for Owners. role, removed, archived, unarchived, owner
  * (somebody made themselves Owner of a project that had none): for those it is about. standing, address, password_link:
- * what an administrator did to an account. stuck (cannot get a new password alone), kept (a script that only a browser still
+ * what an administrator did to an account. stuck (cannot get a new password alone; `email`: because this one is not confirmed), kept (a script that only a browser still
  * had): for administrators. invite: until December 2026.
  */
 export type NotificationType =

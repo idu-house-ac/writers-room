@@ -117,25 +117,39 @@ async function assertNotLastAdmin(tx: Queryable, userId: string): Promise<void> 
   if (!rowCount) throw badRequest('There has to be an administrator. Make somebody else one first.');
 }
 
-/** An administrator knows whose address it is, or corrects one that was mistyped. */
-export async function setAddress(ctx: AppContext, admin: UserRow, userId: string, change: { email: string } | 'confirm'): Promise<void> {
+/** An administrator corrects an address that was mistyped. */
+export async function setAddress(ctx: AppContext, admin: UserRow, userId: string, email: string): Promise<void> {
   await asAdmin(ctx, admin, userId, async (tx, person) => {
-    if (change === 'confirm') return void (await tx.query('update users set email_confirmed_at = coalesce(email_confirmed_at, now()) where id = $1', [userId]));
-    const { email } = change;
     if (person.email === email) return;
-    if (person.email_confirmed_at) throw conflict('This address is confirmed. Only they can change it, on their account page.', 'confirmed');
-    await assertFree(tx, email);
-    await tx.query('update users set email = $2 where id = $1', [userId, email]);
+    // Asked in the same breath: they may be opening the link to confirm the old one right now.
+    const { rowCount } = await unlessTaken(email, tx.query('update users set email = $2 where id = $1 and email_confirmed_at is null', [userId, email]));
+    if (!rowCount) throw conflict('This address is confirmed. Only they can change it, on their account page.', 'confirmed');
     await endLinks(tx, userId);
     if (userId !== admin.id) await notify(tx, [userId], 'address', { actor: actor(admin), email });
   });
 }
 
-/** An address belongs to one account. */
-export async function assertFree(tx: Queryable, email: string): Promise<void> {
-  const { rowCount } = await tx.query('select from users where email = $1', [email]);
-  if (rowCount) throw conflict(`There is an account with the address ${email} already.`, 'taken');
+/** An administrator knows that an address is theirs: the one that the page showed, and no other. */
+export async function confirmAddress(ctx: AppContext, admin: UserRow, userId: string, shown: string): Promise<void> {
+  await asAdmin(ctx, admin, userId, async (tx) => {
+    const { rows } = await tx.query<{ email: string }>('update users set email_confirmed_at = case when email = $2 then coalesce(email_confirmed_at, now()) else email_confirmed_at end where id = $1 returning email', [userId, shown]);
+    if (rows[0]!.email !== shown) throw conflict(`The address has been changed to ${rows[0]!.email} in the meantime. Look at it again.`, 'address_changed');
+  });
 }
+
+const taken = (email: string) => conflict(`There is an account with the address ${email} already.`, 'taken');
+
+/** An address belongs to one account. */
+export async function assertFree(db: Queryable, email: string): Promise<void> {
+  const { rowCount } = await db.query('select from users where email = $1', [email]);
+  if (rowCount) throw taken(email);
+}
+
+/** Every change of an address goes through here: only the database knows for sure when two people get the same one at the same moment. */
+export const unlessTaken = <T>(email: string, change: Promise<T>): Promise<T> =>
+  change.catch((error: { code?: string; constraint?: string }) => {
+    throw error.code === '23505' && error.constraint === 'users_email_key' ? taken(email) : error;
+  });
 
 export async function closeAccount(ctx: AppContext, admin: UserRow, userId: string): Promise<void> {
   if (userId === admin.id) throw badRequest('You cannot close your own account. Another administrator can.');

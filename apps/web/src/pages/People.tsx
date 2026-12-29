@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { STANDING_DESCRIPTIONS, STANDING_LABELS, STANDINGS, type PeopleList, type Person, type Standing } from '@writers-room/shared';
-import { api, errorMessage } from '../api';
+import { api, ApiError, errorMessage } from '../api';
 import { useAuth, useSignInEnds } from '../auth';
 import { Avatar } from '../components/Avatar';
 import { Dialog } from '../components/Dialog';
@@ -9,6 +9,7 @@ import { LinkToCopy } from '../components/LinkToCopy';
 import { Said } from '../components/Said';
 import { TopBar } from '../components/TopBar';
 import { closing, inOrder, plural, standingChange } from '../lib/accountWords';
+import { focusAgain, inView } from '../lib/focus';
 import { timeAgo } from '../lib/time';
 import { useAct } from '../lib/useAct';
 
@@ -31,10 +32,32 @@ export function PeoplePage() {
   );
 }
 
+/** What is said above the list, because the card or the section that it is about has moved or gone. */
+interface News {
+  error?: string;
+  done?: ReactNode;
+}
+type OnList = (list: PeopleList, news?: News) => void;
+type OnRefused = (err: unknown, id?: string) => Promise<void>;
+
+/** In which part of the page this person stands, or a project without an Owner. */
+const placeOf = (list: PeopleList | null, id?: string) => {
+  const person = list?.people.find((one) => one.id === id);
+  return person ? (person.closedAt ? 'closed' : 'open') : list?.withoutOwner.length ? 'projects' : 'nowhere';
+};
+
 function People() {
+  const { check } = useAuth();
   const signInEnds = useSignInEnds();
   const [list, setList] = useState<PeopleList | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [news, setNews] = useState<News | null>(null);
+  const top = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!news) return;
+    inView(top.current);
+    focusAgain(top.current);
+  }, [news]);
 
   const load = useCallback(async () => {
     try {
@@ -45,6 +68,19 @@ function People() {
     }
   }, [signInEnds]);
   useEffect(() => void load(), [load]);
+
+  const onList: OnList = (next, news) => {
+    setList(next);
+    setNews(news ?? null);
+  };
+  /** Something was refused, most likely because it is not any more as this page shows it. */
+  const onRefused: OnRefused = async (err, id) => {
+    if (!(err instanceof ApiError)) return;
+    if (err.code === 'admins_only') return check();
+    if (err.status !== 404 && err.status !== 409) return;
+    const next = await api<PeopleList>('/people').catch(() => null);
+    if (next) onList(next, placeOf(next, id) === placeOf(list, id) ? undefined : { error: err.message });
+  };
 
   if (!list) {
     return error ? (
@@ -65,9 +101,12 @@ function People() {
   const unconfirmed = open.some((person) => !person.emailConfirmed);
   return (
     <div className="stack" style={{ gap: 20 }}>
-      <p className="muted small">Everybody who has an account here. Accounts are only made by invitation: open a project and click “Share”.</p>
+      <div className="stack" ref={top} tabIndex={-1}>
+        <p className="muted small">Everybody who has an account here. Accounts are only made by invitation: open a project and click “Share”.</p>
+        <Said {...news} />
+      </div>
 
-      {list.toCheck && <WhoIsOnTheTeam onList={setList} />}
+      {list.toCheck && <WhoIsOnTheTeam onList={onList} onRefused={onRefused} />}
       {admins === 1 && (
         <p className="notice">
           There is only one administrator. Make somebody whom you trust one as well: if the only one forgets their password{list.sendsEmail ? ' and cannot get into their mailbox' : ''}, a new one can only be set with a command on the server.
@@ -78,11 +117,11 @@ function People() {
       ) : (
         unconfirmed && <p className="notice">Some addresses are not confirmed. Whoever has one of those cannot get a new password by email, and has to ask you for a link. If you know that an address is theirs, say so here.</p>
       )}
-      {list.withoutOwner.length > 0 && <WithoutOwner list={list} onList={setList} />}
+      {list.withoutOwner.length > 0 && <WithoutOwner list={list} onList={onList} onRefused={onRefused} />}
 
       <section aria-label="Accounts" className="stack" style={{ gap: 12 }}>
         {open.map((person) => (
-          <PersonCard key={person.id} person={person} onlyAdmin={admins === 1 && person.standing === 'admin'} onList={setList} />
+          <PersonCard key={person.id} person={person} onlyAdmin={admins === 1 && person.standing === 'admin'} onList={onList} onRefused={onRefused} />
         ))}
       </section>
 
@@ -90,7 +129,7 @@ function People() {
         <section className="stack" aria-label="Closed accounts" style={{ gap: 12 }}>
           <h2>Closed accounts</h2>
           {closed.map((person) => (
-            <ClosedCard key={person.id} person={person} onList={setList} />
+            <ClosedCard key={person.id} person={person} onList={onList} onRefused={onRefused} />
           ))}
         </section>
       )}
@@ -111,10 +150,26 @@ function People() {
   );
 }
 
-type OnList = (list: PeopleList) => void;
+/** `useAct` for something that is done to a person or a project in the list. */
+function useChange(onRefused: OnRefused) {
+  const { act, ...rest } = useAct();
+  const change = (what: string, work: () => Promise<string | void>, id?: string) =>
+    act(what, () =>
+      work().catch(async (err: unknown) => {
+        await onRefused(err, id);
+        throw err;
+      }),
+    );
+  return { ...rest, change };
+}
 
-function WhoIsOnTheTeam({ onList }: { onList: OnList }) {
-  const { busy, error, act } = useAct();
+interface Changing {
+  onList: OnList;
+  onRefused: OnRefused;
+}
+
+function WhoIsOnTheTeam({ onList, onRefused }: Changing) {
+  const { busy, error, change } = useChange(onRefused);
   return (
     <section className="card panel stack to-check" aria-label="Who is on your team?">
       <h2>Who is on your team?</h2>
@@ -123,7 +178,7 @@ function WhoIsOnTheTeam({ onList }: { onList: OnList }) {
       </p>
       <Said error={error} />
       <div>
-        <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void act('checked', async () => onList(await api<PeopleList>('/people/checked', { method: 'POST', body: {} })))}>
+        <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => void change('checked', async () => onList(await api<PeopleList>('/people/checked', { method: 'POST', body: {} })))}>
           This is right
         </button>
       </div>
@@ -131,8 +186,8 @@ function WhoIsOnTheTeam({ onList }: { onList: OnList }) {
   );
 }
 
-function WithoutOwner({ list, onList }: { list: PeopleList; onList: OnList }) {
-  const { busy, error, done, act } = useAct();
+function WithoutOwner({ list, onList, onRefused }: Changing & { list: PeopleList }) {
+  const { busy, error, change } = useChange(onRefused);
   return (
     <section className="card panel stack" aria-label="Projects without an Owner">
       <h2>Projects without an Owner</h2>
@@ -147,9 +202,15 @@ function WithoutOwner({ list, onList }: { list: PeopleList; onList: OnList }) {
             className="btn btn-sm"
             disabled={Boolean(busy)}
             onClick={() =>
-              void act(id, async () => {
-                onList(await api<PeopleList>(`/people/projects/${id}/own`, { method: 'POST', body: {} }));
-                return `You are now the Owner of ${title}.`;
+              void change(id, async () => {
+                const next = await api<PeopleList>(`/people/projects/${id}/own`, { method: 'POST', body: {} });
+                onList(next, {
+                  done: (
+                    <>
+                      You are now the Owner of {title}. <Link to={`/projects/${id}`}>Open it</Link>
+                    </>
+                  ),
+                });
               })
             }
           >
@@ -157,7 +218,7 @@ function WithoutOwner({ list, onList }: { list: PeopleList; onList: OnList }) {
           </button>
         </div>
       ))}
-      <Said error={error} done={done} />
+      <Said error={error} />
     </section>
   );
 }
@@ -190,21 +251,33 @@ function Who({ person, badge }: { person: Person; badge: ReactNode }) {
 /** What is open under somebody's name. */
 type Open = { is: 'standing'; to: Standing } | { is: 'theirs' } | { is: 'correct' } | { is: 'link'; link?: string } | { is: 'close' };
 
-function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: boolean; onList: OnList }) {
+function PersonCard({ person, onlyAdmin, onList, onRefused }: Changing & { person: Person; onlyAdmin: boolean }) {
   const { user, check } = useAuth();
   const [open, setOpen] = useState<Open | null>(null);
   const [email, setEmail] = useState('');
-  const { busy, error, done, act, clear } = useAct();
+  const { busy, error, done, change, clear } = useChange(onRefused);
+  const card = useRef<HTMLElement>(null);
+  /** The button that has opened something here, and the one that was pressed in it. */
+  const opener = useRef<Element | null>(null);
+  const pressed = useRef<Element | null>(null);
+  useEffect(() => {
+    if (!busy && opener.current) focusAgain(pressed.current, opener.current, card.current);
+  }, [busy, open]);
   const me = person.id === user?.id;
   const { name } = person;
   const path = `/people/${person.id}`;
 
   const show = (next: Open | null) => {
+    if (next) opener.current = document.activeElement;
     clear();
     setOpen(next);
   };
-  const change = (what: string, body: { standing?: Standing; email?: string; confirm?: string }, then: string) =>
-    void act(what, async () => {
+  const act = (what: string, work: () => Promise<string | void>) => {
+    pressed.current = document.activeElement;
+    void change(what, work, person.id);
+  };
+  const save = (what: string, body: { standing?: Standing; email?: string; confirm?: string }, then: string) =>
+    act(what, async () => {
       onList(await api<PeopleList>(path, { method: 'PATCH', body }));
       setOpen(null);
       // The page itself depends on what the person signed in is.
@@ -229,7 +302,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
   );
 
   return (
-    <article className="card panel stack person" aria-label={name}>
+    <article className="card panel stack person" aria-label={name} ref={card} tabIndex={-1} onKeyDown={(e) => e.key === 'Escape' && open && show(null)}>
       <div className="row wrap" style={{ gap: 12 }}>
         <Who person={person} badge={<span className={`badge${person.emailConfirmed ? ' badge-live' : ''}`}>{person.emailConfirmed ? 'Confirmed' : 'Not confirmed'}</span>} />
         <select
@@ -286,7 +359,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
       {open?.is === 'standing' &&
         box(
           standingChange(person, open.to, me),
-          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => change('standing', { standing: open.to }, `${name} is now: ${STANDING_LABELS[open.to]}.`)}>
+          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => save('standing', { standing: open.to }, `${name} is now: ${STANDING_LABELS[open.to]}.`)}>
             {busy ? 'Saving…' : 'Change'}
           </button>,
         )}
@@ -302,7 +375,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
               Do you know that {name} reads the emails that go to <b className="break">{person.email}</b>? Links for a new password then go there, and whoever reads them can sign in as {name}.
             </>
           ),
-          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => change('theirs', { confirm: person.email }, 'The address is confirmed.')}>
+          <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => save('theirs', { confirm: person.email }, 'The address is confirmed.')}>
             {busy ? 'Saving…' : me ? 'Yes, it is mine' : 'Yes, it is theirs'}
           </button>,
         )}
@@ -313,7 +386,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
           onSubmit={(e: FormEvent) => {
             e.preventDefault();
             const to = email.trim();
-            change('correct', { email: to }, me ? `You sign in with ${to} from now on.` : `${name} signs in with ${to} from now on. They are told so in Writers Room. If they cannot get in, tell them yourself.`);
+            save('correct', { email: to }, me ? `You sign in with ${to} from now on.` : `${name} signs in with ${to} from now on. They are told so in Writers Room. If they cannot get in, tell them yourself.`);
           }}
         >
           <div className="field">
@@ -350,7 +423,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
             <button
               className="btn btn-primary"
               disabled={Boolean(busy)}
-              onClick={() => void act('link', async () => setOpen({ is: 'link', link: (await api<{ link: string }>(`${path}/password-link`, { method: 'POST', body: {} })).link }))}
+              onClick={() => act('link', async () => setOpen({ is: 'link', link: (await api<{ link: string }>(`${path}/password-link`, { method: 'POST', body: {} })).link }))}
             >
               {busy ? 'One moment…' : 'Make the link'}
             </button>,
@@ -371,7 +444,7 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
                 Cancel
               </button>
               {/* This card goes away with it: closed accounts stand at the end of the page. */}
-              <button className="btn btn-danger" disabled={Boolean(busy)} onClick={() => void act('close', async () => onList(await api<PeopleList>(`${path}/close`, { method: 'POST', body: {} })))}>
+              <button className="btn btn-danger" disabled={Boolean(busy)} onClick={() => act('close', async () => onList(await api<PeopleList>(`${path}/close`, { method: 'POST', body: {} })))}>
                 {busy ? 'Closing…' : 'Close account'}
               </button>
             </div>
@@ -384,13 +457,13 @@ function PersonCard({ person, onlyAdmin, onList }: { person: Person; onlyAdmin: 
   );
 }
 
-function ClosedCard({ person, onList }: { person: Person; onList: OnList }) {
-  const { busy, error, act } = useAct();
+function ClosedCard({ person, onList, onRefused }: Changing & { person: Person }) {
+  const { busy, error, change } = useChange(onRefused);
   return (
     <article className="card panel stack person" aria-label={person.name}>
       <div className="row wrap" style={{ gap: 12 }}>
         <Who person={person} badge={<span className="badge">Closed {timeAgo(person.closedAt!)}</span>} />
-        <button className="btn btn-sm" disabled={Boolean(busy)} onClick={() => void act('open', async () => onList(await api<PeopleList>(`/people/${person.id}/open`, { method: 'POST', body: {} })))}>
+        <button className="btn btn-sm" disabled={Boolean(busy)} onClick={() => void change('open', async () => onList(await api<PeopleList>(`/people/${person.id}/open`, { method: 'POST', body: {} })), person.id)}>
           {busy ? 'Opening…' : 'Open again'}
         </button>
       </div>

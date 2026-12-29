@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ProjectDetail, ProjectSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
@@ -7,13 +7,15 @@ import { Dialog } from './Dialog';
 import { clearCopies, type LeftWords } from './leftCopies';
 import { Question } from './Question';
 import { ShareDialog } from './ShareDialog';
-import { archiveQuestion, leaveQuestion } from './sharing';
+import { archiveQuestion, leaveQuestion, notInIt } from './sharing';
 
 interface Props {
   project: ProjectSummary;
   onClose: () => void;
   /** Takes care of it when nobody is signed in any more. */
   signInEnds: (err: unknown) => boolean;
+  /** Somebody has removed this person from the project since the list was loaded. */
+  onGone: () => void;
 }
 
 /** After somebody has left a project, nothing of its script stays in this browser. Words of theirs that the server never got are shown first. */
@@ -37,7 +39,9 @@ function useLeft({ project, onClose }: Props, onLeft: () => void) {
 
 /** The list of projects does not know the invitations, so they are asked for first. */
 export function ShareProject(props: Props & { onChange: (project: ProjectDetail) => void; onLeft: () => void }) {
-  const { project, onClose, onChange, signInEnds } = props;
+  const { project, onClose, onChange, onGone, signInEnds } = props;
+  const gone = useRef(onGone);
+  gone.current = onGone;
   const { left, shown } = useLeft(props, props.onLeft);
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +49,7 @@ export function ShareProject(props: Props & { onChange: (project: ProjectDetail)
     setError(null);
     return api<{ project: ProjectDetail }>(`/projects/${project.id}`).then(
       (r) => setDetail(r.project),
-      (err) => signInEnds(err) || setError(errorMessage(err)),
+      (err) => (notInIt(err) ? gone.current() : signInEnds(err) || setError(errorMessage(err))),
     );
   }, [project.id, signInEnds]);
   useEffect(() => void load(), [load]);
@@ -56,7 +60,7 @@ export function ShareProject(props: Props & { onChange: (project: ProjectDetail)
       setDetail(next);
       onChange(next);
     };
-    return <ShareDialog project={detail} onClose={onClose} onChange={change} onLeft={() => void left()} signInEnds={signInEnds} />;
+    return <ShareDialog project={detail} onClose={onClose} onChange={change} onLeft={() => void left()} onGone={onGone} signInEnds={signInEnds} />;
   }
   return (
     <Dialog title={`Share ${project.title}`} onClose={onClose} wide>
@@ -79,7 +83,7 @@ export function ShareProject(props: Props & { onChange: (project: ProjectDetail)
 }
 
 export function LeaveProject(props: Props & { onLeft: () => void }) {
-  const { project, onClose, signInEnds } = props;
+  const { project, onClose, onGone, signInEnds } = props;
   const { user } = useAuth();
   const me = user?.id ?? '';
   const [busy, setBusy] = useState(false);
@@ -93,7 +97,8 @@ export function LeaveProject(props: Props & { onLeft: () => void }) {
       await api(`/projects/${project.id}/members/${me}`, { method: 'DELETE' });
       await left();
     } catch (err) {
-      if (!signInEnds(err)) setError(errorMessage(err));
+      if (notInIt(err)) onGone();
+      else if (!signInEnds(err)) setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -107,7 +112,7 @@ export function LeaveProject(props: Props & { onLeft: () => void }) {
   );
 }
 
-export function ArchiveProject({ project, onClose, onDone, signInEnds }: Props & { onDone: () => void }) {
+export function ArchiveProject({ project, onClose, onDone, onGone, signInEnds }: Props & { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -119,6 +124,7 @@ export function ArchiveProject({ project, onClose, onDone, signInEnds }: Props &
       onDone();
       onClose();
     } catch (err) {
+      if (notInIt(err)) return onGone();
       if (!signInEnds(err)) setError(errorMessage(err));
       setBusy(false);
     }

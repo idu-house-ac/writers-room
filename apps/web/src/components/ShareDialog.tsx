@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 import { can, NO_NAME, ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type InviteSummary, type MailResult, type MemberSummary, type ProjectDetail, type Role } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
+import { focusAgain, inView } from '../lib/focus';
 import { timeAgo } from '../lib/time';
 import { Avatar } from './Avatar';
 import { copyText, CopyLink } from './copy';
 import { Dialog } from './Dialog';
 import { Question } from './Question';
-import { inviteAnswer, INVITED_AS, leaveQuestion, listOf, mayBecomeOwner, ownersOf, removeQuestion, roleQuestion } from './sharing';
+import { inviteAnswer, INVITED_AS, leaveQuestion, listOf, mayBecomeOwner, NOT_IN_IT, notInIt, ownersOf, removeQuestion, roleQuestion } from './sharing';
 
 /** Where in the window something is asked, answered or went wrong: a member or an invitation by its id, or one of these. */
 type Place = string | 'form' | 'leave' | 'load';
@@ -27,8 +28,10 @@ export function ShareDialog(props: {
   project: ProjectDetail;
   onClose: () => void;
   onChange: (project: ProjectDetail) => void;
-  /** This person is not in the project any more. */
+  /** This person has left the project. */
   onLeft: () => void;
+  /** Somebody has removed them. Without this the window says so. */
+  onGone?: () => void;
   /** Takes care of it when nobody is signed in any more. */
   signInEnds?: (err: unknown) => boolean;
 }) {
@@ -44,21 +47,34 @@ export function ShareDialog(props: {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
 
-  // Others may have joined, left or been invited since the project was opened.
-  const latest = useRef({ project, onChange });
-  latest.current = { project, onChange };
-  useEffect(() => {
-    let current = true;
-    api<{ project: ProjectDetail }>(`/projects/${project.id}`).then(
-      (r) => current && latest.current.onChange(r.project),
-      (err) => current && setError({ place: 'load', text: errorMessage(err) }),
-    );
-    return () => {
-      current = false;
-    };
+  const latest = useRef({ project, onChange, onGone: props.onGone });
+  latest.current = { project, onChange, onGone: props.onGone };
+  const open = useRef(true);
+  /** Others may have joined, left or been invited since the project was opened. Returns what went wrong. */
+  const load = useCallback(async (): Promise<string | null> => {
+    try {
+      const r = await api<{ project: ProjectDetail }>(`/projects/${project.id}`);
+      if (open.current) latest.current.onChange(r.project);
+      return null;
+    } catch (err) {
+      if (!notInIt(err)) return errorMessage(err);
+      if (open.current) latest.current.onGone?.();
+      return NOT_IN_IT;
+    }
   }, [project.id]);
+  useEffect(() => {
+    open.current = true;
+    void load().then((text) => text && setError({ place: 'load', text }));
+    return () => {
+      open.current = false;
+    };
+  }, [load]);
 
+  /** What was pressed last, and the headline above it: the keyboard goes back there. */
+  const pressed = useRef<{ button: Element | null; headline?: Element | null } | null>(null);
   async function run(place: Place, work: () => Promise<void>) {
+    const button = document.activeElement;
+    pressed.current = { button, headline: button?.closest('section')?.querySelector('h3') };
     setBusy(place);
     setError(null);
     setAnswer(null);
@@ -66,17 +82,28 @@ export function ShareDialog(props: {
       await work();
       setAsking(null);
     } catch (err) {
-      if (!props.signInEnds?.(err)) setError({ place, text: errorMessage(err) });
+      if (props.signInEnds?.(err)) return;
+      // Most likely something is not any more as this window shows it.
+      const out = (await load()) === NOT_IN_IT;
+      setError(out ? { place: 'load', text: NOT_IN_IT } : { place, text: errorMessage(err) });
     } finally {
       setBusy(null);
     }
   }
+  useEffect(() => {
+    if (busy || !pressed.current) return;
+    focusAgain(pressed.current.button, pressed.current.headline);
+    pressed.current = null;
+  }, [busy]);
   const ask = (next: Asking | null) => {
     setAsking(next);
     setError(null);
     if (next) setAnswer(null);
   };
-  const failed = (place: Place) => (error?.place === place ? error.text : null);
+  const isThere = (place: Place) =>
+    place === 'form' ? canManage : [...project.members, ...(canManage ? project.invites : [])].some(({ id }) => id === (place === 'leave' ? me : place));
+  /** At the top when its place has gone, for example an invitation with which somebody has just joined. */
+  const failed = (place: Place) => (error && (isThere(error.place) ? error.place : 'load') === place ? error.text : null);
   const applyInvites = (invites: InviteSummary[]) => latest.current.onChange({ ...latest.current.project, invites });
 
   const invite = (e: FormEvent) => {
@@ -131,13 +158,16 @@ export function ShareDialog(props: {
     });
 
   const answered = (place: Place) =>
-    answer?.place === place && (
+    answer?.place === place &&
+    // The link is worth nothing any more once somebody has joined with it, said no or withdrawn it.
+    project.invites.some((invitation) => invitation.email === answer.email) && (
       <div className={`notice stack${answer.sent ? ' notice-ok' : ''}`}>
         <p role="status">{answer.text}</p>
         <CopyLink key={answer.link} link={answer.link} label={`Invitation link for ${answer.email}`} copied={answer.copied} />
       </div>
     );
 
+  const linkText = (invitation: InviteSummary) => (invitation.expired && !project.sendsEmail ? 'New link' : 'Copy link');
   const guests = project.members.filter((m) => canManage && !m.closed && m.role !== 'owner' && !mayBecomeOwner(m, iAmAdmin)).map((m) => m.name);
   const owners = ownersOf(project.members);
 
@@ -147,13 +177,13 @@ export function ShareDialog(props: {
         className="stack"
         style={{ gap: 22 }}
         onKeyDown={(e) => {
-          if (e.key !== 'Escape' || !asking) return;
+          if (e.key !== 'Escape' || !asking || !isThere(asking.place)) return;
           // Only the question goes away, not the window.
           e.stopPropagation();
           ask(null);
         }}
       >
-        {failed('load') && <p className="error" role="alert">{failed('load')}</p>}
+        {failed('load') && <p className="error" role="alert" ref={inView}>{failed('load')}</p>}
         {canManage && (
           <form onSubmit={invite} className="stack" style={{ gap: 10 }}>
             {user?.name === NO_NAME && (
@@ -195,11 +225,14 @@ export function ShareDialog(props: {
         )}
 
         <section aria-label="Members">
-          <h3 style={{ marginBottom: 6 }}>In this project</h3>
+          <h3 style={{ marginBottom: 6 }} tabIndex={-1}>
+            In this project
+          </h3>
           {project.members.map((m) => {
             const mine = m.id === me;
             const picked = asking?.place === m.id && asking.what === 'role' ? asking.to : null;
             const question = picked && picked !== m.role ? roleQuestion(m, picked, me, project.invites) : null;
+            const removing = asking?.place === m.id && asking.what === 'remove';
             return (
               <div className="member" key={m.id}>
                 <div className="member-row wrap">
@@ -234,7 +267,7 @@ export function ShareDialog(props: {
                         ))}
                       </select>
                       {!mine && (
-                        <button type="button" className="btn btn-ghost btn-sm btn-danger" disabled={busy === m.id} onClick={() => ask({ place: m.id, what: 'remove' })}>
+                        <button type="button" className="btn btn-ghost btn-sm btn-danger" aria-label={`Remove ${m.name}`} disabled={busy === m.id} onClick={() => ask({ place: m.id, what: 'remove' })}>
                           Remove
                         </button>
                       )}
@@ -246,7 +279,7 @@ export function ShareDialog(props: {
                 {picked && question && (
                   <Question key={picked} text={question.text} yes={question.button} busy={busy === m.id} error={failed(m.id)} keepFocus onYes={() => void changeRole(m, picked)} onNo={() => ask(null)} />
                 )}
-                {asking?.place === m.id && asking.what === 'remove' && (
+                {removing && (
                   <Question
                     text={removeQuestion(m, project.title, project.invites)}
                     yes={`Remove ${m.name}`}
@@ -257,6 +290,7 @@ export function ShareDialog(props: {
                     onNo={() => ask(null)}
                   />
                 )}
+                {!question && !removing && failed(m.id) && <p className="error" role="alert">{failed(m.id)}</p>}
               </div>
             );
           })}
@@ -274,7 +308,9 @@ export function ShareDialog(props: {
 
         {canManage && (
           <section aria-label="Open invitations">
-            <h3 style={{ marginBottom: 6 }}>Open invitations</h3>
+            <h3 style={{ marginBottom: 6 }} tabIndex={-1}>
+              Open invitations
+            </h3>
             {project.invites.length === 0 ? (
               <p className="small faint">No open invitations.</p>
             ) : (
@@ -294,15 +330,21 @@ export function ShareDialog(props: {
                       </div>
                     </div>
                     {project.sendsEmail && (
-                      <button type="button" className="btn btn-sm" disabled={busy === invitation.id} onClick={() => void sendAgain(invitation)}>
+                      <button type="button" className="btn btn-sm" aria-label={`Send again to ${invitation.email}`} disabled={busy === invitation.id} onClick={() => void sendAgain(invitation)}>
                         Send again
                       </button>
                     )}
                     {/* Without emails, both would do the same. */}
-                    <button type="button" className="btn btn-sm" disabled={busy === invitation.id} onClick={() => void newLink(invitation)}>
-                      {invitation.expired && !project.sendsEmail ? 'New link' : 'Copy link'}
+                    <button type="button" className="btn btn-sm" aria-label={`${linkText(invitation)} for ${invitation.email}`} disabled={busy === invitation.id} onClick={() => void newLink(invitation)}>
+                      {linkText(invitation)}
                     </button>
-                    <button type="button" className="btn btn-ghost btn-sm btn-danger" disabled={busy === invitation.id} onClick={() => ask({ place: invitation.id, what: 'withdraw' })}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm btn-danger"
+                      aria-label={`Withdraw the invitation to ${invitation.email}`}
+                      disabled={busy === invitation.id}
+                      onClick={() => ask({ place: invitation.id, what: 'withdraw' })}
+                    >
                       Withdraw
                     </button>
                   </div>
@@ -327,7 +369,10 @@ export function ShareDialog(props: {
 
         {project.members.some((m) => m.id === me) && (
           <section aria-label="Leave">
-            {asking?.what === 'leave' ? (
+            <button type="button" className="btn btn-ghost btn-sm btn-danger" onClick={() => ask({ place: 'leave', what: 'leave' })}>
+              Leave this project
+            </button>
+            {asking?.what === 'leave' && (
               <Question
                 text={leaveQuestion(project.title, project.myRole, me, canManage ? project.invites : null)}
                 yes="Leave"
@@ -337,10 +382,6 @@ export function ShareDialog(props: {
                 onYes={() => void leave()}
                 onNo={() => ask(null)}
               />
-            ) : (
-              <button type="button" className="btn btn-ghost btn-sm btn-danger" onClick={() => ask({ place: 'leave', what: 'leave' })}>
-                Leave this project
-              </button>
             )}
           </section>
         )}

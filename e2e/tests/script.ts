@@ -189,9 +189,10 @@ export async function giveRole(page: Page, name: string, role: Role): Promise<vo
 /** Removes a member in the Share window, which is open on this page. Returns what the window asked before. */
 export async function remove(page: Page, name: string): Promise<string> {
   const member = page.getByRole('dialog').locator('.member', { hasText: name });
-  await member.getByRole('button', { name: 'Remove', exact: true }).click();
-  const asked = await member.getByRole('group', { name: 'Question' }).innerText();
   await member.getByRole('button', { name: `Remove ${name}` }).click();
+  const question = member.getByRole('group', { name: 'Question' });
+  const asked = await question.innerText();
+  await question.getByRole('button', { name: `Remove ${name}` }).click();
   await expect(member).toHaveCount(0);
   return asked;
 }

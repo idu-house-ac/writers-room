@@ -2,11 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { Notification } from '@writers-room/shared';
 import { api } from '../api';
+import { useAuth } from '../auth';
 import { timeAgo } from '../lib/time';
 import { Invitations, useInvitations } from './Invitations';
 import { newsLine, newsPlace } from './news';
 
+/** News after which somebody is, or may do, something else here. The page behind the message has to show it. */
+const aboutMe = ({ type, readAt }: Notification) => !readAt && (type === 'standing' || type === 'address');
+
 export function NotificationBell() {
+  const { check } = useAuth();
   const [items, setItems] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const [open, setOpen] = useState(false);
@@ -15,16 +20,20 @@ export function NotificationBell() {
   const bell = useRef<HTMLButtonElement>(null);
   const waiting = invitations.length + hidden;
   const count = unread + waiting;
+  const known = useRef<ReadonlySet<string>>(new Set());
 
   const load = useCallback(async () => {
     try {
       const r = await api<{ notifications: Notification[]; unread: number }>('/notifications');
       setItems(r.notifications);
       setUnread(r.unread);
+      const news = r.notifications.filter((n) => aboutMe(n) && !known.current.has(n.id));
+      known.current = new Set(r.notifications.map(({ id }) => id));
+      if (news.length) await check();
     } catch {
       /* offline */
     }
-  }, []);
+  }, [check]);
   useEffect(() => {
     void load();
     const t = setInterval(load, 20_000);

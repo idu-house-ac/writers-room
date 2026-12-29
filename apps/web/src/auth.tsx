@@ -60,6 +60,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const go = useRef(navigate);
   go.current = navigate;
+  /** What is to be done once nobody is signed in any more: one for each "Sign out". */
+  const clearUps = useRef<(() => Promise<void>)[]>([]);
+  const leaving = useRef<Promise<boolean> | null>(null);
 
   const put = useCallback((next: CurrentUser | null) => {
     turn.current++;
@@ -98,6 +101,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (asked !== turn.current) return;
       if (before?.id === next.id) {
         if (JSON.stringify(before) !== JSON.stringify(next)) put(next);
+        // Signing out has not worked. Then it must not have any effect later either.
+        if (!leaving.current) clearUps.current = [];
         window.dispatchEvent(new CustomEvent(STILL_HERE, { detail: next.id }));
       } else if (mayGoTo(next, before)) arrive(next);
     } catch (err) {
@@ -163,10 +168,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [notSignedOut]);
 
-  /** What is to be done once nobody is signed in any more. Signing out can also have worked without an answer: then this page finds it out later. */
-  const clearUps = useRef<(() => Promise<void>)[]>([]);
+  // Signing out can also have worked without an answer: then this page finds it out later. Over an open script `user` stays.
   useEffect(() => {
-    if (user === null) for (const clearUp of clearUps.current.splice(0)) void clearUp();
+    const over = () => {
+      setNotSignedOut(0);
+      for (const clearUp of clearUps.current.splice(0)) void clearUp();
+    };
+    if (user === null) over();
+    window.addEventListener(SIGNED_OUT, over);
+    return () => window.removeEventListener(SIGNED_OUT, over);
   }, [user]);
 
   const signIn = useCallback(
@@ -180,7 +190,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [arrive, tellOthers],
   );
 
-  const leaving = useRef<Promise<boolean> | null>(null);
   const signOut = useCallback((then: CameFrom = {}) => {
     const leave = async () => {
       const ask = (behind: Behind) => new Promise<boolean>((answer) => setAsking({ behind, answer })).finally(() => setAsking(null));
@@ -190,7 +199,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         await api('/auth/sign-out', { method: 'POST' });
       } catch {
-        setNotSignedOut((n) => n + 1);
+        // Unless this page has heard in the meantime that it has worked.
+        if (clearUps.current.length) {
+          setNotSignedOut((n) => n + 1);
+          void check();
+        }
         return false;
       }
       setNotSignedOut(0);
@@ -199,7 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return true;
     };
     return (leaving.current ??= leave().finally(() => (leaving.current = null)));
-  }, [setUser]);
+  }, [setUser, check]);
 
   const loading: AuthState['loading'] = unknown && (away ? 'away' : true);
   const value = useMemo(() => ({ user: user ?? null, loading, signIn, signOut, setUser, check, last, left }), [user, loading, signIn, signOut, setUser, check, last, left]);

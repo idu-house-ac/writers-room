@@ -89,6 +89,51 @@ test('a comment that somebody was writing can also be copied when the script is 
   await ben.reads(SCRIPT);
 });
 
+test('a stored comment that somebody has only opened to change it is not taken for one they were writing', async ({ room }) => {
+  const { olive, ben } = await room();
+  const panel = ben.page.getByRole('complementary', { name: 'Comments' });
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  await ben.select('Twelve');
+  await ben.page.getByRole('button', { name: 'Comment', exact: true }).last().click();
+  await panel.getByLabel('Comment', { exact: true }).fill('Why twelve?');
+  await panel.getByRole('button', { name: 'Comment', exact: true }).click();
+  await panel.getByText('Why twelve?').hover();
+  await panel.getByRole('button', { name: 'Edit' }).click();
+  await expect(panel.getByRole('button', { name: 'Save' })).toBeVisible();
+  await giveRole(olive.page, 'Ben', 'reader');
+  await expect(panel.getByRole('button', { name: 'Save' })).toHaveCount(0);
+  await expect(panel).toContainText('Why twelve?');
+  await expect(panel.getByLabel('Your last words')).toHaveCount(0);
+});
+
+test('a comment that somebody was writing can also be copied when a backup was put back in the meantime', async ({ room }) => {
+  let hangUp = async () => {};
+  let edition: string | null = null;
+  const { project, ben } = await room({
+    prepare: async ({ page }, person) => {
+      if (person !== BEN) return;
+      await page.routeWebSocket(/\/collab/, (connection) => {
+        // The page says which edition of the script it has. Once, the server hears of another one, as after a restore.
+        const has = edition;
+        edition = null;
+        const server = connection.connectToServer();
+        if (has) connection.onMessage((message) => server.send(Buffer.from(Buffer.from(message).toString('latin1').replace(has, crypto.randomUUID()), 'latin1')));
+        hangUp = () => connection.close();
+      });
+    },
+  });
+  await ben.select('Twelve');
+  await ben.page.getByRole('button', { name: 'Comment', exact: true }).last().click();
+  await ben.page.getByRole('complementary', { name: 'Comments' }).getByLabel('Comment', { exact: true }).fill('Why twelve?');
+  const prefix = `wr2:${project.id}:`;
+  edition = await ben.page.evaluate(async (prefix) => (await indexedDB.databases()).find(({ name }) => name!.startsWith(prefix))!.name!.slice(prefix.length), prefix);
+  await hangUp();
+  const notices = ben.page.locator('.editor-notice');
+  await expect(notices).toHaveText([/^You were writing a comment\. Copy it if you want to keep it\.|^This script was put back from a backup\./, /./]);
+  await expect(notices.getByLabel('Your last words')).toHaveValue('Why twelve?');
+  await ben.reads(SCRIPT);
+});
+
 test('somebody who was a reader for a moment writes on, and their words survive as before', async ({ room }) => {
   const { project, olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
   await olive.page.getByRole('button', { name: 'Share' }).click();

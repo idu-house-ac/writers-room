@@ -69,12 +69,17 @@ describe('an email', () => {
         await late();
         // Nobody knows yet.
         expect((await noted()).at(-1)).toMatchObject({ result: null });
+        expect(await post.trouble()).toBe('The mail server has not taken the email within 15 seconds.');
         end.take();
         // The clock must not jump again before this is written.
         await expect.poll(async () => (await noted()).at(-1)!.result).toBe('sent');
       }
       expect((await noted()).map(({ result }) => result)).toEqual(Array(toAddress).fill('sent'));
       expect(await post.send('password', message)).toBe('limit');
+      // Whoever caused it has read that an administrator can see why. It is over with the next one that goes out in time.
+      expect(await post.trouble()).toBe('The mail server has not taken the email within 15 seconds.');
+      await post.send('invite', message, sender);
+      expect(await post.trouble()).toBeNull();
 
       await db.query('delete from sent_mail');
       await late();

@@ -70,7 +70,7 @@ export class Post {
     }
     const id = await this.note(kind, message.to, sender);
     if (id === null) return 'limit';
-    const became = async (result: MailResult, problem: string | null = null): Promise<MailResult> => {
+    const became = async <Result extends MailResult | null>(result: Result, problem: string | null = null): Promise<Result> => {
       await this.db.query('update sent_mail set result = $2, problem = $3 where id = $1', [id, result, problem]).catch(() => undefined);
       return result;
     };
@@ -82,8 +82,10 @@ export class Post {
     } catch (error) {
       this.log(`An email (${kind}) could not be sent. ${(error as Error).message}`);
       if (!(error instanceof Late)) return failed(error);
-      // It counts until we know: an email that arrives late is one, too.
-      void sending.then(() => became('sent'), failed);
+      // It counts until we know: an email that arrives late is one, too. And whoever looks for the reason finds it all the time.
+      const { message: late } = error;
+      await became(null, late);
+      void sending.then(() => became('sent', late), failed);
       return 'failed';
     }
   }
@@ -107,11 +109,11 @@ export class Post {
     });
   }
 
-  /** Why the last email of these hours did not go out, when that was not the fault of its address; null when it did. `besides`: not one of these. */
+  /** Why the last email of these hours did not go out in time, when that was not the fault of its address; null when it did. `besides`: not one of these. */
   async trouble(besides: MailKind | null = null, hours = 24): Promise<string | null> {
     if (!this.on) return null;
     const { rows } = await this.db.query<{ problem: string | null }>(
-      `select problem from sent_mail where result in ('sent', 'failed') and kind is distinct from $1 and sent_at > now() - make_interval(hours => $2) order by sent_at desc limit 1`,
+      `select problem from sent_mail where (result in ('sent', 'failed') or (result is null and problem is not null)) and kind is distinct from $1 and sent_at > now() - make_interval(hours => $2) order by sent_at desc limit 1`,
       [besides, hours],
     );
     return rows[0]?.problem ?? null;

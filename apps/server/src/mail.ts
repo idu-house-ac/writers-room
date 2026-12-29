@@ -1,5 +1,5 @@
 // One small module in front of the email provider so it can be swapped (see BRIEF.md).
-import nodemailer, { type Transporter } from 'nodemailer';
+import nodemailer, { type NodemailerError, type Transporter } from 'nodemailer';
 import type { Config } from './config';
 
 export interface MailMessage {
@@ -75,7 +75,7 @@ export class MailError extends Error {
   /** It is not the mail server that is at fault: there is no mailbox with this address. */
   readonly noSuchMailbox: boolean;
   constructor(cause: unknown, config: Config) {
-    const { code, message, response, command } = cause as { code?: string; message: string; response?: string; command?: string };
+    const { code, message, response, command, timeoutType } = cause as NodemailerError;
     const noSuchMailbox = command === 'RCPT TO' && meansNoMailbox(response ?? '');
     const server = `The mail server ${config.SMTP_HOST}:${config.SMTP_PORT}`;
     const said = `It says: ${(response ?? message).replace(/\s+/g, ' ').trim().slice(0, 300)}`;
@@ -85,6 +85,7 @@ export class MailError extends Error {
       if (code === 'EENVELOPE' || code === 'EMESSAGE') return `${server} does not take the email. Most of them want one of their own addresses in MAIL_FROM. ${said}`;
       if (code === 'EDNS') return `There is no server with the name ${config.SMTP_HOST} (SMTP_HOST), or this server has no connection to the internet.`;
       if (/ssl|tls|certificate/i.test(message)) return `No encrypted connection to ${config.SMTP_HOST}:${config.SMTP_PORT} is possible. Port 587 needs SMTP_SECURE=false, port 465 needs SMTP_SECURE=true. ${said}`;
+      if (timeoutType === 'SOCKET_TIMEOUT') return `${server} answered at first, and then not any more. If that stays like this, ask whoever runs it.`;
       if (code === 'ESOCKET' || code === 'ETIMEDOUT' || code === 'ECONNECTION')
         return `${server} does not answer. Either SMTP_HOST or SMTP_PORT is wrong, or your hosting company blocks this port; 587 is the one most of them leave open.`;
       return `${server} cannot be used. ${said}`;
@@ -98,7 +99,8 @@ export class MailError extends Error {
 export class SmtpMailer implements Mailer {
   readonly on = true;
   private transport: Transporter;
-  constructor(private config: Config) {
+  /** `silence`: how long it may say nothing in the middle of an email. */
+  constructor(private config: Config, silence = 30_000) {
     const { hostname } = new URL(config.APP_ORIGIN);
     this.transport = nodemailer.createTransport({
       // How this server introduces itself. A container has no full name, and [127.0.0.1], the default then, is refused by
@@ -111,7 +113,7 @@ export class SmtpMailer implements Mailer {
       // Somebody is waiting for the answer: a mail server that cannot be reached must fail soon.
       connectionTimeout: 10_000,
       greetingTimeout: 10_000,
-      socketTimeout: 30_000,
+      socketTimeout: silence,
     });
   }
   async send({ to, subject, text, html }: MailMessage): Promise<void> {

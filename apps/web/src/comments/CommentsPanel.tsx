@@ -61,7 +61,7 @@ export function CommentsPanel(props: {
   const [error, setError] = useState<string | null>(null);
   const [composer, setComposer] = useState<{ text: string; mentions: string[] }>({ text: '', mentions: [] });
   const [reply, setReply] = useState<{ threadId: string; text: string; mentions: string[] } | null>(null);
-  const [editing, setEditing] = useState<{ commentId: string; text: string; mentions: string[] } | null>(null);
+  const [editing, setEditing] = useState<{ commentId: string; was: string; text: string; mentions: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const ranges = editor && props.loaded ? commentMarksKey.getState(editor.state)?.ranges : undefined;
@@ -159,7 +159,7 @@ export function CommentsPanel(props: {
       props.onApply(r.thread, t.id);
     });
 
-  const unsent = [draft && composer.text, reply?.text, editing?.text].filter((text) => text?.trim()).join('\n\n');
+  const unsent = [draft && composer.text, reply?.text, editing && editing.text !== editing.was && editing.text].filter((text) => text && text.trim()).join('\n\n');
   const { halfWritten } = props;
   useEffect(() => {
     halfWritten.current = unsent;
@@ -250,7 +250,7 @@ export function CommentsPanel(props: {
                     {canComment && (c.author.id === user?.id || project.myRole === 'owner') && (
                       <span className="comment-actions">
                         {c.author.id === user?.id && (
-                          <button className="btn btn-ghost btn-sm" onClick={() => setEditing({ commentId: c.id, text: c.body, mentions: c.mentions })}>
+                          <button className="btn btn-ghost btn-sm" onClick={() => setEditing({ commentId: c.id, was: c.body, text: c.body, mentions: c.mentions })}>
                             Edit
                           </button>
                         )}

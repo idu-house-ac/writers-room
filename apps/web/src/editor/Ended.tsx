@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import type { LiveRefusal } from '@writers-room/shared';
+import { SIGNED_OUT } from '../api';
 import { OTHER_PERSON, STILL_HERE, useAuth } from '../auth';
 import { SignInForm } from '../components/SignInForm';
 import type { OpenScript } from './collab';
@@ -13,6 +14,8 @@ export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclud
   // Somebody who is typing when this appears must not type into one of its fields.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => box.current?.focus(), [refusal]);
+  // The live connection hears of it first, and sometimes alone.
+  useEffect(() => void (refusal === 'signed-out' && window.dispatchEvent(new Event(SIGNED_OUT))), [refusal]);
 
   const id = user?.id;
   /** Nobody else may take this page then. */

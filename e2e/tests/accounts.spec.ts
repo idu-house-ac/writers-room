@@ -274,29 +274,67 @@ test('signing out leaves no script in the browser, unless it does not work', asy
   await expect.poll(() => hasCopy(page, project)).toBe(false);
 });
 
-for (const twice of [true, false]) {
-  test(`signing out leaves no script when it has worked but no answer came, ${twice ? 'and somebody tries it again' : 'also when nobody tries it again'}`, async ({ room, newcomer }) => {
-    const { project } = await room();
-    const { page } = await newcomer('Cleo', project);
-    await expect.poll(() => hasCopy(page, project)).toBe(true);
-    await page.goto('/');
-    await expect(projects(page)).toBeVisible();
-    await page.route(
-      '**/api/auth/sign-out',
-      async (route) => {
-        await route.fetch();
-        await route.abort('connectionreset');
-      },
-      { times: 1 },
-    );
-    await menu(page, 'Sign out');
-    await expect(page.getByRole('alert')).toContainText('You are still signed in');
-    if (twice) await menu(page, 'Sign out');
-    // The page asks for something every few seconds, and so it hears that nobody is signed in any more.
-    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 15_000 });
-    await expect.poll(() => hasCopy(page, project)).toBe(false);
-  });
-}
+/** The server signs them out, but the answer never comes back. */
+const loseTheAnswer = (page: Page) =>
+  page.route(
+    '**/api/auth/sign-out',
+    async (route) => {
+      await route.fetch();
+      await route.abort('connectionreset');
+    },
+    { times: 1 },
+  );
+
+test('signing out leaves no script when it has worked but no answer came', async ({ room, newcomer }) => {
+  const { project } = await room();
+  const { page } = await newcomer('Cleo', project);
+  await expect.poll(() => hasCopy(page, project)).toBe(true);
+  await page.goto('/');
+  await expect(projects(page)).toBeVisible();
+  await loseTheAnswer(page);
+  await menu(page, 'Sign out');
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByText('You are still signed in')).toHaveCount(0);
+  await expect.poll(() => hasCopy(page, project)).toBe(false);
+});
+
+test('signing out over an open script leaves no copy either when no answer came, and signing in again makes a new one', async ({ room, newcomer }) => {
+  const { project } = await room();
+  const cleo = await newcomer('Cleo', project);
+  const { page } = cleo;
+  const email = await addressIn(page);
+  await page.goto('/');
+  await cleo.open(project);
+  await expect.poll(() => hasCopy(page, project)).toBe(true);
+  await loseTheAnswer(page);
+  // Then only the live connection can say it.
+  await page.route('**/api/auth/me', (route) => route.abort());
+  await menu(page, 'Sign out');
+  await expect(page.getByRole('alertdialog', { name: 'You are signed out' })).toBeVisible();
+  await expect.poll(() => hasCopy(page, project)).toBe(false);
+  await expect(page.getByText('You are still signed in')).toHaveCount(0);
+  await page.unroute('**/api/auth/me');
+  await signInAgain(page, email);
+  await expect(cleo.status).toHaveText('Saved');
+  await expect.poll(() => hasCopy(page, project)).toBe(true);
+});
+
+test('an attempt to sign out that did not work removes nothing much later', async ({ room, newcomer }) => {
+  const { project } = await room();
+  const { page } = await newcomer('Cleo', project);
+  await page.goto('/');
+  await expect(projects(page)).toBeVisible();
+  await page.route('**/api/auth/sign-out', (route) => route.abort());
+  const asked = page.waitForResponse('**/api/auth/me');
+  await menu(page, 'Sign out');
+  await expect(page.getByRole('alert')).toContainText('You are still signed in');
+  await asked;
+  // Their session ends in another way.
+  await page.context().clearCookies();
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(1_000);
+  expect(await hasCopy(page, project)).toBe(true);
+});
 
 test('whoever signs in again over a script has a copy of it in the browser again', async ({ room, newcomer }) => {
   const { project, olive } = await room();

@@ -179,12 +179,16 @@ function OpenProject(props: {
   const reopen = useRef(props.onReopen);
   reopen.current = props.onReopen;
   const tell = useCallback((notice: Notice) => onNotices((list) => [...list, notice]), [onNotices]);
+  const halfWritten = useRef('');
+  const openAnew = useCallback(() => {
+    if (halfWritten.current) tell({ text: 'You were writing a comment. Copy it if you want to keep it.', words: halfWritten.current });
+    reopen.current();
+  }, [tell]);
 
   useEffect(() => script.onNotice(tell), [script, tell]);
 
   /** Who is in the project, their roles and its title. An older answer does not replace a newer one. */
   const asked = useRef(0);
-  const halfWritten = useRef('');
   const refresh = useCallback(() => {
     const turn = ++asked.current;
     loadProject(project.id).then((p) => turn === asked.current && onProject(() => p), console.error);
@@ -230,16 +234,13 @@ function OpenProject(props: {
       }
       // The page must not go on showing what nobody else has. Opened anew, it says what this browser holds back,
       // and that goes in as soon as this person may edit again.
-      if (lost || (can(role, 'edit') && script.withoutCopy)) {
-        if (halfWritten.current) tell({ text: 'You were writing a comment. Copy it if you want to keep it.', words: halfWritten.current });
-        reopen.current();
-      }
+      if (lost || (can(role, 'edit') && script.withoutCopy)) openAnew();
     };
     const stop = script.onLive((message) => message.type === 'role' && onRole(message.role));
     // The server may have said it before anybody listened.
     if (script.role !== project.myRole) onRole(script.role);
     return stop;
-  }, [script, onProject, onNotices, tell, refresh]);
+  }, [script, onProject, onNotices, tell, refresh, openAnew]);
 
   useEffect(() => {
     if (refusal !== 'other-edition') return;
@@ -255,13 +256,13 @@ function OpenProject(props: {
       .then((kept) => {
         if (!current) return;
         tell({ text: `This script was put back from a backup.${kept ? ' What you had is in History as a version of its own.' : ''}`, inHistory: kept });
-        reopen.current();
+        openAnew();
       })
       .catch(() => undefined);
     return () => {
       current = false;
     };
-  }, [refusal, script, tell]);
+  }, [refusal, script, tell, openAnew]);
 
   if (refusal === 'not-in-backup') {
     return (

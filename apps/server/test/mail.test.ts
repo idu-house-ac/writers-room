@@ -120,6 +120,18 @@ describe('with a mail server', () => {
     expect(JSON.stringify([problem, (problem as Error).message])).not.toContain('wrong-secret');
   });
 
+  it('does not call the settings wrong when it falls silent in the middle of an email', async () => {
+    const silent = createServer((socket) => void socket.on('error', () => {}).write('220 test\r\n'));
+    await new Promise<void>((done) => silent.listen(0, '127.0.0.1', done));
+    try {
+      const mailer = new SmtpMailer(settings({ SMTP_HOST: '127.0.0.1', SMTP_PORT: String((silent.address() as { port: number }).port) }), 200);
+      const problem = await mailer.send(invite).catch((err: Error) => err);
+      expect((problem as Error).message).toMatch(/^The mail server 127\.0\.0\.1:\d+ answered at first, and then not any more\./);
+    } finally {
+      silent.close();
+    }
+  });
+
   it('says so when it does not take emails from the address in MAIL_FROM', async () => {
     await expect(mailer({ MAIL_FROM: 'room@elsewhere.example' }).send(invite)).rejects.toThrow(/does not take the email.*MAIL_FROM.*553 5\.7\.1 Sender address rejected/);
   });

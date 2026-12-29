@@ -261,7 +261,7 @@ describe('a forgotten password', () => {
     await ctx.db.query(`update users set standing = 'team' where id = $1`, [boss.id]);
   });
 
-  it('the link shows whose it is, works once, confirms the address and ends all others', async () => {
+  it('the link shows whose it is, works once and ends all others', async () => {
     await confirmAddress(ctx, ada.email);
     const [first, second] = [await forgotPassword(ctx, ada.email), await forgotPassword(ctx, ada.email)];
     for (const token of [first, second]) expect((await call('GET', `/auth/reset-password/${token}`, '')).json()).toEqual({ name: 'Ada', email: ada.email });

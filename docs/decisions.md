@@ -22,9 +22,9 @@ Kept short, newest first. Each entry says what was chosen, why, and what was che
 
 **Whose browser it is.** The copies of scripts in a browser belong to an account. When somebody signs out, theirs are removed, except words that the server does not have yet: those stay, hidden from everybody else, until the same person signs in again.
 
-**Requests per minute.** 1,500 from one address, not 600: with six people at one address, as in an office, 600 were used up when they opened one page after the other. For signing in, joining and new passwords it is 30, as before.
+**Requests per minute.** 1,500 from one address, not 600: with six people at one address, as in an office, 600 were used up when they opened one page after the other. For signing in, joining and new passwords it is 30 (it was 10): people at one address do that at the same moment, too, and whoever guesses passwords is held back per account anyway.
 
-**Tests.** `e2e/tests/accounts.spec.ts` goes through all of this in a real browser, with the links from the emails. It reads them from Mailpit (MIT), which GitHub's run adds with `e2e/mail.yml`.
+**Tests.** `e2e/tests/accounts.spec.ts` goes through most of this in a real browser, with the links from the emails. It reads them from Mailpit (MIT), which GitHub's run adds with `e2e/mail.yml`.
 
 ## Stage 1: safe to write in together (Dec 2026)
 
@@ -247,7 +247,7 @@ A page of zeros in one of Postgres' own lists reads like an empty list, without 
 
 **Tokens in links.** Invite and password-reset tokens are 256-bit random strings; only their SHA-256 is stored (`token_hash`), so a database read does not yield usable links. The brief's `invites.token` column is therefore `token_hash`.
 
-**Invites.** *(Several links for one invitation since Stage 2.)* One pending invite per email per project: re-inviting the same address refreshes the link, updates the role and resends. Accepting a link once marks it used. Expiry 7 days. A project can never be left without an Owner (the server refuses the last Owner's demotion or removal).
+**Invites.** *(Several links for one invitation since Stage 2.)* One pending invite per email per project: re-inviting the same address refreshes the link, updates the role and resends. Accepting a link once marks it used. Expiry 7 days. A project can never be left without an Owner (the server refuses the last Owner's demotion or removal; since Stage 2 an account can be closed all the same).
 
 **First account.** Accounts are invite-only, so the first Owner is created from `BOOTSTRAP_OWNER_*` environment variables on server start (idempotent). A small CLI (`pnpm cli create-user | set-password | list-users`) covers the rest.
 

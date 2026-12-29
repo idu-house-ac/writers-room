@@ -149,8 +149,10 @@ SQL
 
 # written_since <loaded database>: is there anything in the live database that people have made, changed or removed since that
 # backup? Sets WRITTEN to written, no, or unknown. What an update does to a database by itself is not looked at: it converts the
-# scripts, and adds tables and columns. (Every change of a script changes updated_at of its project.) That an account was closed
-# is a column of its own, which older backups do not have.
+# scripts, and adds tables and columns. (Every change of a script changes updated_at of its project.) That an account was closed,
+# an address confirmed or an invitation declined stands in columns that older backups do not have: the update leaves them empty.
+# What somebody is (administrator, team, guest) is given to everybody by the update itself, so it can only be compared if both
+# have it; that an administrator has changed it since then also shows in the message to that person.
 written_since() {
   WRITTEN=unknown
   cat >"$WORK/signs.sql" <<'SQL'
@@ -164,10 +166,18 @@ select format('select %L, to_jsonb(t) from (select %s from public.%I) t', tab, c
                ('snapshots', 'id, project_id, name, created_at')) as v(tab, cols)
  where to_regclass('public.' || tab) is not null
 \gexec
-select 'select ''closed'', id from public.users where closed_at is not null'
-  from information_schema.columns where table_schema = 'public' and table_name = 'users' and column_name = 'closed_at'
+select format('select %L, id from public.%I where %s', sign, tab, cond)
+  from (values ('closed', 'users', 'closed_at', 'closed_at is not null'),
+               ('confirmed', 'users', 'email_confirmed_at', 'email_confirmed_at is not null'),
+               ('declined', 'invites', 'declined_at', 'declined_at is not null'),
+               ('changed', 'notifications', 'type', 'type::text = ''standing''')) as v(sign, tab, col, cond)
+  join information_schema.columns on table_schema = 'public' and table_name = tab and column_name = col
 \gexec
 SQL
+  _standing="select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'users' and column_name = 'standing'"
+  if [ "$(sql -d "$LIVE" -c "$_standing") $(sql -d "$1" -c "$_standing")" = '1 1' ]; then
+    echo "select 'standing', id, standing from public.users;" >>"$WORK/signs.sql"
+  fi
   for _db in "$LIVE" "$1"; do
     if ! { sql -d "$_db" -f "$WORK/signs.sql" >"$WORK/found" 2>"$WORK/errors" && sort "$WORK/found" >"$WORK/signs-$_db"; }; then
       detail "$(head -c 2000 "$WORK/errors")"

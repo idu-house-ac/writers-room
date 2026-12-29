@@ -183,9 +183,9 @@ check_settings() {
       problem BOOTSTRAP_OWNER_EMAIL 'Put your own email address there: it becomes the first account.' 'BOOTSTRAP_OWNER_EMAIL=<your email address>'
     fi
     if [ -z "$(setting BOOTSTRAP_OWNER_PASSWORD)" ] || is_example BOOTSTRAP_OWNER_PASSWORD; then
-      problem BOOTSTRAP_OWNER_PASSWORD 'Choose a password for the first account, at least 8 characters.' "BOOTSTRAP_OWNER_PASSWORD='<your password>'"
+      problem BOOTSTRAP_OWNER_PASSWORD 'Choose a password for the first account: at least 8 characters and not easy to guess, for example three or four words.' "BOOTSTRAP_OWNER_PASSWORD='<your password>'"
     elif [ "$(setting BOOTSTRAP_OWNER_PASSWORD | wc -m)" -lt 8 ]; then
-      problem BOOTSTRAP_OWNER_PASSWORD 'It is too short: at least 8 characters are needed.' "BOOTSTRAP_OWNER_PASSWORD='<your password>'"
+      problem BOOTSTRAP_OWNER_PASSWORD 'It is too short. Take at least 8 characters that are not easy to guess, for example three or four words.' "BOOTSTRAP_OWNER_PASSWORD='<your password>'"
     fi
   elif is_example BOOTSTRAP_OWNER_PASSWORD; then
     remark BOOTSTRAP_OWNER_PASSWORD 'It still has the example value. The line is not used any more once the first account exists, so delete it. If that account still has this password, change it: anybody can read it.'

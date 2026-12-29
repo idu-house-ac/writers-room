@@ -1,6 +1,6 @@
 // Small admin CLI. Usage:
 //   pnpm cli list-users
-//   pnpm cli create-user --email a@b.c --name "Ada" --password secret123      on the team; --standing guest or admin for another place
+//   pnpm cli create-user --email a@b.c --name "Ada" --password 'three blue teapots'      on the team; --standing guest or admin for another place
 //   pnpm cli set-password --email a@b.c --password newsecret
 //   pnpm cli set-standing --email a@b.c --standing admin                      or team, or guest
 //   pnpm cli open-account --email a@b.c                                       after it was closed

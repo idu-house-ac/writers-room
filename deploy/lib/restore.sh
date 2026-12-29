@@ -144,8 +144,9 @@ restore_skip() {
 restore_words() {
   say 'Everybody signs in again, with the address and the password from then. Invitations that were still open then do not work' \
     'any more; send them again.' '' \
-    'Accounts that were closed since then are open again, and whoever was removed from a project since then is in it again. An' \
-    'administrator should look now: at the page People, in the menu under their name, and at who is in the projects (Share).'
+    'Accounts that were closed since then are open again, and whoever was an administrator or on the team then is that again.' \
+    'An administrator should look at the page People now, in the menu under their name.' '' \
+    'Whoever was removed from a project since then is in it again. Ask the Owners of all projects to click Share and look.'
   case "$RESTORE_REOPENED" in
     0) ;;
     1) say '' 'One account that was closed before this restore is open now.' ;;

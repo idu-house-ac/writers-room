@@ -372,6 +372,38 @@ with_functions "backup_tool note restore.sh carry-over $(kept)"
 check 'and what has been noted since the exchange stays in the list of backups' \
   is "$(sql "select count(*) || ' ' || string_agg(message, '; ') filter (where message like 'noted%') from backup_runs")" "$((NOTED + 1)) noted at that moment"
 
+part 'What an update that was cut off must not go back over'
+# goes_back: would the prepared database become live, or has somebody done something since? "written", or nothing if it is live.
+goes_back() { with_functions "backup_tool note restore.sh go-live $PREPARED unless-written; echo \${TOLD[refused]:-}"; }
+sql "insert into invites (email, project_id, role, token_hash, invited_by, expires_at) select 'asked@example.com', p.id, 'reader', 'y', u.id, now() + interval '7 days' from projects p, users u limit 1"
+SOMEBODY=$(sql "select '''' || id || '''' from users where standing = 'admin' limit 1")
+COUNT=$(databases before)
+for from in 'the same version' 'the version before the accounts'; do
+  # The columns that came with migration 007, and what they say about everybody.
+  other_backup before.dump "$([ "$from" = 'the same version' ] || echo "alter table users drop column standing, drop column closed_at, drop column email_confirmed_at; alter table invites drop column declined_at")"
+  box cp /work/before.dump /backups/before.dump
+  PREPARED=$(with_functions 'backup_tool note restore.sh prepare before.dump keep-sessions; echo "${TOLD[database]}"')
+  while IFS='|' read -r what do undo <&3; do
+    sql "$do"
+    check "$what, compared with $from" is "$(goes_back)" written
+    sql "$undo"
+  done 3<<SQL
+an account was closed|update users set closed_at = now() where id = $SOMEBODY|update users set closed_at = null
+an address was confirmed|update users set email_confirmed_at = now() where id = $SOMEBODY|update users set email_confirmed_at = null
+an invitation was declined|update invites set declined_at = now() where email = 'asked@example.com'|update invites set declined_at = null
+somebody was given another place|insert into notifications (user_id, type, payload) values ($SOMEBODY, 'standing', '{}')|delete from notifications where type = 'standing'
+SQL
+  if [ "$from" = 'the same version' ]; then
+    sql "update users set standing = 'guest' where id = $SOMEBODY"
+    check 'an administrator has stepped down' is "$(goes_back)" written
+    sql "update users set standing = 'admin' where id = $SOMEBODY"
+  fi
+  check "nothing at all, compared with $from: then it may" eval 'is "$(goes_back)" "" && is "$(databases before)" $((COUNT + 1))'
+  with_functions "backup_tool note restore.sh go-back $(kept)"
+  box rm /backups/before.dump
+done
+check 'nothing of this stays, and the app runs' eval 'is "$(databases before) $(databases restore)" "$COUNT 0" && soon 60 app_is_up'
+
 part 'A backup with which the app does not start'
 BEFORE=$(titles)
 other_backup broken.dump 'create table app_cannot_start ()'

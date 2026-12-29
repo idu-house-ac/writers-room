@@ -144,11 +144,11 @@ test('a new name is seen by the others at once, and a new password signs out eve
   // After signing in she is where she wanted to go.
   await signIn(page, await addressIn(cleo.page), PASSWORD);
   const name = page.getByRole('region', { name: 'Name' });
+  await olive.page.getByRole('button', { name: 'Share' }).click();
   await name.getByLabel('How others see you').fill('Cleo Marsh');
   await name.getByRole('button', { name: 'Save name' }).click();
   await expect(name).toContainText('Your new name is saved.');
   await expect(page.getByRole('button', { name: 'Account menu' })).toContainText('Cleo Marsh');
-  await olive.page.getByRole('button', { name: 'Share' }).click();
   await expect(olive.page.getByRole('dialog').locator('.member', { hasText: 'Cleo Marsh' })).toBeVisible();
 
   const password = page.getByRole('region', { name: 'Password' });

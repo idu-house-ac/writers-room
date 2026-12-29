@@ -137,9 +137,9 @@ It says the same things, without the list of file names. As soon as you see the 
 Since then Writers Room knows who belongs to your team, and who is a guest. **Guests** see only the projects they are invited to. **Our team** can also start projects and invite people. **Administrators** look after the accounts as well. Nobody has to prepare anything, and everybody stays signed in. When the update is done:
 
 1. Sign in with the account that was the first one here. It is the administrator now. Click on your name at the top right, then on **People**. (If that is not in the menu, somebody else is the administrator. [This command](#nobody-can-open-the-page-people) makes you one, too.)
-2. Look at everybody in the list. Whoever is an Owner of a project is on the team already, everybody else is a guest: choose **Our team** for those who should start projects or invite people. If you do not know somebody, click **Close account**. When you are through, click **This is right** above the list.
+2. Look at everybody in the list. Whoever is an Owner of a project is on the team already, everybody else is a guest: choose **Our team** for those who should start projects or invite people, and click **Change**. If you do not know somebody, click **Close account**. When you are through, click **This is right** above the list.
 3. Make somebody whom you trust the second administrator. Then a forgotten password never needs this server.
-4. If emails are set up, everybody is asked once whether their address is theirs, and gets a link to confirm it. Only then can they get a new password by email.
+4. If emails are set up, everybody is asked above their projects whether their address is theirs, until they have confirmed it. They click **Send me a link** and open the link in the email. Only then can they get a new password by email.
 
 Readers now see the script and its comments, and no longer the earlier versions or the email addresses of the others.
 
@@ -254,9 +254,9 @@ If it says `No emails can be sent` instead, the site works as before, and the re
 
 Until it works, the app says so to whoever invites somebody, and shows the link to pass on by hand. Administrators also read above their projects that the last email could not be sent, and why. To go on without emails, delete what stands after `SMTP_HOST=` and run `./writers-room settings` again.
 
-Once it works, ask everybody to confirm their address: Writers Room does it by itself above their projects, with a link that it sends them. A link for a new password only goes to a confirmed address.
+Once it works, everybody should confirm their address. Writers Room asks them above their projects: they click **Send me a link** and open the link in the email. A link for a new password only goes to a confirmed address.
 
-So that nobody can use your server to send junk, there is a limit of 40 invitations by email per person and day. After that the links can still be passed on by hand.
+So that nobody can use your server to send junk, there is a limit: 40 invitations by email from one person in 24 hours, and 10 to the same address. After that the links can still be passed on by hand.
 
 ### Google Workspace
 
@@ -291,7 +291,7 @@ Administrators see everybody who has an account: click on your name at the top r
 ### Somebody has forgotten the password
 
 - **By email.** "Forgot your password?" on the sign-in page sends them a link, if [emails are set up](#sending-emails) and they have confirmed their address.
-- **With a link from you.** On the page **People**, click **Link for a new password** next to their name, copy the link and send it to them and to nobody else: whoever has it can sign in as that person. It works once, for 24 hours. Any administrator can do this, for another administrator too.
+- **With a link from you.** On the page **People**, click **Link for a new password** next to their name, then **Make the link** and **Copy link**, and send it to them and to nobody else: whoever has it can sign in as that person. It works once, for 24 hours. Any administrator can do this, for another administrator too.
 - **On the server**, if nobody can get to that page any more. First [get onto the server](#getting-onto-the-server) and into the folder: the line you type in must end in `~/writers-room#`.
 
   Replace both parts in capitals. The password needs at least 8 characters, and one that is easy to guess is refused; leave the quotes, and do not use a `'` in it.

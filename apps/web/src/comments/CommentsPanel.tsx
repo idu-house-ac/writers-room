@@ -42,6 +42,9 @@ export function CommentsPanel(props: {
   /** They could not be loaded just now. */
   failed: boolean;
   activeId: string | null;
+  /** The thread that somebody has just asked for, for example with a click in the bell. */
+  wanted: string | null;
+  onSeen: () => void;
   onActive: (id: string | null) => void;
   onApply: (thread: CommentThread | null, removedId?: string) => void;
   draft: Anchors | null;
@@ -75,7 +78,17 @@ export function CommentsPanel(props: {
 
   useEffect(() => {
     if (activeId) document.getElementById(`thread-${activeId}`)?.scrollIntoView({ block: 'nearest' });
-  }, [activeId]);
+  }, [activeId, filter]);
+  const { wanted, onSeen } = props;
+  useEffect(() => {
+    const thread = threads.find((t) => t.id === wanted);
+    if (!thread) return;
+    const inList = document.getElementById(`thread-${thread.id}`);
+    // It can be resolved, or not be among one's own.
+    if (inList) inList.scrollIntoView({ block: 'nearest' });
+    else setFilter(thread.status);
+    onSeen();
+  }, [wanted, threads, onSeen]);
 
   async function run(fn: () => Promise<void>) {
     setBusy(true);

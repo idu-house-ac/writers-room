@@ -1,13 +1,35 @@
 /* Editor screen layout, paper, page breaks, autocomplete, find highlights.
    Indents, widths and page geometry are NOT here: pageStyles.ts generates them from the profile. */
 
-.editor-screen { height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--bg); }
+.editor-screen { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--bg); }
 .editor-screen.focus-mode .project-head, .editor-screen.focus-mode .toolbar, .editor-screen.focus-mode .sidebar, .editor-screen.focus-mode .statusbar:not(.alert) { display: none; }
 .editor-screen.focus-mode .editor-body { grid-template-columns: 1fr; }
 .editor-screen.focus-mode .paper-scroll { padding-top: 60px; }
 
+/* The title gives way first, then the names of who is here, then the faces of everybody. In a narrow window it is two lines. */
+.project-head { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
+.project-head > * { flex: none; }
+.project-head > .grow { flex: 1 1 0; }
+.project-head h1 { flex: 0 1 auto; min-width: 80px; font-size: 18px; }
+.project-head input.input { flex: 0 1 360px; }
+.project-head .error { flex: 0 1 auto; }
+@media (max-width: 1400px) {
+  .project-head .presence-name { display: none; }
+  .project-head .presence-chip { padding: 2px; }
+}
+@media (max-width: 1250px) {
+  .project-head { gap: 9px; padding: 10px 16px; }
+  .project-head .avatar-stack { display: none; }
+}
+@media (max-width: 1080px) {
+  .project-head { flex-wrap: wrap; row-gap: 6px; }
+  .project-head h1 { flex: 1 1 200px; }
+  .project-head > :is(.grow, .badge-accent, .only-you) { display: none; }
+}
+
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
 .toolbar .sep { width: 1px; height: 22px; background: var(--border-strong); margin: 0 4px; }
+.toolbar .limits { padding: 5px 8px 5px 0; color: var(--muted); }
 .toolbar .select { width: auto; min-width: 170px; padding: 6px 30px 6px 10px; }
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; cursor: pointer; font-size: 13px; }
@@ -120,8 +142,9 @@
 /* Notifications */
 .bell { position: relative; font-size: 15px; }
 .bell-count { position: absolute; top: -2px; right: -2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font: 700 10px/16px var(--font-ui); }
-.menu.notifications { min-width: 320px; max-width: 380px; max-height: 420px; overflow: auto; }
-.notification { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 6px; color: var(--text); text-decoration: none; }
+.menu.notifications { width: 360px; max-width: calc(100vw - 24px); max-height: min(520px, calc(100vh - 90px)); overflow: auto; }
+.notification { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; text-decoration: none; cursor: pointer; }
+.notification .truncate { max-width: 100%; }
 .notification:hover { background: var(--surface-3); text-decoration: none; }
 .notification.unread { background: rgba(224, 176, 74, 0.08); }
 
@@ -147,6 +170,22 @@
 /* Messages that must not be missed, and the card over a script that is not connected any more */
 .editor-notice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: rgba(224, 176, 74, 0.12); font-size: 13.5px; }
 .editor-notice p { max-width: 900px; padding-top: 5px; }
+.editor-screen .account-notice { margin: 8px 16px; }
 .words { font-family: var(--font-mono); font-size: 13px; resize: vertical; }
 .ended { position: fixed; inset: 0; z-index: 45; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, 0.45); overflow: auto; outline: none; }
 .ended-card { width: 100%; max-width: 440px; padding: 24px; box-shadow: var(--shadow); }
+
+/* In a narrow window there is only room for the page: no list of scenes, and comments and history lie over the script. */
+@media (max-width: 800px) {
+  .editor-body, .editor-screen.with-comments .editor-body, .editor-screen.focus-mode.with-comments .editor-body { grid-template-columns: minmax(0, 1fr); position: relative; }
+  .sidebar { display: none; }
+  .comments-panel { position: absolute; inset: 0 0 0 auto; z-index: 30; width: min(340px, 100%); }
+  .paper-scroll { padding: 12px 12px 80px; }
+  .statusbar .keys { display: none; }
+  .statusbar { gap: 12px; white-space: nowrap; overflow: hidden; }
+  /* Below the whole head, wherever the button has gone to, and above the comments. */
+  .project-head { position: relative; }
+  :is(.topbar, .project-head) .menu-wrap { position: static; }
+  :is(.topbar, .project-head) .menu { top: calc(100% - 4px); right: 12px; z-index: 40; }
+  .menu.notifications { left: 12px; width: auto; }
+}

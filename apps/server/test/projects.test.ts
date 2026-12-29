@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { afterQuery, cookieFrom, createProject, createTestApp, makeUser, tokenFromMail, until, wait, type TestContext } from './helpers';
+import { addMember, afterQuery, cookieFrom, createProject, createTestApp, makeUser, tokenFromMail, until, wait, type TestContext } from './helpers';
 import { openPage, storedText } from './page';
 
 let ctx: TestContext;
@@ -77,7 +77,8 @@ describe('invites and roles', () => {
     expect(res.json().invites[0].email).toBe('aaron@example.com');
     expect(ctx.mailer.messages).toHaveLength(1);
     expect(ctx.mailer.last()!.to).toBe('aaron@example.com');
-    expect(ctx.mailer.last()!.subject).toContain('Night Shift');
+    expect(ctx.mailer.last()!.subject).toBe('Amadin invited you to Writers Room');
+    expect(ctx.mailer.last()!.text).toContain('Night Shift');
     const token = tokenFromMail(ctx, 'invite');
 
     const preview = await ctx.app.inject({ method: 'GET', url: `/api/auth/invites/${token}` });
@@ -88,13 +89,15 @@ describe('invites and roles', () => {
       project: { id: projectId, title: 'Night Shift' },
       invitedBy: { name: 'Amadin' },
       accountExists: false,
-      expired: false,
+      state: 'open',
+      joinedAs: null,
+      member: false,
     });
 
-    const missingName = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { password: 'password123' } });
+    const missingName = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { password: 'blue teapot' } });
     expect(missingName.statusCode).toBe(400);
 
-    const accept = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { name: 'Aaron', password: 'password123' } });
+    const accept = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { name: 'Aaron', password: 'blue teapot' } });
     expect(accept.statusCode).toBe(200);
     expect(accept.json().projectId).toBe(projectId);
     writer = { cookie: cookieFrom(accept), id: accept.json().user.id };
@@ -103,8 +106,8 @@ describe('invites and roles', () => {
     expect(list.json().projects.map((p: { title: string; myRole: string }) => [p.title, p.myRole])).toEqual([['Night Shift', 'writer']]);
 
     // single use
-    const again = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { name: 'Aaron', password: 'password123' } });
-    expect(again.statusCode).toBe(404);
+    const again = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { name: 'Aaron', password: 'blue teapot' } });
+    expect([again.statusCode, again.json().error.code]).toEqual([409, 'used']);
     // no longer pending for the owner
     const detail = await get(`/api/projects/${projectId}`, owner.cookie);
     expect(detail.json().project.invites).toEqual([]);
@@ -119,21 +122,20 @@ describe('invites and roles', () => {
     expect(preview.json().invite.accountExists).toBe(true);
 
     const noPw = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: {} });
-    expect(noPw.statusCode).toBe(401);
-    expect(noPw.json().error.code).toBe('sign_in_required');
+    expect([noPw.statusCode, noPw.json().error.message]).toEqual([400, 'Enter your password.']);
 
     const wrongPw = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { password: 'wrong-password' } });
     expect(wrongPw.statusCode).toBe(401);
 
     // signed in as that person: accepted straight away
-    const ok = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, headers: { cookie: stranger.cookie }, payload: {} });
+    const ok = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, headers: { cookie: stranger.cookie }, payload: { as: stranger.id } });
     expect(ok.statusCode).toBe(200);
     commenter = { cookie: stranger.cookie, id: stranger.id };
     const list = await get('/api/projects', commenter.cookie);
     expect(list.json().projects[0].myRole).toBe('commenter');
   });
 
-  it('refuses to invite an existing member and refreshes a pending invite instead of duplicating it', async () => {
+  it('refuses to invite an existing member, and inviting an address again changes its role', async () => {
     const dup = await post(`/api/projects/${projectId}/invites`, owner.cookie, { email: 'aaron@example.com', role: 'reader' });
     expect(dup.statusCode).toBe(409);
 
@@ -146,8 +148,9 @@ describe('invites and roles', () => {
     expect(second.json().invites.filter((i: { email: string }) => i.email === 'reader@example.com')).toHaveLength(1);
     expect(second.json().invites.find((i: { email: string }) => i.email === 'reader@example.com').role).toBe('commenter');
     expect(ctx.mailer.messages).toHaveLength(2);
-    // the first link stops working once a new one is sent
-    expect((await ctx.app.inject({ method: 'GET', url: `/api/auth/invites/${firstToken}` })).statusCode).toBe(404);
+    expect([first.json().again, second.json().again]).toEqual([false, true]);
+    // the first link still works, and lets them in as what they are invited as now
+    expect((await ctx.app.inject({ method: 'GET', url: `/api/auth/invites/${firstToken}` })).json().invite).toMatchObject({ state: 'open', role: 'commenter' });
   });
 
   it('resends and revokes pending invites', async () => {
@@ -161,17 +164,18 @@ describe('invites and roles', () => {
     const revoke = await del(`/api/projects/${projectId}/invites/${invite.id}`, owner.cookie);
     expect(revoke.statusCode).toBe(200);
     expect(revoke.json().invites).toEqual([]);
-    expect((await ctx.app.inject({ method: 'GET', url: `/api/auth/invites/${token}` })).statusCode).toBe(404);
+    expect((await ctx.app.inject({ method: 'GET', url: `/api/auth/invites/${token}` })).json().invite).toMatchObject({ state: 'ended', project: null });
+    expect((await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { name: 'Rae', password: 'blue teapot' } })).statusCode).toBe(404);
   });
 
   it('rejects an expired invite with 410', async () => {
     ctx.mailer.clear();
     await post(`/api/projects/${projectId}/invites`, owner.cookie, { email: 'late@example.com', role: 'reader' });
     const token = tokenFromMail(ctx, 'invite');
-    await ctx.db.query(`update invites set expires_at = now() - interval '1 minute' where email = 'late@example.com'`);
+    await ctx.db.query(`update invite_links set expires_at = now() - interval '1 minute' from invites i where i.id = invite_id and email = 'late@example.com'`);
     const preview = await ctx.app.inject({ method: 'GET', url: `/api/auth/invites/${token}` });
-    expect(preview.json().invite.expired).toBe(true);
-    const accept = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { name: 'Late', password: 'password123' } });
+    expect(preview.json().invite.state).toBe('expired');
+    const accept = await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${token}/accept`, payload: { name: 'Late', password: 'blue teapot' } });
     expect(accept.statusCode).toBe(410);
   });
 
@@ -182,6 +186,9 @@ describe('invites and roles', () => {
     expect((await get(`/api/projects/${projectId}/invites`, writer.cookie)).statusCode).toBe(403);
     expect((await patch(`/api/projects/${projectId}/members/${commenter.id}`, writer.cookie, { role: 'reader' })).statusCode).toBe(403);
     expect((await post(`/api/projects/${projectId}/archive`, writer.cookie)).statusCode).toBe(403);
+    // They came as a guest. Only the team starts projects.
+    expect((await post(`/api/projects/${projectId}/duplicate`, writer.cookie)).json().error.code).toBe('team_only');
+    await ctx.db.query(`update users set standing = 'team' where id = $1`, [writer.id]);
     expect((await post(`/api/projects/${projectId}/duplicate`, writer.cookie)).statusCode).toBe(201);
 
     // Commenter: can read, cannot edit.
@@ -214,7 +221,7 @@ describe('invites and roles', () => {
     expect((await patch(`/api/projects/${projectId}/members/${owner.id}`, writer.cookie, { role: 'owner' })).statusCode).toBe(200);
   });
 
-  it('lets a non-owner leave a project', async () => {
+  it('lets somebody leave a project', async () => {
     const leave = await del(`/api/projects/${projectId}/members/${writer.id}`, writer.cookie);
     // writer is currently an owner too (promoted above), so leaving is allowed only because another owner remains
     expect(leave.statusCode).toBe(204);
@@ -280,7 +287,8 @@ describe('invitations of people who have to go', () => {
     await invite(id, ada!.cookie, 'from.ada@example.com');
     await invite(id, bob!.cookie, 'from.bob@example.com');
     // Bob is afraid of being removed and keeps a door open for himself.
-    await ctx.db.query(`insert into invites (project_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, 'owner', 'x', $3, now() + interval '7 days')`, [id, bob!.email, bob!.id]);
+    await ctx.db.query(`with made as (insert into invites (project_id, email, role, invited_by, expires_at) values ($1, $2, 'owner', $3, now() + interval '7 days') returning id)
+      insert into invite_links (token_hash, invite_id, by_email, created_by, expires_at) select 'x', id, false, $3, now() + interval '7 days' from made`, [id, bob!.email, bob!.id]);
     expect(await open(id, ada!.cookie)).toEqual(['bob@invites.example.com', 'from.ada@example.com', 'from.bob@example.com']);
 
     const answer = await del(`/api/projects/${id}/members/${bob!.id}`, ada!.cookie);
@@ -317,16 +325,21 @@ describe('invitations of people who have to go', () => {
     }
   });
 
-  it('belong to whoever sent them last, because the link that they got then is the one that counts', async () => {
+  it('stay as long as somebody else has invited the same person, but not the links of whoever has to go', async () => {
     const [kim, lou] = await people('kim', 'lou');
     const { id } = await createProject(ctx, kim!.cookie, 'Theirs');
     await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, lou!.id]);
     const [{ id: pending }] = (await invite(id, kim!.cookie, 'friend@example.com')).json().invites;
+    const kims = tokenFromMail(ctx, 'invite');
+    await ctx.db.query(`update invite_links set expires_at = now() + interval '1 day' where invite_id = $1`, [pending]);
     const { invites, link } = (await post(`/api/projects/${id}/invites/${pending}/resend`, lou!.cookie)).json();
-    expect(invites).toMatchObject([{ email: 'friend@example.com', invitedBy: { name: 'lou' } }]);
+    expect(invites).toMatchObject([{ email: 'friend@example.com', invitedBy: { name: 'lou' }, linksBy: expect.arrayContaining([kim!.id, lou!.id]) }]);
     await del(`/api/projects/${id}/members/${lou!.id}`, kim!.cookie);
-    expect(await open(id, kim!.cookie)).toEqual([]);
+    const [left] = (await get(`/api/projects/${id}/invites`, kim!.cookie)).json().invites;
+    expect(left).toMatchObject({ email: 'friend@example.com', invitedBy: { name: 'kim' }, linksBy: [kim!.id], expired: false });
+    expect(Date.parse(left.expiresAt) - Date.now()).toBeLessThan(25 * 60 * 60_000);
     expect((await get(`/api/auth/invites/${link.split('/').pop()}`, '')).statusCode).toBe(404);
+    expect((await get(`/api/auth/invites/${kims}`, '')).json().invite.state).toBe('open');
   });
 
   it('are not there when somebody was removed while they were inviting', async () => {
@@ -340,13 +353,13 @@ describe('invitations of people who have to go', () => {
     }
   });
 
-  it('stay when somebody leaves by themselves, except the one to them', async () => {
+  it('end as well when somebody leaves by themselves: with a link of their own they could come back at any time', async () => {
     const [eve, finn] = await people('eve', 'finn');
     const { id } = await createProject(ctx, eve!.cookie, 'Theirs');
     await ctx.db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, finn!.id]);
     await invite(id, finn!.cookie, 'from.finn@example.com');
     expect((await del(`/api/projects/${id}/members/${finn!.id}`, finn!.cookie)).statusCode).toBe(204);
-    expect(await open(id, eve!.cookie)).toEqual(['from.finn@example.com']);
+    expect(await open(id, eve!.cookie)).toEqual([]);
     expect((await del(`/api/projects/${id}/members/${finn!.id}`, eve!.cookie)).statusCode).toBe(404);
   });
 

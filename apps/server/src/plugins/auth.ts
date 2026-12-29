@@ -2,7 +2,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Config } from '../config';
 import type { Db } from '../db';
 import { HttpError, unauthorized } from '../errors';
-import { loadSession, readEarlierSessionId, readSessionId, setSessionCookie, type UserRow } from '../auth/session';
+import { isKnown, loadSession, readEarlierSessionId, readSessionId, rememberPerson, setSessionCookie } from '../auth/session';
+import type { UserRow } from '../users';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -47,11 +48,13 @@ export function setupAuth(app: FastifyInstance, opts: { config: Config; db: Db }
     const earlier = sessionId ? null : await readEarlierSessionId(db, request, config);
     sessionId ??= earlier;
     if (!sessionId) return;
-    const user = await loadSession(db, sessionId);
-    if (!user) return;
+    const session = await loadSession(db, sessionId);
+    if (!session) return;
+    const { user, extended } = session;
     request.user = user;
     request.sessionId = sessionId;
-    if (earlier) setSessionCookie(reply, config, earlier);
+    if (earlier || extended) setSessionCookie(reply, config, sessionId);
+    if (!isKnown(request, config, user.id)) rememberPerson(request, reply, config, user.id);
   });
 }
 

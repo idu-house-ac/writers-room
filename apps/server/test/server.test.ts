@@ -4,7 +4,7 @@ import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cookieFrom, createProject, createTestApp, makeUser, refuseQueries, tokenFromMail, wait, type TestContext, type TestUser } from './helpers';
+import { confirmAddress, cookieFrom, createProject, createTestApp, forgotPassword, makeUser, refuseQueries, tokenFromMail, wait, type TestContext, type TestUser } from './helpers';
 
 const PASSWORD = 'password123';
 
@@ -69,16 +69,17 @@ describe('the server as it runs on the internet', () => {
     const project = await createProject(ctx, ann.cookie, 'With a guest');
     const { json } = await ctx.app.inject({ method: 'POST', url: `/api/projects/${project.id}/invites`, headers: { cookie: ann.cookie }, payload: { email: 'guest@example.com', role: 'reader' } });
     const key = tokenFromMail(ctx, 'invite');
-    expect(json().link).toMatch(new RegExp(`/invite/${key}$`));
-    await ctx.app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: ann.email } });
-    const reset = tokenFromMail(ctx, 'reset-password');
+    expect(json().link).toMatch(/^https:\/\/writers.example.com\/invite\/[\w-]{40,}$/);
+    await confirmAddress(ctx, ann.email);
+    const reset = await forgotPassword(ctx, ann.email);
+    await ctx.app.inject({ method: 'POST', url: '/api/account/confirm-email', headers: { cookie: ann.cookie } });
+    const confirm = tokenFromMail(ctx, 'confirm-email');
     log = '';
-    for (const url of [`/invite/${key}`, `/api/auth/invites/${key}`, `/reset-password/${reset}?from=mail`, '/api/health', '/api/nothing']) await ctx.app.inject(url);
+    for (const url of [`/invite/${key}`, `/api/auth/invites/${key}`, `/reset-password/${reset}?from=mail`, `/confirm-email/${confirm}`, '/api/health', '/api/nothing']) await ctx.app.inject(url);
     await ctx.app.inject({ method: 'POST', url: `/api/auth/invites/${key}/accept`, payload: {} });
-    expect(log).not.toContain(key);
-    expect(log).not.toContain(reset);
+    for (const secret of [key, reset, confirm]) expect(log).not.toContain(secret);
     const asked = log.trim().split('\n').flatMap((line) => (JSON.parse(line) as { req?: { method: string; url: string } }).req ?? []);
-    expect(asked.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /invite/…', 'GET /api/auth/invites/…', 'GET /reset-password/…?from=mail', 'GET /api/nothing', 'POST /api/auth/invites/…/accept']);
+    expect(asked.map(({ method, url }) => `${method} ${url}`)).toEqual(['GET /invite/…', 'GET /api/auth/invites/…', 'GET /reset-password/…?from=mail', 'GET /confirm-email/…', 'GET /api/nothing', 'POST /api/auth/invites/…/accept']);
   });
 
   it('counts what an address asks for, except the files of the app', async () => {
@@ -92,25 +93,36 @@ describe('the server as it runs on the internet', () => {
   });
 
   it('counts by the address that the web server in front has seen, not by one that a visitor claims', async () => {
-    const guess = async (claimed: string) => {
+    const ask = async (claimed: string) => {
       const headers = { 'x-forwarded-for': `${claimed}, 203.0.113.10` };
-      return (await ctx.app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { email: ann.email, password: 'wrong' }, remoteAddress: '172.20.0.3', headers })).statusCode;
+      return (await ctx.app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token: 'x', password: 'wrong' }, remoteAddress: '172.20.0.3', headers })).statusCode;
     };
-    for (let i = 1; i <= 10; i++) expect(await guess(`198.51.100.${i}`)).toBe(401);
-    expect(await guess('198.51.100.99')).toBe(429);
+    for (let i = 1; i <= 30; i++) expect(await ask(`198.51.100.${i}`)).toBe(404);
+    expect(await ask('198.51.100.99')).toBe(429);
   });
 
   it('counts the same thing asked for in another spelling', async () => {
-    const guess = async (url: string, remoteAddress: string) => (await ctx.app.inject({ method: 'POST', url, payload: { email: ann.email, password: 'wrong' }, remoteAddress })).statusCode;
-    for (let i = 1; i <= 10; i++) expect(await guess('/%61pi/auth/sign-in', '203.0.113.11')).toBe(401);
-    expect(await guess('/%61pi/auth/sign-in', '203.0.113.11')).toBe(429);
-    expect(await guess('/api/%61uth/sign-in', '203.0.113.11')).toBe(429);
-    expect(await guess('/api/auth/sign-in', '203.0.113.11')).toBe(429);
+    const tryLink = async (url: string, remoteAddress: string) => await ctx.app.inject({ method: 'POST', url, payload: { token: 'x', password: 'wrong' }, remoteAddress });
+    for (let i = 1; i <= 30; i++) expect((await tryLink('/%61pi/auth/reset-password', '203.0.113.11')).statusCode).toBe(404);
+    expect((await tryLink('/%61pi/auth/reset-password', '203.0.113.11')).statusCode).toBe(429);
+    expect((await tryLink('/api/%61uth/reset-password', '203.0.113.11')).statusCode).toBe(429);
+    const refused = await tryLink('/api/auth/reset-password', '203.0.113.11');
+    expect([refused.statusCode, refused.json().error.message]).toEqual([429, 'There have been too many requests from your connection. Wait a minute and try again.']);
     const ask = async (url: string) => (await ctx.app.inject({ url, headers: { cookie: ann.cookie }, remoteAddress: '203.0.113.12' })).statusCode;
     for (let i = 0; i < 600; i++) if ((await ask('/%61pi/auth/me')) !== 200) throw new Error(`refused after ${i}`);
     expect(await ask('/%61pi/auth/me')).toBe(429);
     expect(await ask('/api/auth/me')).toBe(429);
     expect(await ask('/assets/%61pp-123.js')).toBe(200);
+  });
+
+  it('answers odd requests in plain words', async () => {
+    const send = async (payload: string, type = 'application/json') =>
+      (await ctx.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie: ann.cookie, 'content-type': type }, payload })).json().error.message as string;
+    expect(await send('{"title": ')).toBe('This request is not one that Writers Room knows. Load the page again.');
+    expect(await send('<x/>', 'text/xml')).toBe('This request is not one that Writers Room knows. Load the page again.');
+    expect(await send(JSON.stringify({ title: 'x'.repeat(17 * 1024 * 1024), formatProfile: 'feature' }))).toBe('This is too large to be sent at once.');
+    expect(await send(JSON.stringify({ title: 'x'.repeat(201), formatProfile: 'feature' }))).toBe('Use at most 200 characters for the title.');
+    expect(await send('null')).toBe('Give the project a title.');
   });
 
   it('says so when a text has a character that the database does not take', async () => {
@@ -122,6 +134,7 @@ describe('the server as it runs on the internet', () => {
   describe('the session cookie', () => {
     const signIn = () => ctx.app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { email: ann.email, password: PASSWORD } });
     const me = (cookie: string) => ctx.app.inject({ url: '/api/auth/me', headers: { cookie } });
+    /** This browser has not been told anything yet, so it is also told whom it knows. */
     const cookies = (res: Awaited<ReturnType<typeof me>>) => [res.headers['set-cookie'] ?? []].flat();
     /** What the version before had set. */
     const plain = (cookie: string) => cookie.replace('__Host-', '');
@@ -137,7 +150,7 @@ describe('the server as it runs on the internet', () => {
       await updatedAgo('0 minutes');
       const res = await me(plain(cookie));
       expect(res.statusCode).toBe(200);
-      expect(cookies(res)).toEqual([expect.stringMatching(/^__Host-wr_session=/)]);
+      expect(cookies(res)).toEqual([expect.stringMatching(/^__Host-wr_session=/), expect.stringMatching(/^__Host-wr_known=/)]);
       expect(cookies(res)[0]!.split(';')[0]).toBe(cookie);
     });
 
@@ -147,7 +160,7 @@ describe('the server as it runs on the internet', () => {
       await updatedAgo('0 minutes');
       expect((await me(`__Host-wr_session=nonsense; ${plain(before)}`)).statusCode).toBe(401);
       expect((await me(`${other}; ${plain(before)}`)).statusCode).toBe(200);
-      expect(cookies(await me(`${other}; ${plain(before)}`))).toEqual([]);
+      expect(cookies(await me(`${other}; ${plain(before)}`))).toEqual([expect.stringMatching(/^__Host-wr_known=/)]);
       // From a session that began after the update.
       await updatedAgo('1 hour');
       expect((await me(plain(before))).statusCode).toBe(401);
@@ -164,8 +177,9 @@ describe('the server as it runs on the internet', () => {
     it('is gone under both names after signing out', async () => {
       const cookie = cookieFrom(await signIn());
       const res = await ctx.app.inject({ method: 'POST', url: '/api/auth/sign-out', headers: { cookie } });
-      expect(cookies(res).map((text) => text.split(';')[0])).toEqual(['__Host-wr_session=', 'wr_session=']);
-      expect(cookies(res).every((text) => /Secure/.test(text) && /Path=\//.test(text) && /Expires=Thu, 01 Jan 1970/.test(text))).toBe(true);
+      const ended = cookies(res).filter((text) => text.includes('wr_session'));
+      expect(ended.map((text) => text.split(';')[0])).toEqual(['__Host-wr_session=', 'wr_session=']);
+      expect(ended.every((text) => /Secure/.test(text) && /Path=\//.test(text) && /Expires=Thu, 01 Jan 1970/.test(text))).toBe(true);
       expect((await me(cookie)).statusCode).toBe(401);
     });
   });
@@ -208,15 +222,16 @@ describe('the server on somebody’s own computer', () => {
     repair();
   });
 
-  describe('tells Owners', () => {
+  describe('tells administrators', () => {
     const run = (kind: string, ok: boolean, hoursAgo: number, message = '') =>
       ctx.db.query(`insert into backup_runs (finished_at, ok, kind, message) values (now() - make_interval(hours => $1), $2, $3, $4)`, [hoursAgo, ok, kind, message]);
     const installed = (hoursAgo: number) => ctx.db.query(`update schema_migrations set applied_at = now() - make_interval(hours => $1) where name = '005_backup_runs.sql'`, [hoursAgo]);
 
-    beforeAll(() => createProject(ctx, ann.cookie, 'Hers'));
+    beforeAll(() => ctx.db.query(`update users set standing = 'admin' where id = $1`, [ann.id]));
 
     it('and nobody else', async () => {
       const ben = await makeUser(ctx, 'ben@example.com', 'Ben');
+      await createProject(ctx, ben.cookie, 'His');
       expect(await status(ben)).toBeNull();
       expect((await ctx.app.inject('/api/status')).statusCode).toBe(401);
       expect(await status()).toEqual({ lastBackup: null, lastCopy: null, problems: [] });

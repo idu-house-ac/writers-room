@@ -1,26 +1,76 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
-export function Menu({ label = 'More actions', children }: { label?: string; children: (close: () => void) => ReactNode }) {
+/** A button that opens a list. What can be chosen in it has the role "menuitem". */
+export function Menu({ label = 'More actions', trigger, children }: { label?: string; trigger?: ReactNode; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const byKeyboard = useRef(false);
+
   useEffect(() => {
     if (!open) return;
+    list.current?.scrollIntoView({ block: 'nearest' });
+    if (byKeyboard.current) itemsIn(list.current)[0]?.focus({ preventScroll: true });
     const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener('mousedown', onDoc);
     return () => document.removeEventListener('mousedown', onDoc);
   }, [open]);
+
+  const show = (keyboard: boolean) => {
+    byKeyboard.current = keyboard;
+    setOpen(true);
+  };
+  const close = () => {
+    // What had the focus is gone in a moment.
+    if (list.current?.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+    setOpen(false);
+  };
+
+  function onKeyDown(e: KeyboardEvent) {
+    const down = e.key === 'ArrowDown';
+    if (!open) {
+      if (!down && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      return show(true);
+    }
+    if (e.key === 'Tab') return close();
+    const items = itemsIn(list.current);
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? -1 : at - 1, Home: 0, End: -1 }[e.key];
+    if (to === undefined && e.key !== 'Escape') return;
+    // Neither the page behind it nor a dialog around it means these.
+    e.preventDefault();
+    e.stopPropagation();
+    if (to === undefined) {
+      button.current?.focus({ preventScroll: true });
+      setOpen(false);
+    } else items.at(to % (items.length || 1))?.focus();
+  }
+
   return (
-    <div className="menu-wrap" ref={ref}>
-      <button className="btn btn-ghost btn-icon" aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        ⋯
+    <div className="menu-wrap" ref={wrap} onKeyDown={onKeyDown}>
+      <button
+        type="button"
+        ref={button}
+        className={trigger ? 'btn btn-ghost menu-trigger' : 'btn btn-ghost btn-icon'}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        // A click that comes from a key has no number.
+        onClick={(e) => (open ? setOpen(false) : show(e.detail === 0))}
+      >
+        {trigger ?? '⋯'}
       </button>
       {open && (
-        <div className="menu" role="menu">
-          {children(() => setOpen(false))}
+        <div className="menu" role="menu" aria-label={label} ref={list}>
+          {children(close)}
         </div>
       )}
     </div>
   );
 }
+
+const itemsIn = (list: HTMLElement | null) => [...(list?.querySelectorAll<HTMLElement>('[role=menuitem]:not([disabled])') ?? [])];

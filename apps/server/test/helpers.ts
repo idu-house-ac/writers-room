@@ -1,6 +1,6 @@
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
 import type { AddressInfo } from 'node:net';
-import type { ProjectDetail } from '@writers-room/shared';
+import type { ProjectDetail, Standing } from '@writers-room/shared';
 import { buildApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import { createDb, resetDatabase, type Db } from '../src/db';
@@ -100,8 +100,9 @@ export async function signIn(ctx: TestContext, email: string, password = 'passwo
   return cookieFrom(res);
 }
 
-export async function makeUser(ctx: TestContext, email: string, name = email.split('@')[0]!, password = 'password123') {
-  const user = await createUser(ctx.db, { email, name, password });
+/** On the team, unless something else is said. */
+export async function makeUser(ctx: TestContext, email: string, name = email.split('@')[0]!, standing: Standing = 'team', password = 'password123') {
+  const user = await createUser(ctx.db, { email, name, password, standing });
   return { ...user, password, cookie: await signIn(ctx, email, password) };
 }
 
@@ -114,8 +115,21 @@ export async function createProject(ctx: TestContext, cookie: string, title = 'U
 export const addMember = (ctx: TestContext, projectId: string, userId: string, role: string) =>
   ctx.db.query('insert into project_members (project_id, user_id, role) values ($1, $2, $3)', [projectId, userId, role]);
 
+/** An address that is known to be theirs. */
+export const confirmAddress = (ctx: TestContext, email: string) => ctx.db.query('update users set email_confirmed_at = now() where email = $1', [email]);
+
+/** Ask for a new password, and take the key out of the email. */
+export async function forgotPassword(ctx: TestContext, email: string): Promise<string> {
+  ctx.mailer.clear();
+  const res = await ctx.app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email } });
+  if (res.statusCode !== 200) throw new Error(`forgot-password failed: ${res.body}`);
+  // Nobody waits for the email.
+  await until('the email is there', () => ctx.mailer.last());
+  return tokenFromMail(ctx, 'reset-password');
+}
+
 /** Pull the token out of the last emailed link, e.g. .../invite/<token> or .../reset-password/<token>. */
-export function tokenFromMail(ctx: TestContext, pathPart: 'invite' | 'reset-password'): string {
+export function tokenFromMail(ctx: TestContext, pathPart: 'invite' | 'reset-password' | 'confirm-email'): string {
   const mail = ctx.mailer.last();
   if (!mail) throw new Error('No mail was sent');
   const match = mail.text.match(new RegExp(`${ctx.appOrigin}/${pathPart}/([A-Za-z0-9_-]+)`));

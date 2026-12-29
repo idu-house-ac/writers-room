@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { LiveRefusal } from '@writers-room/shared';
-import { useAuth } from '../auth';
+import { OTHER_PERSON, STILL_HERE, useAuth } from '../auth';
 import { SignInForm } from '../components/SignInForm';
 import type { OpenScript } from './collab';
 import { Words } from './Notices';
@@ -13,13 +13,30 @@ export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclud
   // Somebody who is typing when this appears must not type into one of its fields.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => box.current?.focus(), [refusal]);
+
+  const id = user?.id;
+  useEffect(() => {
+    if (refusal !== 'signed-out' && refusal !== 'other-person') return;
+    // They have signed in again in another tab.
+    const goOn = (e: Event) => void ((e as CustomEvent<string>).detail === id && script.reconnect());
+    // The page goes to whoever signs in, but not with words that are only in it.
+    const hold = (e: Event) => script.unsaved && !script.getState().kept && e.preventDefault();
+    window.addEventListener(STILL_HERE, goOn);
+    window.addEventListener(OTHER_PERSON, hold);
+    return () => {
+      window.removeEventListener(STILL_HERE, goOn);
+      window.removeEventListener(OTHER_PERSON, hold);
+    };
+  }, [script, refusal, id]);
+
   const reload = (
     <button className="btn btn-primary" onClick={() => location.reload()}>
       Reload the page
     </button>
   );
-  const card = (title: string, text: string, more: ReactNode, words: boolean) => (
-    <div className="ended" role="alertdialog" aria-labelledby="ended-title" aria-describedby="ended-text" ref={box} tabIndex={-1}>
+  /** `covered`: whoever looks at this screen now is perhaps not the one who had the script open. */
+  const card = (title: string, text: string, more: ReactNode, words: boolean, covered = false) => (
+    <div className={`ended${covered ? ' ended-covered' : ''}`} role="alertdialog" aria-modal="true" aria-labelledby="ended-title" aria-describedby="ended-text" ref={box} tabIndex={-1}>
       <div className="card ended-card stack" style={{ gap: 14 }}>
         <h2 id="ended-title">{title}</h2>
         <p id="ended-text">{text}</p>
@@ -28,22 +45,45 @@ export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclud
       </div>
     </div>
   );
-  if (refusal === 'signed-out') {
-    return card(
-      'You are signed out',
-      unsaved ? 'Sign in again to go on. Your last words are still here, and are sent when you have signed in.' : 'Sign in again to go on.',
-      // Somebody else who signs in here starts with a fresh page.
-      <SignInForm key={user?.id} email={user?.email} focus={false} onDone={({ id }) => id === user?.id && script.reconnect()} />,
-      unsaved,
-    );
+  switch (refusal) {
+    case 'signed-out':
+      return card(
+        'You are signed out',
+        !unsaved
+          ? 'Sign in again to go on.'
+          : kept
+            ? 'Sign in again to go on. Your last words are kept in this browser, and are sent when you have signed in.'
+            : 'Sign in again to go on. Your last words are still here, and are sent when you have signed in.',
+        // Somebody else who signs in here starts with a fresh page.
+        <SignInForm key={user?.id} email={user?.email} focus={false} onDone={({ id }) => id === user?.id && script.reconnect()} />,
+        unsaved && !kept,
+        true,
+      );
+    case 'other-person':
+      return card(
+        'Somebody else is signed in in this browser now',
+        !unsaved
+          ? 'This page belongs to the person before. Reload it to go on.'
+          : kept
+            ? 'This page belongs to the person before. Their last words are kept in this browser, and are sent when they sign in here again. Reload the page to go on.'
+            : 'This page belongs to the person before. Copy their last words first, they are not saved. Then reload the page to go on.',
+        reload,
+        unsaved && !kept,
+        true,
+      );
+    case 'update-required':
+      return card(
+        'Writers Room was updated',
+        !unsaved ? 'Reload the page to go on.' : kept ? 'Reload the page to go on. Your last words are kept in this browser and go into the script after that.' : 'Copy your last words first, they are not saved. Then reload the page to go on.',
+        reload,
+        unsaved && !kept,
+      );
+    case 'other-edition':
+      return card('This script was put back from a backup', unsaved && !kept ? 'Your last words could not be saved. Copy them, then reload the page.' : 'One moment, it is being opened again.', unsaved && !kept ? reload : null, unsaved && !kept);
+    // The page around the script says these in place of it.
+    case 'no-access':
+    case 'account-closed':
+    case 'not-in-backup':
+      return null;
   }
-  if (refusal === 'update-required') {
-    return card(
-      'Writers Room was updated',
-      !unsaved ? 'Reload the page to go on.' : kept ? 'Reload the page to go on. Your last words are kept in this browser and go into the script after that.' : 'Copy your last words first, they are not saved. Then reload the page to go on.',
-      reload,
-      unsaved && !kept,
-    );
-  }
-  return card('This script was put back from a backup', unsaved && !kept ? 'Your last words could not be saved. Copy them, then reload the page.' : 'One moment, it is being opened again.', unsaved && !kept ? reload : null, unsaved && !kept);
 }

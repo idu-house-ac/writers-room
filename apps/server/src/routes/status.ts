@@ -62,13 +62,14 @@ export async function statusRoutes(app: FastifyInstance, ctx: AppContext) {
     return problems.length ? reply.code(503).send({ ok: false, problems }) : { ok: true };
   });
 
-  /** For the dashboard of Owners. Nobody else can do anything about it. */
+  /** For the projects page of administrators. Nobody else can do anything about it. */
   app.get('/status', async (request): Promise<{ status: ServerStatus | null }> => {
     const user = requireUser(request);
-    const { rows: owner } = await ctx.db.query(`select 1 from project_members where user_id = $1 and role = 'owner' limit 1`, [user.id]);
-    if (!owner.length) return { status: null };
+    if (user.standing !== 'admin') return { status: null };
 
     const problems = await troubles(user.id);
+    const post = await ctx.post.trouble();
+    if (post) problems.push(`The last email could not be sent. ${post}`);
     const { blocks, bfree, bavail } = await statfs('/');
     const full = 1 - bavail / (blocks - bfree + bavail);
     if (full > DISK_FULL) problems.push(`The disk of the server is ${Math.round(full * 100)}% full. Once it is full, nothing can be stored any more.`);

@@ -112,6 +112,9 @@ describe('the version history', () => {
 
   it('goes back to a version for everybody who has the script open, and keeps what was there', async () => {
     const [a, b] = [await openPage(ctx, owner.cookie, project), await openPage(ctx, commenter.cookie, project)];
+    const reader = await makeUser(ctx, 'reader@example.com', 'Rea', 'guest');
+    await addMember(ctx, project.id, reader.id, 'reader');
+    const r = await openPage(ctx, reader.cookie, project);
     const heading = a.anchors(0, 5, 10);
     a.write('INT. START - DAY', 'Second version, quite different.', 'Written this very moment.', 'A brand new fourth line.');
     await until('both have it', () => b.reads === a.reads);
@@ -128,7 +131,10 @@ describe('the version history', () => {
     await until('both have the draft', () => a.reads === then && b.reads === then);
     const { blocks: _, ...summary } = await version(draft.id);
     expect(a.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary }]);
-    expect(b.heard('restore')).toHaveLength(1);
+    expect(b.heard('restore')).toEqual(a.heard('restore'));
+    // Earlier versions are not for Readers: they hear who it was, not what the version is called.
+    expect(r.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: null }]);
+    r.close();
     expect(await storedText(ctx, project.id)).toBe(then);
 
     const [before] = res.json().snapshots as SnapshotSummary[];

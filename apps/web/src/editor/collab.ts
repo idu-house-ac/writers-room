@@ -7,7 +7,8 @@ import type { EditorView } from '@tiptap/pm/view';
 import { can, getProfile, shownText, type CurrentUser, type FormatProfileId, type LiveHello, type LiveMark, type LiveMessage, type LiveRefusal, type ProjectDetail, type Role } from '@writers-room/shared';
 import { SCRIPT_FORMAT, ScriptDoc, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { api } from '../api';
-import { BrowserCopy, strayCopies, type StrayCopy } from './browserCopy';
+import { LEAVING } from '../lib/signOut';
+import { BrowserCopy, onlyForOthers, strayCopies, type StrayCopy } from './browserCopy';
 import { PatientProvider } from './patience';
 import type { Presence } from './presence';
 import { hearCaret, keepSteady } from './steady';
@@ -63,7 +64,10 @@ const MARK_MS = 400;
 /** After this long, a page that is being closed is gone, and what was written in it is in this browser. */
 const CLOSING_MS = 1_000;
 
-const REFUSALS: Record<LiveRefusal, true> = { 'update-required': true, 'other-edition': true, 'not-in-backup': true, 'not-converted': true, 'signed-out': true, 'no-access': true };
+const REFUSALS: Record<LiveRefusal, true> = { 'update-required': true, 'other-edition': true, 'not-in-backup': true, 'not-converted': true, 'signed-out': true, 'other-person': true, 'account-closed': true, 'no-access': true };
+
+/** What is noted for one person is not for the next one who uses this browser. */
+const noteOf = (what: 'away' | 'untold', { id }: CurrentUser): string => `${what}-${id}`;
 
 const collabUrl = (): string => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/collab`;
 
@@ -167,7 +171,8 @@ export class OpenScript {
     private away: Away | null,
     /**
      * The copy, when it may have words that did not reach the server before this person became somebody who may
-     * not edit. They must not look as if they were in the script, so this page does without the copy.
+     * not edit, or that somebody else has written in this browser. They must not look as if they were in the script, so
+     * this page does without the copy.
      */
     private readonly held: { copy: BrowserCopy; doc: Y.Doc; looked?: boolean } | null,
   ) {
@@ -179,14 +184,14 @@ export class OpenScript {
     this.awayKept = Boolean(away);
     // Until the server answers, this page does not know what others have written since.
     if (this.inCopy) this.away ??= { since: Date.now(), base: this.script.version() };
-    const hello: LiveHello = { v: SCRIPT_FORMAT, edition: project.edition };
+    const hello: LiveHello = { v: SCRIPT_FORMAT, edition: project.edition, user: user.id };
     this.provider = new PatientProvider(
       {
         url: collabUrl(),
         ...CONNECT_AGAIN,
         name: project.id,
         document: doc,
-        // Who this is, the server knows from the session cookie.
+        // Who this is, the server knows from the session cookie. That can be somebody else by now.
         token: JSON.stringify(hello),
         onStatus: ({ status }) => {
           if (status !== 'connected') this.expectWord(status === 'connecting');
@@ -209,7 +214,7 @@ export class OpenScript {
     window.addEventListener('offline', this.refresh);
     window.addEventListener('pageshow', this.introduce);
     window.addEventListener('focus', this.onReturn);
-    window.addEventListener('beforeunload', this.onLeave);
+    for (const event of ['beforeunload', LEAVING]) window.addEventListener(event, this.onLeave);
     this.later(SLOW_MS, () => {
       this.slow = !this.everSynced;
       this.refresh();
@@ -220,24 +225,24 @@ export class OpenScript {
   static async open(project: ProjectDetail, user: CurrentUser): Promise<OpenScript> {
     let doc = new Y.Doc();
     let open: OpenScript | null = null;
-    let copy = await BrowserCopy.open(project.id, project.edition, doc, () => open?.refresh());
-    void copy?.belongsTo(project, user.email);
+    let copy = await BrowserCopy.open(project.id, project.edition, doc, user.id, () => open?.refresh());
+    if (!copy?.ofSomebodyElse) void copy?.belongsTo(project, user);
     let held: OpenScript['held'] = null;
-    if (copy?.hadPending && !can(project.myRole, 'edit')) {
+    if (copy?.hadPending && (copy.ofSomebodyElse || !can(project.myRole, 'edit'))) {
       held = { copy, doc };
       copy = null;
       doc = new Y.Doc();
     }
-    const note = async <T>(name: string): Promise<T | null> => {
+    const note = async <T>(name: Parameters<typeof noteOf>[0]): Promise<T | null> => {
       try {
-        return JSON.parse((await copy?.readNote(name)) ?? 'null') as T | null;
+        return JSON.parse((await copy?.readNote(noteOf(name, user))) ?? 'null') as T | null;
       } catch {
         return null;
       }
     };
     open = new OpenScript(doc, project, user, project.myRole, copy, await note<Away>('away'), held);
     for (const notice of (await note<Notice[]>('untold')) ?? []) open.tell(notice);
-    void copy?.note('untold', null);
+    void copy?.note(noteOf('untold', user), null);
     return open;
   }
 
@@ -358,7 +363,7 @@ export class OpenScript {
     if (!this.synced && this.away) {
       // Connected, but still without what the others have written.
       if (this.away.mine) this.away.mine = this.script.version();
-      if (!this.awayKept) void this.copy?.note('away', JSON.stringify(this.away));
+      if (!this.awayKept) void this.copy?.note(noteOf('away', this.user), JSON.stringify(this.away));
       this.awayKept = true;
     }
     this.refresh();
@@ -409,7 +414,7 @@ export class OpenScript {
     this.refusal = reason;
     this.provider.disconnect();
     // Somebody who was removed does not keep the script, but can still take along what the server never got.
-    if (reason === 'no-access' && !this.unsaved) void this.forget();
+    if ((reason === 'no-access' || reason === 'account-closed') && !this.unsaved) void this.forget();
     this.refresh();
   }
 
@@ -508,7 +513,7 @@ export class OpenScript {
   private async compare(): Promise<void> {
     const { away } = this;
     this.away = null;
-    if (this.awayKept) void this.copy?.note('away', null);
+    if (this.awayKept) void this.copy?.note(noteOf('away', this.user), null);
     this.awayKept = false;
     if (!away?.mine) return;
     const count = changedByBoth(away.base, away.mine, this.script.version());
@@ -527,6 +532,7 @@ export class OpenScript {
     this.lookedForStrays = true;
     const kept = new Set<string>();
     for (const copy of await strayCopies(this.project.id, this.project.edition)) {
+      if (onlyForOthers(copy, this.user.id)) continue;
       const { old, update, remove } = copy;
       try {
         if (old) {
@@ -543,13 +549,15 @@ export class OpenScript {
     for (const text of kept) this.tell({ text, inHistory: true });
   }
 
-  /** Words that this person had written and may not add any more, unless the server has got them after all. */
+  /** Words that may not go in from this page, unless the server has got them after all. */
   private async lookIntoHeld(): Promise<void> {
     const { held } = this;
     if (!held || held.looked) return;
     held.looked = true;
     if (Y.snapshotContainsUpdate(Y.snapshot(this.doc), Y.encodeStateAsUpdate(held.doc))) await held.copy.setUnsent(null);
-    else {
+    else if (held.copy.ofSomebodyElse) {
+      this.tell({ text: 'Somebody else has used this browser and has written words in this script that never reached the server. They go in when that person signs in here and opens it.' });
+    } else {
       const words = linesWith(new ScriptDoc(held.doc), this.project.formatProfile, (client, end) => end > Y.getState(this.doc.store, client));
       this.tell({
         text: `This browser has ${words ? 'words' : 'changes'} of yours that never reached the server, and you can no longer edit this script. They stay in this browser and go in if you can edit it again.`,
@@ -571,7 +579,7 @@ export class OpenScript {
     awareness.setLocalStateField('user', { id, name, color: colour });
   };
 
-  private readonly onLeave = (event: BeforeUnloadEvent): void => {
+  private readonly onLeave = (event: Event): void => {
     if (this.sending && !this.state.kept) event.preventDefault();
   };
 
@@ -595,14 +603,14 @@ export class OpenScript {
 
   private close(): void {
     // Whoever opens the script next in this browser hears what nobody was here for.
-    if (this.untold.length) void this.copy?.note('untold', JSON.stringify(this.untold));
+    if (this.untold.length) void this.copy?.note(noteOf('untold', this.user), JSON.stringify(this.untold));
     this.timers.forEach(clearTimeout);
     if (this.markTimer) clearTimeout(this.markTimer);
     this.expectWord(false);
     window.removeEventListener('online', this.refresh);
     window.removeEventListener('offline', this.refresh);
     window.removeEventListener('pageshow', this.introduce);
-    window.removeEventListener('beforeunload', this.onLeave);
+    for (const event of ['beforeunload', LEAVING]) window.removeEventListener(event, this.onLeave);
     this.doc.off('update', this.onUpdate);
     this.provider.destroy();
     void this.copy?.close();

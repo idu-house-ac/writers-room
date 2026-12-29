@@ -1,51 +1,91 @@
 // Small admin CLI. Usage:
-//   pnpm cli create-user --email a@b.c --name "Ada" --password secret123
-//   pnpm cli set-password --email a@b.c --password newsecret
 //   pnpm cli list-users
+//   pnpm cli create-user --email a@b.c --name "Ada" --password secret123      on the team; --standing guest or admin for another place
+//   pnpm cli set-password --email a@b.c --password newsecret
+//   pnpm cli set-standing --email a@b.c --standing admin                      or team, or guest
+//   pnpm cli open-account --email a@b.c                                       after it was closed
 //   pnpm cli check-mail                    does the mail server let us in?
 //   pnpm cli check-mail --email a@b.c      send a test email
 //   pnpm cli skip-unconverted              for ./writers-room restore, see skipUnconverted; prints their titles
 import { parseArgs } from 'node:util';
-import { hashPassword, MIN_PASSWORD_LENGTH } from './auth/password';
-import { loadConfig, type Config } from './config';
-import { skipUnconverted } from './convert';
-import { createDb, migrate, type Db } from './db';
+import { passwordProblem, STANDING_LABELS, STANDINGS, type Standing } from '@writers-room/shared';
+import { hashPassword } from './auth/password';
+import { loadConfig, SettingsError, type Config } from './config';
+import { assertNotNewer, skipUnconverted } from './convert';
+import { createDb, migrate, withTransaction, type Db } from './db';
 import { MailError, SmtpMailer, testEmail } from './mail';
-import { createUser, findUserByEmail, normaliseEmail } from './users';
+import { HttpError } from './errors';
+import { changeStanding, endLinks, openAccount } from './people';
+import { createUser, findUserByEmail, holdPeople, type UserRow } from './users';
 
 /** Something that the person who typed the command can put right. */
 class Refusal extends Error {}
 
-async function run(db: Db, command: string | undefined, { email, name, password }: { email?: string; name?: string; password?: string }): Promise<string> {
-  const longEnough = (text: string) => {
-    if (text.length < MIN_PASSWORD_LENGTH) throw new Refusal(`The password needs at least ${MIN_PASSWORD_LENGTH} characters.`);
+interface Said {
+  email?: string;
+  name?: string;
+  password?: string;
+  standing?: string;
+}
+
+async function run(db: Db, command: string | undefined, { email, name, password, standing }: Said): Promise<string> {
+  const good = (text: string, who: { email: string; name: string }) => {
+    const problem = passwordProblem(text, who);
+    if (problem) throw new Refusal(problem);
     return text;
+  };
+  const place = (text: string): Standing => {
+    if (!(STANDINGS as readonly string[]).includes(text)) throw new Refusal(`--standing is one of ${STANDINGS.join(', ')}.`);
+    return text as Standing;
+  };
+  const account = async (): Promise<UserRow> => {
+    if (!email) throw new Refusal(`${command} needs --email.`);
+    const user = await findUserByEmail(db, email);
+    if (!user) throw new Refusal(`There is no account for ${email}. The command list-users shows all of them.`);
+    return user;
   };
   switch (command) {
     case 'create-user': {
       if (!email || !name || !password) throw new Refusal('create-user needs --email, --name and --password.');
       if (await findUserByEmail(db, email)) throw new Refusal(`There is already an account for ${email}.`);
-      const user = await createUser(db, { email, name, password: longEnough(password) });
-      return `Created the account ${user.email}.`;
+      const user = await createUser(db, { email, name, password: good(password, { email, name }), standing: place(standing ?? 'team') });
+      return `Created the account ${user.email} (${STANDING_LABELS[user.standing]}).`;
     }
     case 'set-password': {
-      if (!email || !password) throw new Refusal('set-password needs --email and --password.');
-      const { rows } = await db.query<{ id: string }>('update users set password_hash = $2 where email = $1 returning id', [
-        normaliseEmail(email),
-        await hashPassword(longEnough(password)),
-      ]);
-      if (!rows[0]) throw new Refusal(`There is no account for ${email}. The command list-users shows all of them.`);
-      await db.query('delete from sessions where user_id = $1', [rows[0].id]);
-      return `${email} has a new password and is signed out everywhere within a minute.`;
+      if (!password) throw new Refusal('set-password needs --email and --password.');
+      const user = await account();
+      const hash = await hashPassword(good(password, user));
+      await withTransaction(db, async (tx) => {
+        await tx.query('update users set password_hash = $2 where id = $1', [user.id, hash]);
+        await tx.query('delete from sessions where user_id = $1', [user.id]);
+        await endLinks(tx, user.id);
+      });
+      return `${user.email} has a new password and is signed out everywhere within a minute.${user.closed_at ? ' But the account is closed. The command open-account opens it again.' : ''}`;
+    }
+    case 'set-standing': {
+      if (!standing) throw new Refusal('set-standing needs --email and --standing.');
+      const user = await account();
+      const to = place(standing);
+      await withTransaction(db, async (tx) => {
+        await holdPeople(tx, 'change');
+        await changeStanding(tx, user, to);
+      });
+      return `${user.email}: ${STANDING_LABELS[to]}.`;
+    }
+    case 'open-account': {
+      const user = await account();
+      await openAccount(db, user.id);
+      return `The account ${user.email} is open.`;
     }
     case 'list-users': {
-      const { rows } = await db.query<{ email: string; name: string; created_at: Date }>('select email, name, created_at from users order by created_at');
-      return rows.map((r) => `${r.email}\t${r.name}\t${r.created_at.toISOString()}`).join('\n') || 'There are no accounts yet.';
+      const { rows } = await db.query<UserRow>('select * from users order by created_at');
+      const line = (r: UserRow) => [r.email, r.name, STANDING_LABELS[r.standing], r.closed_at ? 'closed' : r.email_confirmed_at ? 'address confirmed' : 'address not confirmed', r.created_at.toISOString()].join('\t');
+      return rows.map(line).join('\n') || 'There are no accounts yet.';
     }
     case 'skip-unconverted':
       return (await skipUnconverted(db)).join('\n');
     default:
-      throw new Refusal('Commands: create-user, set-password, list-users, check-mail.');
+      throw new Refusal('Commands: list-users, create-user, set-password, set-standing, open-account, check-mail.');
   }
 }
 
@@ -65,18 +105,19 @@ let db: Db | undefined;
 try {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
-    options: { email: { type: 'string' }, name: { type: 'string' }, password: { type: 'string' } },
+    options: { email: { type: 'string' }, name: { type: 'string' }, password: { type: 'string' }, standing: { type: 'string' } },
   });
   const config = loadConfig();
   if (positionals[0] === 'check-mail') console.log(await checkMail(config, values.email));
   else {
     db = createDb(config.DATABASE_URL);
+    await assertNotNewer(db);
     await migrate(db);
     console.log(await run(db, positionals[0], values));
   }
 } catch (err) {
   // An option that does not exist, or one without its value.
-  const typed = err instanceof Refusal || err instanceof MailError || (err as { code?: string }).code?.startsWith('ERR_PARSE_ARGS');
+  const typed = err instanceof Refusal || err instanceof HttpError || err instanceof MailError || err instanceof SettingsError || (err as { code?: string }).code?.startsWith('ERR_PARSE_ARGS');
   console.error(typed ? (err as Error).message : err);
   process.exitCode = 1;
 } finally {

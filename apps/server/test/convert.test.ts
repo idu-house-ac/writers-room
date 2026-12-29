@@ -251,14 +251,15 @@ describe('a script that cannot be converted', () => {
     expect((await project(ids.broken)).title).toBe('Broken');
   });
 
-  it('makes the server say that something is wrong, to whoever watches it and to Owners', async () => {
+  it('makes the server say that something is wrong, to whoever watches it and to administrators', async () => {
+    await ctx.db.query(`update users set standing = 'admin' where id = $1`, [owner.id]);
     const health = await ctx.app.inject('/api/health');
     expect(health.statusCode).toBe(503);
     expect(health.json().problems).toEqual(['One script could not be converted to the present version and cannot be opened. Nothing in it is lost.']);
     const status = async (cookie: string) => (await ctx.app.inject({ url: '/api/status', headers: { cookie } })).json().status;
     expect((await status(owner.cookie)).problems).toEqual(['“Broken” could not be converted to the present version and cannot be opened. Nothing in it is lost.']);
     // Somebody who is not in that project does not hear what it is called.
-    const other = await makeUser(ctx, 'other@example.com');
+    const other = await makeUser(ctx, 'other@example.com', 'Other', 'admin');
     await createProject(ctx, other.cookie, 'Theirs');
     expect((await status(other.cookie)).problems).toEqual(['One script could not be converted to the present version and cannot be opened. Nothing in it is lost.']);
   });
@@ -275,7 +276,7 @@ describe('a script that cannot be converted', () => {
     }
   });
 
-  it('is no news any more once a restore has said so: the server is well, but Owners still hear of it', async () => {
+  it('is no news any more once a restore has said so: the server is well, but administrators still hear of it', async () => {
     expect(await skipUnconverted(ctx.db)).toEqual(['Broken']);
     expect((await ctx.app.inject('/api/health')).json()).toEqual({ ok: true });
     const status = await ctx.app.inject({ url: '/api/status', headers: { cookie: owner.cookie } });

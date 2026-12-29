@@ -1,30 +1,33 @@
-import { Link, Navigate, useLocation, useNavigate } from 'react-router';
-import { useAuth } from '../auth';
+import { Navigate, useLocation } from 'react-router';
+import { useAuth, type CameFrom } from '../auth';
+import { AuthCard } from '../components/AuthCard';
 import { SignInForm } from '../components/SignInForm';
-import { Wordmark } from '../components/Wordmark';
+import { whereTo } from '../lib/accountWords';
 
 export function SignInPage() {
   const { user } = useAuth();
-  const navigate = useNavigate();
-  const location = useLocation();
-  const from = (location.state as { from?: string } | null)?.from ?? '/';
+  const came = (useLocation().state as CameFrom | null) ?? {};
 
-  if (user) return <Navigate to={from} replace />;
+  if (user) return <Navigate to={whereTo(came, user)} replace />;
 
   return (
-    <main className="auth-page">
-      <div className="card auth-card stack" style={{ gap: 16 }}>
-        <Wordmark to="/sign-in" />
-        <div>
-          <h1>Sign in</h1>
-          <p className="muted small">Writers Room is invite-only. Ask a project Owner for an invitation if you need an account.</p>
-        </div>
-        <SignInForm onDone={() => navigate(from, { replace: true })}>
-          <p className="small" style={{ textAlign: 'center' }}>
-            <Link to="/forgot-password">Forgot your password?</Link>
-          </p>
-        </SignInForm>
+    <AuthCard>
+      <div className="stack" style={{ gap: 6 }}>
+        <h1>Sign in</h1>
+        {came.of ? (
+          <p className="muted small">You are not signed in any more. Sign in to go on where you were.</p>
+        ) : came.from?.startsWith('/projects/') ? (
+          <>
+            <p className="muted small">This is the address of a script. Sign in to open it.</p>
+            <p className="muted small">If you have no account, you need an invitation. Ask the person who sent you this address: in Writers Room they click “Share” and invite you.</p>
+          </>
+        ) : came.from?.startsWith('/invite/') ? (
+          <p className="muted small">Sign in with the account that you have already. Then you can join with it.</p>
+        ) : (
+          <p className="muted small">Accounts are only made by invitation. If you need one, ask somebody who writes here to invite you.</p>
+        )}
       </div>
-    </main>
+      <SignInForm forgot />
+    </AuthCard>
   );
 }

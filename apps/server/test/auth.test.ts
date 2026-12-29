@@ -1,7 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { cookieFrom, createTestApp, makeUser, tokenFromMail, type TestContext } from './helpers';
-import { bootstrapOwner } from '../src/bootstrap';
-import { loadConfig } from '../src/config';
+import { confirmAddress, cookieFrom, createTestApp, forgotPassword, makeUser, wait, type TestContext } from './helpers';
 
 let ctx: TestContext;
 beforeAll(async () => {
@@ -76,7 +74,8 @@ describe('password reset', () => {
   it('answers the same for unknown emails and sends nothing', async () => {
     ctx.mailer.clear();
     const res = await ctx.app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'ghost@example.com' } });
-    expect(res.statusCode).toBe(200);
+    expect([res.statusCode, res.json()]).toEqual([200, { mail: 'on' }]);
+    await wait(50);
     expect(ctx.mailer.messages).toHaveLength(0);
   });
 
@@ -84,12 +83,10 @@ describe('password reset', () => {
     const old = await ctx.app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { email: 'ada@example.com', password: 'password123' } });
     const oldCookie = cookieFrom(old);
 
-    ctx.mailer.clear();
-    const res = await ctx.app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'ada@example.com' } });
-    expect(res.statusCode).toBe(200);
+    await confirmAddress(ctx, 'ada@example.com');
+    const token = await forgotPassword(ctx, 'ada@example.com');
     expect(ctx.mailer.messages).toHaveLength(1);
     expect(ctx.mailer.last()!.to).toBe('ada@example.com');
-    const token = tokenFromMail(ctx, 'reset-password');
 
     const short = await ctx.app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: 'short' } });
     expect(short.statusCode).toBe(400);
@@ -113,32 +110,9 @@ describe('password reset', () => {
   });
 
   it('refuses an expired link', async () => {
-    ctx.mailer.clear();
-    await ctx.app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: 'ada@example.com' } });
-    const token = tokenFromMail(ctx, 'reset-password');
+    const token = await forgotPassword(ctx, 'ada@example.com');
     await ctx.db.query(`update password_resets set expires_at = now() - interval '1 minute'`);
     const res = await ctx.app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: 'another-pass-1' } });
     expect(res.statusCode).toBe(410);
-  });
-});
-
-describe('bootstrap owner', () => {
-  it('creates the first account from the environment exactly once', async () => {
-    const config = loadConfig({
-      NODE_ENV: 'test',
-      DATABASE_URL: 'postgres://unused',
-      SESSION_SECRET: 'test-secret-test-secret-test-secret',
-      BOOTSTRAP_OWNER_EMAIL: 'Boss@Example.com',
-      BOOTSTRAP_OWNER_NAME: 'Boss',
-      BOOTSTRAP_OWNER_PASSWORD: 'bootstrap-pass',
-    });
-    const logs: string[] = [];
-    await bootstrapOwner(ctx.db, config, (m) => logs.push(m));
-    await bootstrapOwner(ctx.db, config, (m) => logs.push(m));
-    expect(logs).toHaveLength(1);
-    const { rows } = await ctx.db.query(`select count(*)::int as n from users where email = 'boss@example.com'`);
-    expect(rows[0].n).toBe(1);
-    const res = await ctx.app.inject({ method: 'POST', url: '/api/auth/sign-in', payload: { email: 'boss@example.com', password: 'bootstrap-pass' } });
-    expect(res.statusCode).toBe(200);
   });
 });

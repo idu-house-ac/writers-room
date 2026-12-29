@@ -23,13 +23,13 @@ export function sendError(reply: FastifyReply, err: HttpError) {
   return reply.code(err.status).send({ error: { code: err.code, message: err.message, details: err.details } });
 }
 
-/** Validate a request body with a zod schema; throws a 400 with the issues on failure. */
+/** Check what a page has sent. Whoever reads the message filled in a form: it says what to do, not what the field is called in here. */
 export function parseBody<T>(schema: ZodType<T>, body: unknown): T {
-  const result = schema.safeParse(body ?? {});
+  const result = schema.safeParse(body ?? {}, { error: () => 'This page has sent something that Writers Room does not know. Load it again.' });
   if (!result.success) {
     const details = result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message }));
     const first = details[0];
-    throw badRequest(first ? `${first.path ? first.path + ': ' : ''}${first.message}` : 'Invalid request.', details);
+    throw badRequest(first?.message ?? 'Invalid request.', details);
   }
   return result.data;
 }

@@ -1,30 +1,29 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { CurrentUser } from '@writers-room/shared';
+import type { AppContext } from '../app';
 import type { Config } from '../config';
 import type { Queryable } from '../db';
+import { userColumns, type UserRow } from '../users';
 import { randomToken } from './password';
 
 const SESSION_DAYS = 30;
 const TOUCH_AFTER_MS = 60 * 60 * 1000; // extend the session at most once an hour
 
-export interface UserRow {
-  id: string;
-  email: string;
-  name: string;
-  avatar_url: string | null;
-  colour: string;
-  created_at: Date;
-}
-
 const PLAIN_COOKIE = 'wr_session';
+const KNOWN_COOKIE = 'wr_known';
+const KNOWN_DAYS = 365;
+/** So many people can use one browser without anybody being forgotten. */
+const KNOWN_PEOPLE = 10;
 
 /**
  * Browsers only take a cookie with this prefix from this very address over HTTPS, so that no other
  * site under the same domain can put its own in the place of somebody's session.
  */
-export const sessionCookie = (config: Config): string => (config.cookieSecure ? `__Host-${PLAIN_COOKIE}` : PLAIN_COOKIE);
+const cookieName = (config: Config, plain: string): string => (config.cookieSecure ? `__Host-${plain}` : plain);
+export const sessionCookie = (config: Config): string => cookieName(config, PLAIN_COOKIE);
 
-export function toCurrentUser(row: UserRow): CurrentUser {
+/** What somebody is told about their own account. */
+export function toCurrentUser(ctx: AppContext, row: UserRow): CurrentUser {
   return {
     id: row.id,
     email: row.email,
@@ -32,48 +31,60 @@ export function toCurrentUser(row: UserRow): CurrentUser {
     avatarUrl: row.avatar_url,
     colour: row.colour,
     createdAt: row.created_at.toISOString(),
+    standing: row.standing,
+    emailConfirmed: row.email_confirmed_at !== null,
+    askToConfirm: ctx.post.on && row.email_confirmed_at === null,
   };
 }
 
-export async function createSession(db: Queryable, userId: string): Promise<string> {
+/**
+ * Null when the account is closed, or when the password is not `passwordHash` any more: it may have been changed while
+ * somebody was signing in with the old one. Then the changes come first, and end all sessions after this.
+ */
+export async function createSession(db: Queryable, userId: string, passwordHash: string | null = null): Promise<string | null> {
   const id = randomToken(32);
-  await db.query(
-    `insert into sessions (id, user_id, expires_at) values ($1, $2, now() + ($3 || ' days')::interval)`,
-    [id, userId, String(SESSION_DAYS)],
+  const { rowCount } = await db.query(
+    `insert into sessions (id, user_id, expires_at)
+     select $1, id, now() + ($3 || ' days')::interval from users where id = $2 and closed_at is null and ($4::text is null or password_hash = $4) for share`,
+    [id, userId, String(SESSION_DAYS), passwordHash],
   );
+  if (!rowCount) return null;
+  await db.query('update users set last_seen_at = now() where id = $1', [userId]);
   return id;
 }
 
-export async function loadSession(db: Queryable, sessionId: string): Promise<UserRow | null> {
+/** `extended`: its end was put off, so the browser should keep its cookie longer, too. */
+export async function loadSession(db: Queryable, sessionId: string): Promise<{ user: UserRow; extended: boolean } | null> {
   const { rows } = await db.query<UserRow & { last_seen_at: Date }>(
-    `select u.id, u.email, u.name, u.avatar_url, u.colour, u.created_at, s.last_seen_at
+    `select ${userColumns('u')}, s.last_seen_at
        from sessions s join users u on u.id = s.user_id
-      where s.id = $1 and s.expires_at > now()`,
+      where s.id = $1 and s.expires_at > now() and u.closed_at is null`,
     [sessionId],
   );
-  const row = rows[0];
-  if (!row) return null;
-  if (Date.now() - row.last_seen_at.getTime() > TOUCH_AFTER_MS) {
-    await db.query(
-      `update sessions set last_seen_at = now(), expires_at = now() + ($2 || ' days')::interval where id = $1`,
-      [sessionId, String(SESSION_DAYS)],
-    );
+  if (!rows[0]) return null;
+  const { last_seen_at: seen, ...user } = rows[0];
+  const extended = Date.now() - seen.getTime() > TOUCH_AFTER_MS;
+  if (extended) {
+    await db.query(`update sessions set last_seen_at = now(), expires_at = now() + ($2 || ' days')::interval where id = $1`, [sessionId, String(SESSION_DAYS)]);
+    await db.query('update users set last_seen_at = now() where id = $1', [user.id]);
   }
-  return row;
+  return { user, extended };
 }
 
 export async function deleteSession(db: Queryable, sessionId: string): Promise<void> {
   await db.query('delete from sessions where id = $1', [sessionId]);
 }
 
-export async function deleteAllSessions(db: Queryable, userId: string): Promise<void> {
-  await db.query('delete from sessions where user_id = $1', [userId]);
+/** Sign somebody out everywhere, or everywhere else. */
+export async function deleteSessions(db: Queryable, userId: string, except: string | null = null): Promise<void> {
+  await db.query('delete from sessions where user_id = $1 and id is distinct from $2', [userId, except]);
 }
 
 const cookieOptions = (config: Config) => ({ httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/' }) as const;
+const days = (n: number) => n * 24 * 60 * 60;
 
 export function setSessionCookie(reply: FastifyReply, config: Config, sessionId: string): void {
-  reply.setCookie(sessionCookie(config), sessionId, { ...cookieOptions(config), maxAge: SESSION_DAYS * 24 * 60 * 60, signed: true });
+  reply.setCookie(sessionCookie(config), sessionId, { ...cookieOptions(config), maxAge: days(SESSION_DAYS), signed: true });
 }
 
 export function clearSessionCookie(reply: FastifyReply, config: Config): void {
@@ -87,6 +98,14 @@ function readCookie(request: FastifyRequest, name: string): string | null {
 }
 
 export const readSessionId = (request: FastifyRequest, config: Config): string | null => readCookie(request, sessionCookie(config));
+
+/** Who has been signed in in this browser. It opens nothing; it only keeps strangers who guess from locking somebody out, see `Door`. */
+const knownPeople = (request: FastifyRequest, config: Config): string[] => readCookie(request, cookieName(config, KNOWN_COOKIE))?.split('.') ?? [];
+export const isKnown = (request: FastifyRequest, config: Config, userId: string): boolean => knownPeople(request, config).includes(userId);
+export function rememberPerson(request: FastifyRequest, reply: FastifyReply, config: Config, userId: string): void {
+  const people = [userId, ...knownPeople(request, config).filter((id) => id !== userId)].slice(0, KNOWN_PEOPLE);
+  reply.setCookie(cookieName(config, KNOWN_COOKIE), people.join('.'), { ...cookieOptions(config), maxAge: days(KNOWN_DAYS), signed: true });
+}
 
 /**
  * Until December 2026 the cookie had its plain name everywhere. Whoever was signed in then stays

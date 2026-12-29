@@ -1,0 +1,54 @@
+/* Signing in, invitations, the account and the people. */
+
+.break { overflow-wrap: anywhere; }
+.auth-card { max-width: 420px; min-width: 0; overflow-wrap: anywhere; }
+.auth-card .invited-to b { color: var(--text); }
+.in-one { white-space: nowrap; }
+/* Here something is read out later on. As long as it is empty it takes no room. */
+.said:empty { position: absolute; }
+.btn-wrap { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; text-align: center; }
+.link { padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+.link:hover { text-decoration: underline; }
+.plain-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+/* It is shown so that people see it and browsers save it, but it is not for changing. */
+.input-fixed { background: var(--surface-2); border-color: var(--border); color: var(--muted); }
+
+.password-field { position: relative; }
+.password-field .input { padding-right: 68px; }
+.password-field .btn { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); }
+
+/* The menu of the account */
+.menu-trigger { padding: 3px 6px; gap: 6px; }
+.menu-trigger .avatar { border-color: transparent; }
+.account-name { max-width: 160px; }
+.project-head .account-name { display: none; }
+.menu-head { display: grid; min-width: 0; max-width: 280px; padding: 8px 10px; margin-bottom: 4px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.menu a[role='menuitem'] { display: block; padding: 8px 10px; border-radius: 6px; color: var(--text); text-decoration: none; }
+.menu a[role='menuitem']:hover, .menu [role='menuitem']:focus-visible { background: var(--surface-3); }
+
+.account-notice { display: flex; align-items: flex-start; gap: 10px; border-color: var(--accent); overflow-wrap: anywhere; }
+.page > .account-notice { margin-bottom: 20px; }
+.notice-field { width: auto; flex: 1 1 180px; max-width: 280px; padding: 6px 10px; }
+
+.account-page { max-width: 640px; }
+.people-page { max-width: 860px; }
+.account-page .input.grow { flex-basis: 200px; }
+.person-who { flex: 1 1 260px; align-items: flex-start; gap: 12px; }
+.person-standing { width: 160px; flex: none; }
+.person-box { padding: 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
+.link-field { flex: 1 1 200px; font-size: 13px; }
+.to-check { border-color: var(--accent); }
+
+/* Nobody can read the script behind it. */
+.ended.ended-covered { background: var(--bg); }
+
+@media (max-width: 700px) {
+  .account-name { display: none; }
+  .topbar { flex-wrap: wrap; gap: 8px 12px; padding: 8px 14px; }
+  .topbar .search { order: 1; flex: 1 0 100%; max-width: none; }
+  .topbar-account { gap: 4px; }
+  .page { padding: 20px 14px 48px; }
+  .auth-page { padding: 14px; }
+  .auth-card { padding: 22px 18px; }
+  .person-standing { width: 100%; flex: 1 1 100%; }
+}

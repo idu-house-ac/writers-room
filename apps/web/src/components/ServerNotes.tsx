@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import type { ServerStatus } from '@writers-room/shared';
 import { api } from '../api';
+import { useAuth } from '../auth';
 import { timeAgo } from '../lib/time';
 
-/** How the server is doing. Only Owners are told, because only they can do something about it. */
+/** How the server is doing. Only administrators are told, because only they can do something about it. */
 export function useServerStatus(): ServerStatus | null {
   const [status, setStatus] = useState<ServerStatus | null>(null);
+  const forMe = useAuth().user?.standing === 'admin';
 
   useEffect(() => {
+    if (!forMe) return setStatus(null);
     let stopped = false;
     const ask = () =>
       api<{ status: ServerStatus | null }>('/status')
@@ -19,7 +22,7 @@ export function useServerStatus(): ServerStatus | null {
       stopped = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [forMe]);
 
   return status;
 }

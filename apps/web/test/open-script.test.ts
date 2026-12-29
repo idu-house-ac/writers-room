@@ -8,8 +8,9 @@ import * as Y from 'yjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CurrentUser, LiveHello, LiveMessage, LiveRefusal, ProjectDetail, Role } from '@writers-room/shared';
 import { Pen, ScriptDoc, newLineId, runsText, type ScriptLine } from '@writers-room/shared/script';
-import { BrowserCopy, keptScripts, strayCopies, type Unsent } from '../src/editor/browserCopy';
+import { BrowserCopy, keptScripts, leaveBrowser, strayCopies, type Unsent } from '../src/editor/browserCopy';
 import { OpenScript, changedByBoth, linesIn, unsentWords, type Notice } from '../src/editor/collab';
+import { LEAVING } from '../src/lib/signOut';
 import { random } from './simulate';
 
 const PROJECT = '11111111-2222-4333-8444-555555555555';
@@ -21,6 +22,8 @@ const reads = (script: ScriptDoc) => script.lines.map((line) => runsText(line.ru
 
 /** Everything that the page asks the server for besides the script itself. */
 let asked: { path: string; body: { lines?: ScriptLine[]; update?: string } }[];
+/** The edition that the server has, as far as it says so. */
+let current: string | null;
 /** Whether pages can reach the server. */
 let cut: boolean;
 /** Whether connections are made on which nothing gets through. */
@@ -123,10 +126,11 @@ class Office {
 }
 let office: Office;
 
-const ann: CurrentUser = { id: 'ann', email: 'ann@example.com', name: 'Ann', avatarUrl: null, colour: '#123456' } as CurrentUser;
+const ann = { id: 'ann', email: 'ann@example.com', name: 'Ann', avatarUrl: null, colour: '#123456' } as CurrentUser;
+const ben: CurrentUser = { ...ann, id: 'ben', email: 'ben@example.com', name: 'Ben' };
 const opened: OpenScript[] = [];
-async function openPage({ role = 'writer', edition = 'one' }: { role?: Role; edition?: string } = {}) {
-  const page = await OpenScript.open({ id: PROJECT, title: 'Night Shift', edition, formatProfile: 'tv_single', myRole: role } as ProjectDetail, ann);
+async function openPage({ role = 'writer', edition = 'one', user = ann }: { role?: Role; edition?: string; user?: CurrentUser } = {}) {
+  const page = await OpenScript.open({ id: PROJECT, title: 'Night Shift', edition, formatProfile: 'tv_single', myRole: role } as ProjectDetail, user);
   opened.push(page);
   const notices: Notice[] = [];
   const deaf = page.onNotice((notice) => notices.push(notice));
@@ -172,6 +176,7 @@ const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
 beforeEach(() => {
   asked = [];
+  current = 'one';
   cut = false;
   silent = false;
   distance = 0;
@@ -182,6 +187,9 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', Socket);
   Object.defineProperty(navigator, 'locks', { value: new Locks(), configurable: true });
   vi.stubGlobal('fetch', async (path: string, init: { body: string }) => {
+    const edition = /editions\/(\w+)$/.exec(path)?.[1];
+    if (edition && !current) throw new TypeError('Failed to fetch');
+    if (edition) return new Response(JSON.stringify({ current: edition === current }), { status: 200 });
     asked.push({ path, body: JSON.parse(init.body) as never });
     return new Response(JSON.stringify({ kept: true }), { status: 200 });
   });
@@ -594,13 +602,13 @@ describe('when the server does not let a page in any more', () => {
     expect(unsentWords(copy!, 'ann')).toBe('Rain.');
   });
 
-  it('leaves no copy of the script with somebody who was removed, when all of it is saved', async () => {
+  it.each<LiveRefusal>(['no-access', 'account-closed'])('leaves no copy of the script with somebody who has to go, when all of it is saved (%s)', async (reason) => {
     const page = await openPage();
     page.write('Rain.');
     await until(() => page.status() === 'saved');
-    office.say({ type: 'ended', reason: 'no-access' });
+    office.say({ type: 'ended', reason });
     await until(async () => !(await indexedDB.databases()).some(({ name }) => name!.startsWith('wr2:')));
-    expect(page.state).toMatchObject({ status: 'ended', refusal: 'no-access' });
+    expect(page.state).toMatchObject({ status: 'ended', refusal: reason });
   });
 
   it('leaves the script with everybody who had it open when a backup was put back that does not have it', async () => {
@@ -611,12 +619,12 @@ describe('when the server does not let a page in any more', () => {
     await until(() => page.status() === 'ended');
     await pause(50);
     await leave(page);
-    expect(await keptScripts()).toEqual([{ id: PROJECT, edition: 'one', project: { title: 'Night Shift', formatProfile: 'tv_single' }, readers: ['ann@example.com'], unsent: [] }]);
+    expect(await keptScripts()).toEqual([{ id: PROJECT, edition: 'one', project: { title: 'Night Shift', formatProfile: 'tv_single' }, readers: ['ann', 'ann@example.com'], unsent: [] }]);
     const [copy] = await strayCopies(PROJECT, '');
     expect(linesIn(copy!)).toMatchObject([{ element: 'action', runs: [{ text: 'Rain.' }] }]);
   });
 
-  it.each<LiveRefusal>(['signed-out', 'update-required', 'other-edition', 'not-in-backup', 'no-access', 'not-converted'])('says why, and does not go on knocking (%s)', async (reason) => {
+  it.each<LiveRefusal>(['signed-out', 'other-person', 'account-closed', 'update-required', 'other-edition', 'not-in-backup', 'no-access', 'not-converted'])('says why, and does not go on knocking (%s)', async (reason) => {
     office.refusal = reason;
     const page = await openPage();
     await until(() => page.status() === 'ended');
@@ -644,7 +652,7 @@ describe('when the server does not let a page in any more', () => {
   it('says which kind of page it is and which edition it has', async () => {
     const page = await openPage({ edition: 'two' });
     await until(() => page.status() === 'saved');
-    expect(office.hellos).toEqual([{ v: 2, edition: 'two' }]);
+    expect(office.hellos).toEqual([{ v: 2, edition: 'two', user: 'ann' }]);
   });
 });
 
@@ -660,7 +668,7 @@ describe('the copy in this browser', () => {
   const nothing: Unsent = { by: 'ann', stored: [] };
   /** What a page leaves behind that had this script open. */
   const leftBehind = async (edition: string, text: string, pending: boolean) => {
-    const copy = (await BrowserCopy.open(PROJECT, edition, doc(text), () => undefined))!;
+    const copy = (await BrowserCopy.open(PROJECT, edition, doc(text), 'ann', () => undefined))!;
     await copy.setUnsent(pending ? nothing : null);
     await pause(20);
     await copy.close();
@@ -669,17 +677,17 @@ describe('the copy in this browser', () => {
   it('remembers whether it has words that the server may not have', async () => {
     await leftBehind('one', 'Rain.', true);
     const again = new Y.Doc();
-    const copy = (await BrowserCopy.open(PROJECT, 'one', again, () => undefined))!;
+    const copy = (await BrowserCopy.open(PROJECT, 'one', again, 'ann', () => undefined))!;
     expect(copy.hadPending).toBe(true);
     expect(reads(new ScriptDoc(again))).toEqual(['Rain.']);
     await copy.setUnsent(null);
     await copy.close();
-    expect((await BrowserCopy.open(PROJECT, 'one', new Y.Doc(), () => undefined))!.hadPending).toBe(false);
+    expect((await BrowserCopy.open(PROJECT, 'one', new Y.Doc(), 'ann', () => undefined))!.hadPending).toBe(false);
   });
 
   it('is told by the page when there are such words, and when they are stored', async () => {
     const pending = async () => {
-      const copy = (await BrowserCopy.open(PROJECT, 'one', new Y.Doc(), () => undefined))!;
+      const copy = (await BrowserCopy.open(PROJECT, 'one', new Y.Doc(), 'ann', () => undefined))!;
       await copy.close();
       return copy.hadPending;
     };
@@ -725,14 +733,14 @@ describe('the copy in this browser', () => {
     expect(strays.map(({ old, unsent, update }) => {
       const found = new Y.Doc();
       Y.applyUpdate(found, update);
-      return [old, unsent, reads(new ScriptDoc(found))];
-    })).toEqual([[false, [nothing], ['Not sent.']], [false, [], ['All sent.']]]);
+      return [old, unsent.map(({ by }) => by), reads(new ScriptDoc(found))];
+    })).toEqual([[false, ['ann'], ['Not sent.']], [false, [], ['All sent.']]]);
     for (const stray of strays) stray.remove();
     await until(async () => (await copies()) === 1);
   });
 
   it('does not come into being when somebody only looks for one', async () => {
-    const [found, copy] = await Promise.all([strayCopies(PROJECT, 'one'), BrowserCopy.open(PROJECT, 'one', new Y.Doc(), () => undefined)]);
+    const [found, copy] = await Promise.all([strayCopies(PROJECT, 'one'), BrowserCopy.open(PROJECT, 'one', new Y.Doc(), 'ann', () => undefined)]);
     expect([found, copy!.broken]).toEqual([[], false]);
     await copy!.close();
     expect((await indexedDB.databases()).map(({ name }) => name).sort()).toEqual(['wr-check', `wr2:${PROJECT}:one`]);
@@ -782,7 +790,7 @@ describe('the copy in this browser', () => {
   });
 
   const hasPending = async () => {
-    const copy = (await BrowserCopy.open(PROJECT, 'one', new Y.Doc(), () => undefined))!;
+    const copy = (await BrowserCopy.open(PROJECT, 'one', new Y.Doc(), 'ann', () => undefined))!;
     await copy.close();
     return copy.hadPending;
   };
@@ -947,9 +955,124 @@ describe('the copy in this browser', () => {
     expect(page.status()).toBe('saved');
   });
 
+  describe('when several people use one browser', () => {
+    const wait = 'Somebody else has used this browser and has written words in this script that never reached the server. They go in when that person signs in here and opens it.';
+
+    it('what one has written goes in under their own name only, and the others know that it is there', async () => {
+      await leftBehind('one', 'From Ann.', true);
+      const page = await openPage({ user: ben });
+      await until(() => page.status() === 'saved');
+      await until(() => page.notices.length);
+      expect(page.notices).toEqual([{ text: wait }]);
+      page.write('From Ben.');
+      await until(() => page.status() === 'saved');
+      expect([await office.reads(), page.state.kept]).toEqual([['From Ben.'], false]);
+      await leave(page);
+      expect([await waiting('ann'), await waiting('ben')]).toEqual([[PROJECT], []]);
+      const hers = await openPage();
+      await until(() => hers.status() === 'saved');
+      expect((await office.reads()).sort()).toEqual(['From Ann.', 'From Ben.']);
+      await until(async () => !(await waiting('ann')).length);
+    });
+
+    it('nobody hears of it when the server has all of it', async () => {
+      const hers = await openPage();
+      await until(() => hers.status() === 'saved');
+      office.storing = false;
+      hers.write('From Ann.');
+      await until(async () => (await office.reads()).length);
+      await leave(hers);
+      office.storing = true;
+      const page = await openPage({ user: ben });
+      await until(() => page.status() === 'saved');
+      await until(async () => !(await waiting('ann')).length);
+      expect(page.notices).toEqual([]);
+    });
+
+    it('a tab of one that is closed leaves nothing to the open tab of another', async () => {
+      const page = await openPage({ user: ben });
+      await until(() => page.status() === 'saved');
+      await leftBehind('one', 'From Ann.', true);
+      window.dispatchEvent(new Event('focus'));
+      await pause(1_200);
+      expect([await office.reads(), await waiting('ann')]).toEqual([[], [PROJECT]]);
+    });
+
+    it('what is there from before a backup was put back stays for whoever wrote it', async () => {
+      await leftBehind('one', 'From Ann.', true);
+      const page = await openPage({ user: ben, edition: 'two' });
+      await until(() => page.status() === 'saved');
+      await pause(50);
+      expect([kept(), await waiting('ann')]).toEqual([[], [PROJECT]]);
+      await leave(page);
+      const hers = await openPage({ edition: 'two' });
+      await until(() => hers.notices.length);
+      expect(kept()).toEqual([[OWN, ['From Ann.']]]);
+    });
+
+    it('somebody hears only what was for them', async () => {
+      const hers = await openPage();
+      hers.deaf();
+      hers.tell({ text: 'For Ann.' });
+      await leave(hers);
+      expect((await openPage({ user: ben })).notices).toEqual([]);
+      expect((await openPage()).notices).toEqual([{ text: 'For Ann.' }]);
+    });
+  });
+
+  describe('when somebody signs out', () => {
+    it('goes, if the server has the script as well', async () => {
+      const page = await openPage();
+      await until(() => page.status() === 'saved');
+      page.write('Rain.');
+      await until(() => page.status() === 'saved');
+      await until(async () => !(await waiting('ann')).length);
+      expect(await leaveBrowser('ann', { look: true })).toEqual({ unsent: [] });
+      expect(await copies()).toBe(1);
+      expect(await leaveBrowser('ann')).toEqual({ unsent: [] });
+      expect([await copies(), page.state.kept]).toEqual([0, false]);
+      // The page goes on without one, and does not make another.
+      page.write(' Heavy rain.', 0);
+      await until(() => page.status() === 'saved');
+      expect([await office.reads(), await copies()]).toEqual([['Rain. Heavy rain.'], 0]);
+    });
+
+    it('stays when it has words that the server does not have, whoever wrote them', async () => {
+      await leftBehind('one', 'From Ann.', true);
+      const page = await openPage({ user: ben });
+      await until(() => page.status() === 'saved');
+      expect([await leaveBrowser('ann', { look: true }), await leaveBrowser('ben')]).toEqual([{ unsent: ['Untitled'] }, { unsent: [] }]);
+      expect(await copies()).toBe(1);
+    });
+
+    it.each([
+      ['has another script now, because a backup was put back', 'two'],
+      ['cannot say so', null],
+    ])('stays when the server %s', async (_why, has) => {
+      await leftBehind('one', 'All sent.', false);
+      current = has;
+      await leaveBrowser('ann');
+      expect(await copies()).toBe(1);
+    });
+
+    it('a page with words that nothing keeps objects', async () => {
+      const objects = () => !window.dispatchEvent(new Event(LEAVING, { cancelable: true }));
+      const page = await openPage();
+      await until(() => page.status() === 'saved');
+      await leaveBrowser('ann');
+      await until(() => !page.state.kept);
+      expect(objects()).toBe(false);
+      await lose(page);
+      page.write('Rain.');
+      expect(objects()).toBe(true);
+      await leave(page);
+      expect(objects()).toBe(false);
+    });
+  });
+
   it('keeps what another tab has written when one is closed while it puts all changes together into one', async () => {
     const [mine, other] = [new Y.Doc(), new Y.Doc()];
-    const open = async (to: Y.Doc) => (await BrowserCopy.open(PROJECT, 'one', to, () => undefined))!;
+    const open = async (to: Y.Doc) => (await BrowserCopy.open(PROJECT, 'one', to, 'ann', () => undefined))!;
     const [here, there] = [await open(mine), await open(other)];
     const { getAll } = IDBObjectStore.prototype;
     try {

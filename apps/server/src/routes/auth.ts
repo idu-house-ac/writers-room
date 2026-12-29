@@ -1,72 +1,50 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { ROLE_LABELS, type InvitePreview, type Role } from '@writers-room/shared';
 import type { AppContext } from '../app';
-import { hashPassword, hashToken, MIN_PASSWORD_LENGTH, randomToken, verifyPassword } from '../auth/password';
-import {
-  clearSessionCookie,
-  createSession,
-  deleteAllSessions,
-  deleteSession,
-  setSessionCookie,
-  toCurrentUser,
-  type UserRow,
-} from '../auth/session';
+import { hashPassword, hashToken, randomToken } from '../auth/password';
+import { clearSessionCookie, createSession, deleteSession, deleteSessions, rememberPerson, setSessionCookie, toCurrentUser } from '../auth/session';
 import { withTransaction } from '../db';
-import { badRequest, gone, notFound, parseBody, unauthorized } from '../errors';
-import { passwordResetEmail } from '../mail';
+import { badRequest, gone, HttpError, notFound, parseBody, unauthorized } from '../errors';
+import { accept, accountClosed, findByLink, preview } from '../invites';
+import { notConfirmedEmail, passwordResetEmail } from '../mail';
+import { notifyAdmins } from '../notify';
+import { endLinks, passwordLinkWorks } from '../people';
 import { requireUser } from '../plugins/auth';
-import { createUser, findUserByEmail, normaliseEmail, USER_COLUMNS } from '../users';
+import { createUser, emailSchema, findUserByEmail, nameSchema, newPassword, typedPassword, userColumns, type UserRow } from '../users';
 
 const RESET_MINUTES = 60;
 
-const NOT_VALID = 'This invitation link is not valid any more.';
+type WithHash = UserRow & { password_hash: string };
 
-const emailSchema = z.string().trim().toLowerCase().pipe(z.email('Enter a valid email address.'));
-const passwordSchema = z.string().min(MIN_PASSWORD_LENGTH, `Use at least ${MIN_PASSWORD_LENGTH} characters.`).max(200);
-
-interface InviteRow {
-  id: string;
-  email: string;
-  role: Role;
-  project_id: string;
-  project_title: string;
-  inviter_name: string;
-  expires_at: Date;
-  accepted_at: Date | null;
-  revoked_at: Date | null;
-}
-
-async function findInviteByToken(ctx: AppContext, token: string): Promise<InviteRow> {
-  const { rows } = await ctx.db.query<InviteRow>(
-    `select i.id, i.email, i.role, i.project_id, p.title as project_title, u.name as inviter_name,
-            i.expires_at, i.accepted_at, i.revoked_at
-       from invites i
-       join projects p on p.id = i.project_id
-       join users u on u.id = i.invited_by
-      where i.token_hash = $1`,
-    [hashToken(token)],
-  );
-  const invite = rows[0];
-  if (!invite || invite.revoked_at || invite.accepted_at) throw notFound(NOT_VALID);
-  return invite;
-}
+const WRONG = 'Incorrect email or password.';
+const wrong = (message = WRONG) => unauthorized(message, 'invalid_credentials');
+const NO_RESET = 'This link for a new password is not valid any more. Perhaps it has been used, or your password was changed in another way since.';
 
 export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
-  const strictLimit = ctx.rateLimit ? { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } } : {};
+  // Passwords are counted apart from this, see `Door`.
+  const strictLimit = ctx.rateLimit ? { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } } : {};
+
+  const withPassword = async (email: string): Promise<WithHash | null> => (await ctx.db.query<WithHash>(`select ${userColumns()}, password_hash from users where email = $1`, [email])).rows[0] ?? null;
+
+  /** From now on this browser belongs to this session. */
+  const letIn = async (request: FastifyRequest, reply: FastifyReply, userId: string, sessionId: string): Promise<void> => {
+    setSessionCookie(reply, ctx.config, sessionId);
+    rememberPerson(request, reply, ctx.config, userId);
+    if (!request.sessionId) return;
+    // Whoever was signed in here before is not any more, whether it was the same person or somebody else.
+    await deleteSession(ctx.db, request.sessionId);
+    await ctx.live.recheck({ sessionId: request.sessionId });
+  };
 
   app.post('/auth/sign-in', strictLimit, async (request, reply) => {
-    const body = parseBody(z.object({ email: emailSchema, password: z.string().min(1, 'Enter your password.') }), request.body);
-    const { rows } = await ctx.db.query<UserRow & { password_hash: string }>(
-      `select ${USER_COLUMNS}, password_hash from users where email = $1`,
-      [body.email],
-    );
-    const user = rows[0];
-    const ok = user ? await verifyPassword(body.password, user.password_hash) : false;
-    if (!user || !ok) throw unauthorized('Incorrect email or password.', 'invalid_credentials');
-    const sessionId = await createSession(ctx.db, user.id);
-    setSessionCookie(reply, ctx.config, sessionId);
-    return { user: toCurrentUser(user) };
+    const { email, password } = parseBody(z.object({ email: emailSchema, password: typedPassword }), request.body);
+    const user = await withPassword(email);
+    if (!(await ctx.door.check(request, email, password, user)) || !user) throw wrong();
+    if (user.closed_at) throw accountClosed();
+    const sessionId = await createSession(ctx.db, user.id, user.password_hash);
+    if (!sessionId) throw wrong();
+    await letIn(request, reply, user.id, sessionId);
+    return { user: toCurrentUser(ctx, user) };
   });
 
   app.post('/auth/sign-out', async (request, reply) => {
@@ -78,114 +56,116 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
     return { ok: true };
   });
 
-  app.get('/auth/me', async (request) => {
-    const user = requireUser(request);
-    return { user: toCurrentUser(user) };
-  });
+  app.get('/auth/me', async (request) => ({ user: toCurrentUser(ctx, requireUser(request)) }));
+
+  // ---- A forgotten password ----
+
+  /** Nobody waits for this, and nobody hears what came of it: neither the answer nor how long it takes may say whether there is an account. */
+  const helpWithPassword = async (email: string): Promise<void> => {
+    const user = await findUserByEmail(ctx.db, email);
+    if (!user || user.closed_at) return;
+    // Without a mail server this goes into the log, and only while developing.
+    const withLink = user.email_confirmed_at !== null || !ctx.post.on;
+    const token = randomToken();
+    if (withLink) await ctx.db.query('insert into password_resets (token_hash, user_id, expires_at) values ($1, $2, now() + make_interval(mins => $3))', [hashToken(token), user.id, RESET_MINUTES]);
+    const link = `${ctx.config.APP_ORIGIN}/reset-password/${token}`;
+    const result = await ctx.post.send('password', withLink ? passwordResetEmail({ to: user.email, name: user.name, link, expiresInMinutes: RESET_MINUTES }) : notConfirmedEmail(user.email));
+    if (result === 'limit' || (withLink && result === 'sent')) return;
+    // They cannot go on by themselves. An administrator can make a link for them.
+    const { rowCount: told } = await ctx.db.query(`select from notifications where type = 'stuck' and payload->'actor'->>'id' = $1 and created_at > now() - interval '1 day' limit 1`, [user.id]);
+    if (!told) await notifyAdmins(ctx.db, 'stuck', { actor: { id: user.id, name: user.name }, email: user.email });
+  };
 
   app.post('/auth/forgot-password', strictLimit, async (request) => {
-    const body = parseBody(z.object({ email: emailSchema }), request.body);
-    const user = await findUserByEmail(ctx.db, body.email);
-    // Always answer the same way so the form does not reveal which emails have accounts.
-    if (user) {
-      const token = randomToken();
-      await ctx.db.query(
-        `insert into password_resets (token_hash, user_id, expires_at) values ($1, $2, now() + ($3 || ' minutes')::interval)`,
-        [hashToken(token), user.id, String(RESET_MINUTES)],
-      );
-      const link = `${ctx.config.APP_ORIGIN}/reset-password/${token}`;
-      await ctx.mailer.send(passwordResetEmail({ to: user.email, name: user.name, link, expiresInMinutes: RESET_MINUTES }));
-    }
-    return { ok: true };
+    const { email } = parseBody(z.object({ email: emailSchema }), request.body);
+    const mail = !ctx.post.on ? 'off' : (await ctx.post.trouble()) === null ? 'on' : 'trouble';
+    ctx.post.later(() => helpWithPassword(email));
+    return { mail };
+  });
+
+  const findReset = async (token: string): Promise<UserRow> => {
+    const { rows } = await ctx.db.query<UserRow & { over: boolean }>(
+      `select ${userColumns('u')}, password_resets.expires_at <= now() as over
+         from password_resets join users u on u.id = password_resets.user_id
+        where token_hash = $1 and used_at is null and ${passwordLinkWorks}`,
+      [hashToken(token)],
+    );
+    if (!rows[0]) throw notFound(NO_RESET);
+    const { over, ...user } = rows[0];
+    if (user.closed_at) throw accountClosed();
+    if (over) throw gone('This link for a new password is too old. Ask for a new one.');
+    return user;
+  };
+
+  app.get<{ Params: { token: string } }>('/auth/reset-password/:token', strictLimit, async (request) => {
+    const { name, email } = await findReset(request.params.token);
+    return { name, email };
   });
 
   app.post('/auth/reset-password', strictLimit, async (request, reply) => {
-    const body = parseBody(z.object({ token: z.string().min(1), password: passwordSchema }), request.body);
-    const result = await withTransaction(ctx.db, async (tx) => {
-      const { rows } = await tx.query<{ user_id: string; expires_at: Date; used_at: Date | null }>(
-        'select user_id, expires_at, used_at from password_resets where token_hash = $1 for update',
-        [hashToken(body.token)],
-      );
-      const row = rows[0];
-      if (!row || row.used_at) throw notFound('This reset link is not valid any more. Ask for a new one.');
-      if (row.expires_at.getTime() < Date.now()) throw gone('This reset link has expired. Ask for a new one.');
-      await tx.query('update password_resets set used_at = now() where token_hash = $1', [hashToken(body.token)]);
-      await tx.query('update users set password_hash = $2 where id = $1', [row.user_id, await hashPassword(body.password)]);
-      await deleteAllSessions(tx, row.user_id);
-      const { rows: users } = await tx.query<UserRow>(`select ${USER_COLUMNS} from users where id = $1`, [row.user_id]);
-      const sessionId = await createSession(tx, row.user_id);
-      return { user: users[0]!, sessionId };
+    const { token, password } = parseBody(z.object({ token: z.string().min(1).max(200), password: z.unknown().optional() }), request.body);
+    const user = await findReset(token);
+    const hash = await hashPassword(newPassword(password, user));
+    const sessionId = await withTransaction(ctx.db, async (tx) => {
+      await tx.query('select 1 from users where id = $1 for update', [user.id]);
+      const { rowCount } = await tx.query(`delete from password_resets where token_hash = $1 and used_at is null and ${passwordLinkWorks}`, [hashToken(token)]);
+      if (!rowCount) throw notFound(NO_RESET);
+      await tx.query('update users set password_hash = $2 where id = $1', [user.id, hash]);
+      await deleteSessions(tx, user.id);
+      await endLinks(tx, user.id);
+      const id = await createSession(tx, user.id);
+      if (!id) throw accountClosed();
+      return id;
     });
-    await ctx.live.recheck({ userId: result.user.id });
-    setSessionCookie(reply, ctx.config, result.sessionId);
-    return { user: toCurrentUser(result.user) };
+    await ctx.live.recheck({ userId: user.id });
+    await letIn(request, reply, user.id, sessionId);
+    return { user: toCurrentUser(ctx, user) };
   });
 
-  // Public preview of an invitation, used by the accept page.
-  app.get<{ Params: { token: string } }>('/auth/invites/:token', async (request) => {
-    const invite = await findInviteByToken(ctx, request.params.token);
-    const existing = await findUserByEmail(ctx.db, invite.email);
-    const preview: InvitePreview = {
-      email: invite.email,
-      role: invite.role,
-      project: { id: invite.project_id, title: invite.project_title },
-      invitedBy: { name: invite.inviter_name },
-      accountExists: Boolean(existing),
-      expired: invite.expires_at.getTime() < Date.now(),
-    };
-    return { invite: preview };
-  });
+  // ---- Invitations ----
+
+  app.get<{ Params: { token: string } }>('/auth/invites/:token', async (request) => ({ invite: await preview(ctx.db, request.params.token, request.user) }));
 
   /**
-   * Accept an invitation.
-   *  - New email: body needs name + password; creates the account, the membership and a session.
-   *  - Existing account, signed in as that email: adds the membership.
-   *  - Existing account, not signed in: body needs password; signs in, then adds the membership.
+   * Who joins is said on purpose, so that nobody uses up somebody else's invitation by accident:
+   *  - `as`: whoever is signed in, with whatever address;
+   *  - `password` alone: the account with the address that was invited;
+   *  - `name` and `password`: a new account with that address.
    */
   app.post<{ Params: { token: string } }>('/auth/invites/:token/accept', strictLimit, async (request, reply) => {
-    const body = parseBody(
-      z.object({ name: z.string().trim().min(1).max(100).optional(), password: z.string().max(200).optional() }),
-      request.body,
-    );
-    const invite = await findInviteByToken(ctx, request.params.token);
-    if (invite.expires_at.getTime() < Date.now()) throw gone('This invitation has expired. Ask the project owner to send a new one.');
+    const said = parseBody(z.object({ as: z.uuid().optional(), name: nameSchema.optional(), password: z.unknown().optional() }), request.body);
+    const link = await findByLink(ctx.db, request.params.token);
+    if (link.state === 'expired') throw gone('This invitation is more than a week old. Ask for a new one.');
 
-    const result = await withTransaction(ctx.db, async (tx) => {
-      let user: UserRow;
-      let sessionId: string | null = null;
-      const existing = await findUserByEmail(tx, invite.email);
-
-      if (existing) {
-        if (request.user && request.user.id === existing.id) {
-          user = existing;
-        } else {
-          if (!body.password) throw unauthorized('Sign in to accept this invitation.', 'sign_in_required');
-          const { rows } = await tx.query<{ password_hash: string }>('select password_hash from users where id = $1', [existing.id]);
-          if (!(await verifyPassword(body.password, rows[0]!.password_hash))) {
-            throw unauthorized('Incorrect password.', 'invalid_credentials');
-          }
-          user = existing;
-          sessionId = await createSession(tx, user.id);
-        }
-      } else {
-        if (!body.name) throw badRequest('name: Enter your name.');
-        const password = parseBody(passwordSchema, body.password ?? '');
-        user = await createUser(tx, { email: invite.email, name: body.name, password });
-        sessionId = await createSession(tx, user.id);
+    const join = async (): Promise<Parameters<typeof accept<{ user: UserRow; sessionId: string | null }>>[3]> => {
+      if (said.as) {
+        const user = requireUser(request);
+        if (user.id !== said.as) throw new HttpError(409, 'other_person', `You are signed in as ${user.email} now. Load the page again.`);
+        return async () => ({ user, sessionId: null });
       }
+      const account = await withPassword(link.email);
+      if (account) {
+        const password = parseBody(typedPassword, said.password);
+        if (!(await ctx.door.check(request, link.email, password, account))) throw wrong('Incorrect password.');
+        if (account.closed_at) throw accountClosed();
+        return async (tx) => {
+          const sessionId = await createSession(tx, account.id, account.password_hash);
+          if (!sessionId) throw wrong('Incorrect password.');
+          return { user: account, sessionId };
+        };
+      }
+      const { name } = said;
+      if (!name) throw badRequest('Enter your name.');
+      const password = newPassword(said.password, { email: link.email, name });
+      return async (tx) => {
+        const user = await createUser(tx, { email: link.email, name, password });
+        return { user, sessionId: await createSession(tx, user.id) };
+      };
+    };
 
-      await tx.query(
-        `insert into project_members (project_id, user_id, role) values ($1, $2, $3)
-         on conflict (project_id, user_id) do nothing`,
-        [invite.project_id, user.id, invite.role],
-      );
-      // It may have been withdrawn, or used in another window, since it was looked up.
-      const { rowCount } = await tx.query('update invites set accepted_at = now() where id = $1 and accepted_at is null and revoked_at is null', [invite.id]);
-      if (!rowCount) throw notFound(NOT_VALID);
-      return { user, sessionId };
-    });
-
-    if (result.sessionId) setSessionCookie(reply, ctx.config, result.sessionId);
-    return { user: toCurrentUser(result.user), projectId: invite.project_id, roleLabel: ROLE_LABELS[invite.role] };
+    // An invitation that is over says so before anybody types a password in vain.
+    const { user, sessionId, projectId, role } = await accept(ctx, link.id, link, link.state === 'open' ? await join() : async () => Promise.reject(notFound()));
+    if (sessionId) await letIn(request, reply, user.id, sessionId);
+    return { user: toCurrentUser(ctx, user), projectId, role };
   });
 }

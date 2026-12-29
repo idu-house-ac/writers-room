@@ -1,138 +1,216 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { can, ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type InviteSummary, type ProjectDetail, type Role } from '@writers-room/shared';
+import { Link } from 'react-router';
+import { can, NO_NAME, ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type InviteSummary, type MailResult, type MemberSummary, type ProjectDetail, type Role } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { timeAgo } from '../lib/time';
 import { Avatar } from './Avatar';
+import { copyText, CopyLink } from './copy';
 import { Dialog } from './Dialog';
+import { Question } from './Question';
+import { inviteAnswer, INVITED_AS, leaveQuestion, listOf, mayBecomeOwner, ownersOf, removeQuestion, roleQuestion } from './sharing';
 
-export function ShareDialog({ project, onClose, onChange }: { project: ProjectDetail; onClose: () => void; onChange: (p: ProjectDetail) => void }) {
+/** Where in the window something is asked, answered or went wrong: a member or an invitation by its id, or one of these. */
+type Place = string | 'form' | 'leave' | 'load';
+type Asking = { place: Place; what: 'remove' | 'withdraw' | 'leave' } | { place: Place; what: 'role'; to: Role };
+interface Answer {
+  place: Place;
+  text: string;
+  email: string;
+  link: string;
+  copied: boolean;
+}
+
+export function ShareDialog(props: {
+  project: ProjectDetail;
+  onClose: () => void;
+  onChange: (project: ProjectDetail) => void;
+  /** This person is not in the project any more. */
+  onLeft: () => void;
+  /** Takes care of it when nobody is signed in any more. */
+  signInEnds?: (err: unknown) => boolean;
+}) {
+  const { project, onClose, onChange, onLeft } = props;
   const { user } = useAuth();
+  const me = user?.id ?? '';
+  const iAmAdmin = user?.standing === 'admin';
   const canManage = can(project.myRole, 'manage_members');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<Role>('writer');
-  const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
-  const [lastLink, setLastLink] = useState<{ email: string; link: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<{ place: Place; text: string } | null>(null);
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [asking, setAsking] = useState<Asking | null>(null);
 
   // Others may have joined, left or been invited since the project was opened.
-  const change = useRef(onChange);
-  change.current = onChange;
+  const latest = useRef({ project, onChange });
+  latest.current = { project, onChange };
   useEffect(() => {
     let current = true;
     api<{ project: ProjectDetail }>(`/projects/${project.id}`).then(
-      (r) => current && change.current(r.project),
-      (err) => current && setError(errorMessage(err)),
+      (r) => current && latest.current.onChange(r.project),
+      (err) => current && setError({ place: 'load', text: errorMessage(err) }),
     );
     return () => {
       current = false;
     };
   }, [project.id]);
 
-  async function run(key: string, fn: () => Promise<void>, okMessage?: string) {
-    setBusy(key);
+  async function run(place: Place, work: () => Promise<void>) {
+    setBusy(place);
     setError(null);
-    setStatus(null);
+    setAnswer(null);
     try {
-      await fn();
-      if (okMessage) setStatus(okMessage);
+      await work();
+      setAsking(null);
     } catch (err) {
-      setError(errorMessage(err));
+      if (!props.signInEnds?.(err)) setError({ place, text: errorMessage(err) });
     } finally {
       setBusy(null);
     }
   }
+  const ask = (next: Asking | null) => {
+    setAsking(next);
+    setError(null);
+    if (next) setAnswer(null);
+  };
+  const failed = (place: Place) => (error?.place === place ? error.text : null);
+  const applyInvites = (invites: InviteSummary[]) => latest.current.onChange({ ...latest.current.project, invites });
 
-  const applyInvites = (invites: InviteSummary[]) => onChange({ ...project, invites });
-  /** An Owner who goes takes the invitations along that nobody has accepted yet. */
-  const andInvites = (id: string) => {
-    const emails = project.invites.filter((invite) => invite.invitedBy.id === id).map((invite) => invite.email);
-    if (!emails.length) return '';
-    return emails.length === 1 ? ` Their open invitation to ${emails[0]} will be cancelled too.` : ` Their open invitations to ${emails.slice(0, -1).join(', ')} and ${emails.at(-1)} will be cancelled too.`;
+  const invite = (e: FormEvent) => {
+    e.preventDefault();
+    ask(null);
+    const to = email.trim().toLowerCase();
+    void run('form', async () => {
+      const r = await api<{ invites: InviteSummary[]; link: string; mail: MailResult }>(`/projects/${project.id}/invites`, { method: 'POST', body: { email: to, role } });
+      applyInvites(r.invites);
+      const account = r.invites.find((invitation) => invitation.email === to)?.account ?? null;
+      setAnswer({ place: 'form', text: inviteAnswer(r.mail, to, account, iAmAdmin), email: to, link: r.link, copied: false });
+      setEmail('');
+    });
   };
 
-  function invite(e: FormEvent) {
-    e.preventDefault();
-    run(
-      'invite',
-      async () => {
-        const r = await api<{ invites: InviteSummary[]; link: string }>(`/projects/${project.id}/invites`, { method: 'POST', body: { email, role } });
-        applyInvites(r.invites);
-        setLastLink({ email: email.trim().toLowerCase(), link: r.link });
-        setEmail('');
-      },
-      `Invitation sent to ${email.trim().toLowerCase()}.`,
+  const sendAgain = (invitation: InviteSummary) =>
+    run(invitation.id, async () => {
+      const r = await api<{ invites: InviteSummary[]; link: string; mail: MailResult }>(`/projects/${project.id}/invites/${invitation.id}/resend`, { method: 'POST' });
+      applyInvites(r.invites);
+      setAnswer({ place: invitation.id, text: inviteAnswer(r.mail, invitation.email, invitation.account, iAmAdmin), email: invitation.email, link: r.link, copied: false });
+    });
+
+  const newLink = (invitation: InviteSummary) =>
+    run(invitation.id, async () => {
+      const r = await api<{ invites: InviteSummary[]; link: string }>(`/projects/${project.id}/invites/${invitation.id}/link`, { method: 'POST' });
+      applyInvites(r.invites);
+      setAnswer({ place: invitation.id, text: `Send this link to ${invitation.email} yourself.`, email: invitation.email, link: r.link, copied: await copyText(r.link) });
+    });
+
+  const withdraw = (invitation: InviteSummary) =>
+    run(invitation.id, async () => {
+      const r = await api<{ invites: InviteSummary[] }>(`/projects/${project.id}/invites/${invitation.id}`, { method: 'DELETE' });
+      applyInvites(r.invites);
+    });
+
+  const changeRole = (member: MemberSummary, to: Role) =>
+    run(member.id, async () => {
+      const r = await api<{ project: ProjectDetail }>(`/projects/${project.id}/members/${member.id}`, { method: 'PATCH', body: { role: to } });
+      latest.current.onChange(r.project);
+    });
+
+  const remove = (member: MemberSummary) =>
+    run(member.id, async () => {
+      const r = await api<{ project: ProjectDetail }>(`/projects/${project.id}/members/${member.id}`, { method: 'DELETE' });
+      latest.current.onChange(r.project);
+    });
+
+  const leave = () =>
+    run('leave', async () => {
+      await api(`/projects/${project.id}/members/${me}`, { method: 'DELETE' });
+      onLeft();
+    });
+
+  const answered = (place: Place) =>
+    answer?.place === place && (
+      <div className="notice notice-ok stack">
+        <p role="status">{answer.text}</p>
+        <CopyLink key={answer.link} link={answer.link} label={`Invitation link for ${answer.email}`} copied={answer.copied} />
+      </div>
     );
-  }
+
+  const guests = project.members.filter((m) => canManage && !m.closed && m.role !== 'owner' && !mayBecomeOwner(m, iAmAdmin)).map((m) => m.name);
+  const owners = ownersOf(project.members);
 
   return (
-    <Dialog title="Share" onClose={onClose} wide>
-      <div className="stack" style={{ gap: 22 }}>
+    <Dialog title={`Share ${project.title}`} onClose={onClose} wide>
+      <div
+        className="stack"
+        style={{ gap: 22 }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape' || !asking) return;
+          // Only the question goes away, not the window.
+          e.stopPropagation();
+          ask(null);
+        }}
+      >
+        {failed('load') && <p className="error" role="alert">{failed('load')}</p>}
         {canManage && (
           <form onSubmit={invite} className="stack" style={{ gap: 10 }}>
-            <div className="row" style={{ alignItems: 'flex-end' }}>
-              <div className="field grow">
-                <label htmlFor="inv-email">Invite by email</label>
-                <input id="inv-email" className="input" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" />
+            {user?.name === NO_NAME && (
+              <p className="notice">
+                Your invitations say that they are from “{NO_NAME}”. <Link to="/account">Enter your own name</Link> first, so that people know who is writing to them.
+              </p>
+            )}
+            <div className="row wrap" style={{ alignItems: 'flex-end' }}>
+              <div className="field grow" style={{ minWidth: 200 }}>
+                <label htmlFor="inv-email">Email address</label>
+                <input id="inv-email" className="input" type="email" required autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" />
               </div>
               <div className="field" style={{ width: 150 }}>
                 <label htmlFor="inv-role">Role</label>
                 <select id="inv-role" className="select" value={role} onChange={(e) => setRole(e.target.value as Role)}>
-                  {ROLES.map((r) => (
+                  {INVITED_AS.map((r) => (
                     <option key={r} value={r}>
                       {ROLE_LABELS[r]}
                     </option>
                   ))}
                 </select>
               </div>
-              <button className="btn btn-primary" disabled={busy === 'invite'}>
-                {busy === 'invite' ? 'Sending…' : 'Send invite'}
+              <button className="btn btn-primary" disabled={busy === 'form'}>
+                {busy === 'form' ? 'One moment…' : project.sendsEmail ? 'Send invitation' : 'Make an invitation link'}
               </button>
             </div>
+            {failed('form') && <p className="error" role="alert">{failed('form')}</p>}
+            {answered('form')}
             <div className="role-help">
-              {ROLES.map((r) => (
+              {INVITED_AS.map((r) => (
                 <div key={r} style={{ display: 'contents' }}>
                   <b>{ROLE_LABELS[r]}</b>
                   <span>{ROLE_DESCRIPTIONS[r]}</span>
                 </div>
               ))}
             </div>
+            <p className="small muted">To make somebody an Owner, change their role below once they have joined.</p>
           </form>
         )}
 
-        {error && <p className="error" role="alert">{error}</p>}
-        {status && (
-          <div className="notice notice-ok" role="status">
-            {status}
-            {lastLink && (
-              <div className="row" style={{ marginTop: 8, gap: 8 }}>
-                <input className="input" readOnly value={lastLink.link} aria-label={`Invitation link for ${lastLink.email}`} onFocus={(e) => e.target.select()} />
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => navigator.clipboard?.writeText(lastLink.link).then(() => setStatus(`Link for ${lastLink.email} copied. Send it any way you like; it works once.`))}
-                >
-                  Copy link
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        <section>
-          <h3 style={{ marginBottom: 6 }}>Members</h3>
-          <div>
-            {project.members.map((m) => {
-              const isMe = m.id === user?.id;
-              return (
-                <div className="member-row" key={m.id}>
+        <section aria-label="Members">
+          <h3 style={{ marginBottom: 6 }}>In this project</h3>
+          {project.members.map((m) => {
+            const mine = m.id === me;
+            const picked = asking?.place === m.id && asking.what === 'role' ? asking.to : null;
+            const question = picked && picked !== m.role ? roleQuestion(m, picked, me, project.invites) : null;
+            return (
+              <div className="member" key={m.id}>
+                <div className="member-row wrap">
                   <Avatar user={m} size="lg" />
-                  <div className="grow">
+                  <div className="grow" style={{ minWidth: 180 }}>
                     <div className="truncate">
-                      {m.name} {isMe && <span className="faint small">(you)</span>}
+                      {m.name} {mine && <span className="faint small">(you)</span>}
                     </div>
-                    <div className="small muted truncate">{m.email}</div>
+                    {(m.email || m.closed) && (
+                      <div className="small muted truncate" title={m.email}>
+                        {m.closed && <span className="badge">Account closed</span>} {m.email}
+                      </div>
+                    )}
                   </div>
                   {canManage ? (
                     <>
@@ -140,92 +218,127 @@ export function ShareDialog({ project, onClose, onChange }: { project: ProjectDe
                         className="select btn-sm"
                         style={{ width: 140 }}
                         aria-label={`Role for ${m.name}`}
-                        value={m.role}
-                        disabled={busy === `role-${m.id}`}
-                        onChange={(e) =>
-                          run(`role-${m.id}`, async () => {
-                            const r = await api<{ project: ProjectDetail }>(`/projects/${project.id}/members/${m.id}`, { method: 'PATCH', body: { role: e.target.value } });
-                            onChange(r.project);
-                          })
-                        }
+                        value={picked ?? m.role}
+                        disabled={busy === m.id}
+                        onChange={(e) => {
+                          const to = e.target.value as Role;
+                          ask(to === m.role ? null : { place: m.id, what: 'role', to });
+                        }}
                       >
                         {ROLES.map((r) => (
-                          <option key={r} value={r}>
+                          <option key={r} value={r} disabled={r === 'owner' && !mayBecomeOwner(m, iAmAdmin)}>
                             {ROLE_LABELS[r]}
                           </option>
                         ))}
                       </select>
-                      <button
-                        className="btn btn-ghost btn-sm btn-danger"
-                        disabled={busy === `remove-${m.id}`}
-                        onClick={() => {
-                          if (!confirm(`Remove ${m.name} from this project?${andInvites(m.id)}`)) return;
-                          run(`remove-${m.id}`, async () => {
-                            const r = await api<{ project: ProjectDetail }>(`/projects/${project.id}/members/${m.id}`, { method: 'DELETE' });
-                            onChange(r.project);
-                          });
-                        }}
-                      >
-                        Remove
-                      </button>
+                      {!mine && (
+                        <button type="button" className="btn btn-ghost btn-sm btn-danger" disabled={busy === m.id} onClick={() => ask({ place: m.id, what: 'remove' })}>
+                          Remove
+                        </button>
+                      )}
                     </>
                   ) : (
                     <span className="badge">{ROLE_LABELS[m.role]}</span>
                   )}
                 </div>
-              );
-            })}
-          </div>
+                {picked && question && (
+                  <Question key={picked} text={question.text} yes={question.button} busy={busy === m.id} error={failed(m.id)} keepFocus onYes={() => void changeRole(m, picked)} onNo={() => ask(null)} />
+                )}
+                {asking?.place === m.id && asking.what === 'remove' && (
+                  <Question
+                    text={removeQuestion(m, project.title, project.invites)}
+                    yes={`Remove ${m.name}`}
+                    danger
+                    busy={busy === m.id}
+                    error={failed(m.id)}
+                    onYes={() => void remove(m)}
+                    onNo={() => ask(null)}
+                  />
+                )}
+              </div>
+            );
+          })}
+          {guests.length > 0 && (
+            <p className="small muted" style={{ marginTop: 8 }}>
+              Only people on the team can be Owners. An administrator can put {listOf(guests)} on it.
+            </p>
+          )}
+          {!canManage && owners.length > 0 && (
+            <p className="small muted" style={{ marginTop: 8 }}>
+              Only Owners can invite people and change roles: {listOf(owners)}.
+            </p>
+          )}
         </section>
 
         {canManage && (
-          <section>
-            <h3 style={{ marginBottom: 6 }}>Pending invitations</h3>
+          <section aria-label="Open invitations">
+            <h3 style={{ marginBottom: 6 }}>Open invitations</h3>
             {project.invites.length === 0 ? (
-              <p className="small faint">No pending invitations.</p>
+              <p className="small faint">No open invitations.</p>
             ) : (
-              project.invites.map((inv) => (
-                <div className="member-row" key={inv.id}>
-                  <span className="avatar avatar-lg" style={{ background: 'var(--surface-3)', color: 'var(--muted)' }} aria-hidden="true">
-                    ✉
-                  </span>
-                  <div className="grow">
-                    <div className="truncate">{inv.email}</div>
-                    <div className="small muted">
-                      {ROLE_LABELS[inv.role]} · invited by {inv.invitedBy.name} {timeAgo(inv.createdAt)} · expires {new Date(inv.expiresAt).toLocaleDateString()}
+              project.invites.map((invitation) => (
+                <div className="member" key={invitation.id}>
+                  <div className="member-row wrap">
+                    <span className="avatar avatar-lg" style={{ background: 'var(--surface-3)', color: 'var(--muted)' }} aria-hidden="true">
+                      ✉
+                    </span>
+                    <div className="grow" style={{ minWidth: 180 }}>
+                      <div className="truncate" title={invitation.email}>
+                        {invitation.email} {invitation.account && <span className="faint small">({invitation.account.name})</span>}
+                      </div>
+                      <div className="small muted">
+                        {ROLE_LABELS[invitation.role]} · invited by {invitation.invitedBy.name} {timeAgo(invitation.createdAt)} ·{' '}
+                        {invitation.expired ? <span className="error">expired, no link works any more</span> : `good until ${new Date(invitation.expiresAt).toLocaleDateString()}`}
+                      </div>
                     </div>
+                    {project.sendsEmail && (
+                      <button type="button" className="btn btn-sm" disabled={busy === invitation.id} onClick={() => void sendAgain(invitation)}>
+                        Send again
+                      </button>
+                    )}
+                    {/* Without emails, both would do the same. */}
+                    <button type="button" className="btn btn-sm" disabled={busy === invitation.id} onClick={() => void newLink(invitation)}>
+                      {invitation.expired && !project.sendsEmail ? 'New link' : 'Copy link'}
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm btn-danger" disabled={busy === invitation.id} onClick={() => ask({ place: invitation.id, what: 'withdraw' })}>
+                      Withdraw
+                    </button>
                   </div>
-                  <button
-                    className="btn btn-sm"
-                    disabled={busy === `resend-${inv.id}`}
-                    onClick={() =>
-                      run(
-                        `resend-${inv.id}`,
-                        async () => {
-                          const r = await api<{ invites: InviteSummary[]; link: string }>(`/projects/${project.id}/invites/${inv.id}/resend`, { method: 'POST' });
-                          applyInvites(r.invites);
-                          setLastLink({ email: inv.email, link: r.link });
-                        },
-                        `Invitation resent to ${inv.email}.`,
-                      )
-                    }
-                  >
-                    Resend
-                  </button>
-                  <button
-                    className="btn btn-ghost btn-sm btn-danger"
-                    disabled={busy === `revoke-${inv.id}`}
-                    onClick={() =>
-                      run(`revoke-${inv.id}`, async () => {
-                        const r = await api<{ invites: InviteSummary[] }>(`/projects/${project.id}/invites/${inv.id}`, { method: 'DELETE' });
-                        applyInvites(r.invites);
-                      })
-                    }
-                  >
-                    Revoke
-                  </button>
+                  {asking?.place === invitation.id && (
+                    <Question
+                      text={`Withdraw the invitation to ${invitation.email}? The links they have been sent stop working.`}
+                      yes="Withdraw it"
+                      danger
+                      busy={busy === invitation.id}
+                      error={failed(invitation.id)}
+                      onYes={() => void withdraw(invitation)}
+                      onNo={() => ask(null)}
+                    />
+                  )}
+                  {asking?.place !== invitation.id && failed(invitation.id) && <p className="error" role="alert">{failed(invitation.id)}</p>}
+                  {answered(invitation.id)}
                 </div>
               ))
+            )}
+          </section>
+        )}
+
+        {project.members.some((m) => m.id === me) && (
+          <section aria-label="Leave">
+            {asking?.what === 'leave' ? (
+              <Question
+                text={leaveQuestion(project.title, project.myRole, me, canManage ? project.invites : null)}
+                yes="Leave"
+                danger
+                busy={busy === 'leave'}
+                error={failed('leave')}
+                onYes={() => void leave()}
+                onNo={() => ask(null)}
+              />
+            ) : (
+              <button type="button" className="btn btn-ghost btn-sm btn-danger" onClick={() => ask({ place: 'leave', what: 'leave' })}>
+                Leave this project
+              </button>
             )}
           </section>
         )}

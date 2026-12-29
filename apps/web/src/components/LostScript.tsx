@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { getProfile, shownText, type ProjectDetail } from '@writers-room/shared';
+import { getProfile, onTeam, shownText, type CurrentUser, type ProjectDetail } from '@writers-room/shared';
 import { runsText, type ScriptLine } from '@writers-room/shared/script';
 import { api, errorMessage } from '../api';
-import { strayCopies, type KeptProject } from '../editor/browserCopy';
+import { useAuth } from '../auth';
+import { hasRead, isOnServer, strayCopies, type KeptProject } from '../editor/browserCopy';
 import { linesIn } from '../editor/collab';
 
 export interface Lost {
@@ -14,14 +15,11 @@ export interface Lost {
 
 const hasWords = (lines: readonly ScriptLine[]) => lines.some(({ runs }) => runsText(runs));
 
-/** Whether the server has the script of which there is a copy here. It has another one when a backup was put back. */
-export const isOnServer = async (projectId: string, edition: string) => (await api<{ current: boolean }>(`/projects/${projectId}/editions/${edition}`)).current;
-
 /** What this person last saw of a project in this browser, when a backup was put back since then. */
-export async function lostScripts(projectId: string, email: string): Promise<Lost[]> {
+export async function lostScripts(projectId: string, user: Pick<CurrentUser, 'id' | 'email'>): Promise<Lost[]> {
   const out: Lost[] = [];
   for (const copy of await strayCopies(projectId, '')) {
-    if (copy.old || !copy.readers.includes(email) || (await isOnServer(projectId, copy.edition))) continue;
+    if (copy.old || !hasRead(copy, user) || (await isOnServer(projectId, copy.edition))) continue;
     const lines = linesIn(copy);
     if (hasWords(lines)) out.push({ project: copy.project, lines, remove: copy.remove });
   }
@@ -30,6 +28,7 @@ export async function lostScripts(projectId: string, email: string): Promise<Los
 
 /** The backup does not have the project, or not this person in it. Then what is in this browser can be all there is of the script. */
 export function LostScript({ project, lines, remove }: Lost) {
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +60,10 @@ export function LostScript({ project, lines, remove }: Lost) {
       </p>
       {hasWords(lines) && (
         <>
-          <p>If others still have the project, ask an Owner to invite you again. Otherwise make a new project with this script. Its comments and its History are not in it.</p>
+          <p>
+            If others still have the project, ask an Owner to invite you again. Otherwise make a new project with this script. Its comments and its History are not in it.
+            {!onTeam(user?.standing) && ' It will belong to an administrator of Writers Room, who is told about it, and you will be a Writer in it.'}
+          </p>
           <textarea
             className="input words"
             readOnly

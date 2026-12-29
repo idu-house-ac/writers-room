@@ -72,7 +72,7 @@ describe('comment threads', () => {
     expect((await del(`/api/projects/${projectId}/members/${former.id}`, owner.cookie)).statusCode).toBe(200);
     const res = await post(`/api/projects/${projectId}/comments/${thread.id}/replies`, writer.cookie, { body: 'The end is a secret. @Former', mentions: [former.id] });
     expect(res.statusCode).toBe(201);
-    expect((await get('/api/notifications', former.cookie)).json()).toEqual({ notifications: [], unread: 0 });
+    expect((await get('/api/notifications', former.cookie)).json().notifications.map(({ type }: { type: string }) => type)).toEqual(['removed']);
     await ctx.db.query('delete from comment_threads where id = $1', [thread.id]);
   });
 
@@ -144,7 +144,7 @@ describe('the permissions table, enforced by the server', () => {
       const ok = (code: number, allowed: boolean) => expect(allowed ? code < 300 : code === 403, `${role} got ${code}`).toBe(true);
       ok((await get(`/api/projects/${projectId}`, cookie)).statusCode, canRead);
       ok((await get(`/api/projects/${projectId}/comments`, cookie)).statusCode, canRead);
-      ok((await get(`/api/projects/${projectId}/snapshots`, cookie)).statusCode, canRead);
+      ok((await get(`/api/projects/${projectId}/snapshots`, cookie)).statusCode, canComment);
       ok((await post(`/api/projects/${projectId}/comments`, cookie, { ...anchor, body: 'hello' })).statusCode, canComment);
       ok((await patch(`/api/projects/${projectId}`, cookie, { title: 'Notes' })).statusCode, canEdit);
       ok((await post(`/api/projects/${projectId}/duplicate`, cookie)).statusCode, canDuplicate);

@@ -1,138 +1,269 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
-import { ROLE_DESCRIPTIONS, ROLE_LABELS, type CurrentUser, type InvitePreview } from '@writers-room/shared';
-import { api, ApiError, errorMessage } from '../api';
-import { useAuth, Waiting } from '../auth';
-import { Wordmark } from '../components/Wordmark';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, Navigate, useNavigate, useParams } from 'react-router';
+import { NO_NAME, ROLE_DESCRIPTIONS, ROLE_LABELS, type CurrentUser, type InvitePreview } from '@writers-room/shared';
+import { api, ApiError, errorMessage, isSignedOut } from '../api';
+import { useAuth, Waiting, type CameFrom } from '../auth';
+import { AuthCard } from '../components/AuthCard';
+import { AddressField, PasswordField } from '../components/PasswordField';
+import { Said } from '../components/Said';
+import { ForgotLink, SignInForm } from '../components/SignInForm';
+import { capital, inviterName } from '../lib/accountWords';
+import { useAct } from '../lib/useAct';
+
+/** What the server is told to join: with a new account, with the one that has the invited address, or with the one that is signed in. */
+type Joining = { name: string; password: string } | { password: string } | { as: string };
 
 export function AcceptInvitePage() {
   const { token = '' } = useParams();
-  const { user, loading, setUser, signOut } = useAuth();
+  const { user, loading, setUser, signOut, check } = useAuth();
   const navigate = useNavigate();
   const [invite, setInvite] = useState<InvitePreview | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<{ unknown: boolean; message: string } | null>(null);
+  const { busy, error, act } = useAct();
+  /** The rest of this page is not about them any more. */
+  const joined = useRef(false);
+  const id = user?.id;
 
-  useEffect(() => {
-    api<{ invite: InvitePreview }>(`/auth/invites/${token}`)
-      .then((r) => setInvite(r.invite))
-      .catch((err) => setLoadError(err instanceof ApiError && err.status === 404 ? 'This invitation link is not valid any more. Ask the project owner to send a new one.' : errorMessage(err)));
+  const load = useCallback(async () => {
+    setProblem(null);
+    try {
+      const r = await api<{ invite: InvitePreview }>(`/auth/invites/${encodeURIComponent(token)}`);
+      return r.invite;
+    } catch (err) {
+      setProblem({ unknown: err instanceof ApiError && err.status === 404, message: errorMessage(err) });
+      return null;
+    }
   }, [token]);
 
-  async function accept(body: { name?: string; password?: string }) {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api<{ user: CurrentUser; projectId: string }>(`/auth/invites/${token}/accept`, { method: 'POST', body });
-      setUser(r.user);
-      navigate(`/projects/${r.projectId}`, { replace: true });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
+  // The answer also says whether whoever is looking is in the project already.
+  useEffect(() => {
+    if (loading || joined.current) return;
+    let current = true;
+    setInvite(null);
+    void load().then((found) => current && setInvite(found));
+    return () => {
+      current = false;
+    };
+  }, [load, loading, id]);
+
+  const join = (body: Joining) =>
+    act('join', async () => {
+      try {
+        const r = await api<{ user: CurrentUser; projectId: string }>(`/auth/invites/${encodeURIComponent(token)}/accept`, { method: 'POST', body });
+        joined.current = true;
+        setUser(r.user);
+        navigate(`/projects/${r.projectId}`, { replace: true });
+      } catch (err) {
+        if (isSignedOut(err)) setUser(null);
+        // Something is not any more as this page shows it: who is signed in, or the invitation.
+        else if (err instanceof ApiError && [404, 409, 410].includes(err.status)) {
+          await check();
+          const found = await load();
+          if (found) setInvite(found);
+        }
+        throw err;
+      }
+    });
+
+  if (problem) {
+    return problem.unknown ? (
+      <AuthCard title="This link leads to no invitation">
+        <p>Perhaps a part of it got lost on the way. Open it once more from the message in which you got it, or copy all of it. If that does not help, ask the person who invited you for a new link.</p>
+        <SignInLink />
+      </AuthCard>
+    ) : (
+      <AuthCard title="Your invitation">
+        <Said error={problem.message} />
+        <button className="btn btn-block" onClick={() => void load().then(setInvite)}>
+          Try again
+        </button>
+      </AuthCard>
+    );
+  }
+  if (!invite || loading) {
+    return (
+      <AuthCard>
+        <Waiting away={loading === 'away'} />
+      </AuthCard>
+    );
   }
 
-  const signedInAsInvitee = Boolean(user && invite && user.email === invite.email);
-  const signedInAsSomeoneElse = Boolean(user && invite && user.email !== invite.email);
+  const { project, email } = invite;
+  const inviter = inviterName(invite.invitedBy.name);
+  const toProject = project && (
+    <Link className="btn btn-primary btn-block btn-wrap" to={`/projects/${project.id}`}>
+      Open {project.title}
+    </Link>
+  );
 
-  return (
-    <main className="auth-page">
-      <div className="card auth-card stack" style={{ gap: 16 }}>
-        <Wordmark to="/sign-in" />
-        {loadError ? (
-          <>
-            <h1>Invitation not found</h1>
-            <p className="notice notice-error">{loadError}</p>
-            <p className="small">
-              <Link to="/sign-in">Go to sign in</Link>
-            </p>
-          </>
-        ) : !invite || loading ? (
-          <Waiting away={loading === 'away'} />
-        ) : (
-          <>
-            <div>
-              <h1>You're invited</h1>
-              <p className="muted" style={{ marginTop: 6 }}>
-                <b style={{ color: 'var(--text)' }}>{invite.invitedBy.name}</b> invited <b style={{ color: 'var(--text)' }}>{invite.email}</b> to join{' '}
-                <b style={{ color: 'var(--text)' }}>{invite.project.title}</b> as <b style={{ color: 'var(--text)' }}>{ROLE_LABELS[invite.role]}</b>.
-              </p>
-              <p className="small faint" style={{ marginTop: 4 }}>
-                {ROLE_DESCRIPTIONS[invite.role]}
-              </p>
-            </div>
+  if (invite.state === 'ended' || !project) {
+    return (
+      <AuthCard title="This invitation has ended">
+        <p>It was withdrawn or declined, so nobody can join with it any more. If you think that this is a mistake, ask {inviter}.</p>
+        <SignInLink />
+      </AuthCard>
+    );
+  }
 
-            {invite.expired ? (
-              <p className="notice notice-error">This invitation has expired. Ask {invite.invitedBy.name} to send a new one.</p>
-            ) : signedInAsSomeoneElse ? (
-              <div className="stack">
-                <p className="notice">
-                  You are signed in as <b>{user!.email}</b>, but this invitation is for <b>{invite.email}</b>.
-                </p>
-                <button className="btn btn-block" onClick={() => signOut()}>
-                  Sign out and continue as {invite.email}
-                </button>
-              </div>
-            ) : signedInAsInvitee ? (
-              <>
-                {error && <p className="error" role="alert">{error}</p>}
-                <button className="btn btn-primary btn-block" disabled={busy} onClick={() => accept({})}>
-                  {busy ? 'Joining…' : `Join ${invite.project.title}`}
-                </button>
-              </>
-            ) : invite.accountExists ? (
-              <form
-                className="stack"
-                style={{ gap: 14 }}
-                onSubmit={(e: FormEvent) => {
-                  e.preventDefault();
-                  accept({ password });
-                }}
-              >
-                <p className="small muted">You already have an account. Enter your password to accept.</p>
-                <div className="field">
-                  <label htmlFor="password">Password</label>
-                  <input id="password" className="input" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
-                </div>
-                {error && <p className="error" role="alert">{error}</p>}
-                <button className="btn btn-primary btn-block" disabled={busy}>
-                  {busy ? 'Joining…' : 'Sign in and join'}
-                </button>
-                <p className="small" style={{ textAlign: 'center' }}>
-                  <Link to="/forgot-password">Forgot your password?</Link>
-                </p>
-              </form>
-            ) : (
-              <form
-                className="stack"
-                style={{ gap: 14 }}
-                onSubmit={(e: FormEvent) => {
-                  e.preventDefault();
-                  accept({ name, password });
-                }}
-              >
-                <p className="small muted">Create your account to accept. Your email will be {invite.email}.</p>
-                <div className="field">
-                  <label htmlFor="name">Your name</label>
-                  <input id="name" className="input" autoComplete="name" required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="As collaborators will see it" />
-                </div>
-                <div className="field">
-                  <label htmlFor="password">Choose a password</label>
-                  <input id="password" className="input" type="password" autoComplete="new-password" minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} />
-                </div>
-                {error && <p className="error" role="alert">{error}</p>}
-                <button className="btn btn-primary btn-block" disabled={busy}>
-                  {busy ? 'Creating account…' : 'Create account and join'}
-                </button>
-              </form>
-            )}
+  if (invite.member) {
+    // Whoever has joined comes back with the same link.
+    if (invite.state === 'used') return <Navigate to={`/projects/${project.id}`} replace />;
+    return (
+      <AuthCard title="You are in this project already">
+        {invite.state === 'open' && user?.email !== email && (
+          <p>
+            This invitation is for <b>{email}</b>. It has not been used up. Pass the link on to them.
+          </p>
+        )}
+        {toProject}
+      </AuthCard>
+    );
+  }
+
+  if (invite.state === 'used') {
+    const who = invite.joinedAs ? (
+      <>
+        Somebody joined with this invitation as <b className="in-one">{invite.joinedAs}</b>.
+      </>
+    ) : (
+      <>
+        <b>{email}</b> has joined with this invitation.
+      </>
+    );
+    return user ? (
+      <AuthCard title="This invitation has been used">
+        <p>
+          {who} You are signed in as <b>{user.name}</b> ({user.email}), and this account is not in <b>{project.title}</b>.
+        </p>
+        <p className="small muted">If you have another account, use that one. Otherwise ask {inviter} for an invitation of your own.</p>
+        <button className="btn btn-primary btn-block btn-wrap" onClick={() => void signOut()}>
+          Use another account
+        </button>
+        <p className="small" style={{ textAlign: 'center' }}>
+          <Link to="/">Go to your projects</Link>
+        </p>
+      </AuthCard>
+    ) : (
+      <AuthCard title={`Sign in to open ${project.title}`}>
+        <p className="muted small">{who} If that was you, sign in to go on.</p>
+        <SignInForm email={invite.joinedAs ? '' : email} forgot onDone={() => navigate(`/projects/${project.id}`, { replace: true })} />
+      </AuthCard>
+    );
+  }
+
+  const intro = (
+    <div>
+      <h1>You are invited</h1>
+      <p className="muted invited-to" style={{ marginTop: 6 }}>
+        {invite.invitedBy.name !== NO_NAME && (
+          <>
+            <b>{invite.invitedBy.name}</b> invited{' '}
           </>
         )}
+        <b>{email}</b>
+        {invite.invitedBy.name === NO_NAME && ' is invited'} to join <b>{project.title}</b> as <b>{ROLE_LABELS[invite.role]}</b>.
+      </p>
+      <p className="small faint" style={{ marginTop: 4 }}>
+        {ROLE_DESCRIPTIONS[invite.role]}
+      </p>
+    </div>
+  );
+
+  if (invite.state === 'expired') {
+    return (
+      <AuthCard title="This invitation is too old">
+        <p>
+          It was for <b>{email}</b>, to join <b>{project.title}</b>. An invitation can be used for a few days only. {capital(inviter)} can send you a new one.
+        </p>
+        <SignInLink />
+      </AuthCard>
+    );
+  }
+
+  if (user) {
+    const mine = user.email === email;
+    return (
+      <AuthCard>
+        {intro}
+        {!mine && (
+          <p className="notice">
+            Here in this browser <b>{user.name}</b> ({user.email}) is signed in. Only one person can join with this invitation. If it is not meant for you, pass the link on.
+          </p>
+        )}
+        <Said error={error} />
+        <button className="btn btn-primary btn-block btn-wrap" disabled={Boolean(busy)} onClick={() => void join({ as: user.id })}>
+          {busy ? 'Joining…' : mine ? `Join ${project.title}` : `Join as ${user.name} (${user.email})`}
+        </button>
+        {!mine && (
+          <button className="btn btn-block btn-wrap" disabled={Boolean(busy)} onClick={() => void signOut()}>
+            Use another account
+          </button>
+        )}
+      </AuthCard>
+    );
+  }
+
+  return (
+    <AuthCard>
+      {intro}
+      <JoinForm key={email} email={email} known={invite.accountExists} inviter={inviter} busy={Boolean(busy)} onJoin={(body) => void join(body)}>
+        <Said error={error} />
+      </JoinForm>
+      <p className="small" style={{ textAlign: 'center' }}>
+        <Link to="/sign-in" state={{ from: `/invite/${token}` } satisfies CameFrom}>
+          Join with an account that has another address
+        </Link>
+      </p>
+    </AuthCard>
+  );
+}
+
+const SignInLink = () => (
+  <p className="small" style={{ textAlign: 'center' }}>
+    <Link to="/sign-in">Go to sign in</Link>
+  </p>
+);
+
+/** For somebody who is not signed in: makes the account for the invited address, or uses it when it is there already. */
+function JoinForm(props: { email: string; known: boolean; inviter: string; busy: boolean; onJoin: (body: Joining) => void; children: ReactNode }) {
+  const { email, known, inviter, busy, onJoin, children } = props;
+  const [name, setName] = useState('');
+  const [password, setPassword] = useState('');
+
+  function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    onJoin(known ? { password } : { name: name.trim(), password });
+  }
+
+  return (
+    <form className="stack" style={{ gap: 14 }} onSubmit={onSubmit}>
+      {known ? (
+        <p className="small muted">You have an account already. Enter its password to join.</p>
+      ) : (
+        <div className="field">
+          <label htmlFor="name">Your name</label>
+          <input id="name" className="input" autoComplete="name" required maxLength={60} value={name} onChange={(e) => setName(e.target.value)} autoFocus placeholder="As the others will see it" />
+        </div>
+      )}
+      {/* Directly before the password: browsers save what stands there as the user name. */}
+      <div className="stack" style={{ gap: 4 }}>
+        <AddressField email={email} />
+        {!known && (
+          <p className="small faint">
+            You will sign in with this address. If it is not yours, ask {inviter} for a new invitation.
+          </p>
+        )}
       </div>
-    </main>
+      {known ? (
+        <PasswordField key="known" label="Password" value={password} onChange={setPassword} autoFocus />
+      ) : (
+        <PasswordField key="new" label="Choose a password" value={password} onChange={setPassword} newFor={{ email, name }} />
+      )}
+      {children}
+      <button className="btn btn-primary btn-block" disabled={busy}>
+        {busy ? 'Joining…' : known ? 'Sign in and join' : 'Create account and join'}
+      </button>
+      {known && <ForgotLink email={email} />}
+    </form>
   );
 }

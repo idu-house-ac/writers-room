@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { ELEMENT_TYPES } from '@writers-room/shared';
 import { MARKS, type ScriptLine } from '@writers-room/shared/script';
 import type { AppContext } from '../app';
-import { toCurrentUser } from '../auth/session';
 import { unsentLinesOf } from '../convert';
 import { badRequest, notFound, parseBody } from '../errors';
 import { requireAction } from '../permissions';
@@ -37,13 +36,13 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.get<P>('/projects/:id/snapshots', async (request) => {
     const user = requireUser(request);
-    await requireAction(ctx.db, request.params.id, user.id, 'read');
+    await requireAction(ctx.db, request.params.id, user.id, 'read_history');
     return { snapshots: await listSnapshots(ctx.db, request.params.id) };
   });
 
   app.get<PS>('/projects/:id/snapshots/:snapshotId', async (request) => {
     const user = requireUser(request);
-    await requireAction(ctx.db, request.params.id, user.id, 'read');
+    await requireAction(ctx.db, request.params.id, user.id, 'read_history');
     const snapshot = await getSnapshot(ctx.db, request.params.id, request.params.snapshotId);
     if (!snapshot) throw notFound('Version not found.');
     return { snapshot: snapshot.detail };
@@ -54,7 +53,7 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
     const user = requireUser(request);
     const { id } = request.params;
     await requireAction(ctx.db, id, user.id, 'name_draft');
-    const { name } = parseBody(z.object({ name: z.string().trim().min(1, 'Give the draft a name.').max(120) }), request.body);
+    const { name } = parseBody(z.object({ name: z.string('Give the draft a name.').trim().min(1, 'Give the draft a name.').max(120, 'Use at most 120 characters for the name.') }), request.body);
     const { lines, profile } = await ctx.live.readStored(id);
     await takeSnapshot(ctx.db, id, lines, { kind: 'named', name, createdBy: user.id, authors: [user.id], profile });
     reply.code(201);
@@ -90,8 +89,7 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
     await requireAction(ctx.db, id, user.id, 'restore_version');
     const snapshot = await getSnapshot(ctx.db, id, snapshotId);
     if (!snapshot) throw notFound('Version not found.');
-    const { createdAt: _, ...by } = toCurrentUser(user);
-    await ctx.live.restore(id, by, snapshot);
+    await ctx.live.restore(id, { id: user.id, name: user.name, avatarUrl: user.avatar_url, colour: user.colour }, snapshot);
     return { snapshots: await listSnapshots(ctx.db, id) };
   });
 }

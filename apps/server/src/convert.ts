@@ -1,10 +1,12 @@
 // Until December 2026 a script was stored as one Yjs element per line (format 1). When the server
 // starts, everything that is still stored like that is converted once: scripts, the places of their
 // comments, and the versions in the history. All that knows about format 1 is in here.
+import { readdir } from 'node:fs/promises';
 import * as Y from 'yjs';
 import { ELEMENT_TYPES, type ElementType, type FormatProfileId } from '@writers-room/shared';
 import { countIds, idAt, idToText, MARKS, pushRun, runsText, SCRIPT_FORMAT, type ScriptDoc, type TextRun } from '@writers-room/shared/script';
-import { migrate, patiently, withTransaction, type Db, type Queryable } from './db';
+import { SettingsError } from './config';
+import { migrate, MIGRATIONS_DIR, patiently, withTransaction, type Db, type Queryable } from './db';
 import { newScript, pageCountOf, stateOf } from './docs';
 import { hashOf, packLines } from './snapshots';
 
@@ -132,6 +134,7 @@ export async function prepareDatabase(db: Db, log: (message: string) => void): P
   const client = await db.connect();
   try {
     await client.query(patiently(`select pg_advisory_lock(hashtext('writers-room: prepare'))`));
+    await assertNotNewer(db);
     const applied = await migrate(db);
     if (applied.length) log(`Applied migrations: ${applied.join(', ')}`);
     await convertScripts(db, log);
@@ -139,6 +142,19 @@ export async function prepareDatabase(db: Db, log: (message: string) => void): P
     // The lock ends with its connection.
     client.release(true);
   }
+}
+
+/**
+ * An older version of the app must not run on the database of a newer one. It would not know that an account is closed, for
+ * example, and let that person in.
+ */
+export async function assertNotNewer(db: Queryable): Promise<void> {
+  const { rows: there } = await db.query(`select to_regclass('schema_migrations') as there`);
+  if (!there[0].there) return;
+  const files = new Set(await readdir(MIGRATIONS_DIR));
+  const { rows } = await db.query<{ name: string }>('select name from schema_migrations order by name');
+  const unknown = rows.map((row) => row.name).filter((name) => !files.has(name));
+  if (unknown.length) throw new SettingsError([`The database belongs to a newer version of Writers Room than this one (${unknown.join(', ')}). Install the newer one, or put back the backup from before it was installed.`]);
 }
 
 /** Convert what is still stored in format 1. A script that cannot be converted stays as it is; the others are not held up by it. */
@@ -159,7 +175,7 @@ export async function convertScripts(db: Db, log: (message: string) => void): Pr
 /**
  * After a backup was put back: a script in it that this version cannot convert must not keep all the others away. It is marked
  * as known (its format is negative), so that `GET /api/health` does not complain about it any more. It still cannot be opened,
- * Owners still hear about it, and every start tries it again. Returns the titles.
+ * Administrators still hear about it, and every start tries it again. Returns the titles.
  */
 export async function skipUnconverted(db: Db): Promise<string[]> {
   const { rows } = await db.query<{ title: string }>(

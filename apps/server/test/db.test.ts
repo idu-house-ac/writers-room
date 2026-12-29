@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { assertNotNewer } from '../src/convert';
 import { createDb, migrate, MIGRATIONS_DIR, patiently, resetDatabase, withTransaction } from '../src/db';
 import { TEST_DATABASE_URL } from './helpers';
 
@@ -98,5 +99,53 @@ describe('migrations', () => {
       await rm(dir, { recursive: true });
       await resetDatabase(db);
     }
+  });
+
+  it('007 keeps every invitation, says who starts projects from now on, and has people looked at', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'migrations-'));
+    try {
+      for (const file of (await readdir(MIGRATIONS_DIR)).filter((name) => name < '007')) await cp(path.join(MIGRATIONS_DIR, file), path.join(dir, file));
+      await db.query('drop schema public cascade; create schema public;');
+      await migrate(db, dir);
+      const add = async (text: string, values: unknown[] = []) => (await db.query<{ id: string }>(`${text} returning id`, values)).rows[0]!.id;
+      const user = (email: string) => add(`insert into users (email, name, colour, password_hash) values ($1, $1, '#123456', 'x')`, [email]);
+      const [ada, ben, cleo] = [await user('ada@example.com'), await user('ben@example.com'), await user('cleo@example.com')];
+      const project = await add(`insert into projects (title, format_profile, created_by) values ('x', 'feature', $1)`, [ada]);
+      await db.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner'), ($1, $3, 'writer')`, [project, ada, ben]);
+      await db.query(`insert into sessions (id, user_id, expires_at, last_seen_at) values ('a', $1, now() + interval '1 day', '2026-12-01'), ('b', $1, now() + interval '1 day', '2026-12-20')`, [ben]);
+      const invite = (email: string, key: string, more = '') =>
+        add(`insert into invites (project_id, email, role, token_hash, invited_by, expires_at, accepted_at, revoked_at) values ($1, $2, 'writer', $3, $4, now() + interval '3 days', ${more || 'null, null'})`, [project, email, key, ada]);
+      // Two for one address, from a double click.
+      const ids = [await invite('cleo@example.com', 'k1'), await invite('cleo@example.com', 'k2'), await invite('ben@example.com', 'k3', 'now(), null'), await invite('dora@example.com', 'k4', 'null, now()')];
+      await db.query(`insert into notifications (user_id, type, payload) values ($1, 'invite', '{}'), ($1, 'mention', '{}')`, [cleo]);
+      const written = async () => (await db.query('select id, email, name, avatar_url, colour, password_hash from users order by id')).rows.concat((await db.query('select id, email, project_id, role, expires_at, accepted_at, revoked_at from invites order by id')).rows);
+      const before = await written();
+
+      expect(await migrate(db)).toEqual(['007_accounts.sql']);
+      // What a restore compares with the backup from before the update is as it was.
+      expect(await written()).toEqual(before);
+      const { rows: people } = await db.query('select email, standing, email_confirmed_at, closed_at, last_seen_at from users order by email');
+      expect(people).toEqual([
+        { email: 'ada@example.com', standing: 'team', email_confirmed_at: null, closed_at: null, last_seen_at: null },
+        { email: 'ben@example.com', standing: 'guest', email_confirmed_at: null, closed_at: null, last_seen_at: expect.any(Date) },
+        { email: 'cleo@example.com', standing: 'guest', email_confirmed_at: null, closed_at: null, last_seen_at: null },
+      ]);
+      expect(people[1].last_seen_at.toISOString().slice(0, 10)).toBe('2026-12-20');
+      const { rows: links } = await db.query('select l.token_hash, l.invite_id, l.by_email, l.created_by, l.expires_at = i.expires_at as same from invite_links l join invites i on i.id = l.invite_id order by token_hash');
+      expect(links).toEqual(['k1', 'k2', 'k3', 'k4'].map((key, i) => ({ token_hash: key, invite_id: ids[i], by_email: false, created_by: ada, same: true })));
+      expect((await db.query('select accepted_by from invites where accepted_at is not null')).rows).toEqual([{ accepted_by: ben }]);
+      expect((await db.query('select type from notifications')).rows).toEqual([{ type: 'mention' }]);
+      expect((await db.query('select what from to_check')).rows).toEqual([{ what: 'people' }]);
+    } finally {
+      await rm(dir, { recursive: true });
+      await resetDatabase(db);
+    }
+  });
+
+  it('a version of the app that does not know all of them does not start', async () => {
+    await assertNotNewer(db);
+    await db.query(`insert into schema_migrations (name) values ('099_later.sql')`);
+    await expect(assertNotNewer(db)).rejects.toThrow(/belongs to a newer version of Writers Room than this one \(099_later.sql\)/);
+    await db.query(`delete from schema_migrations where name = '099_later.sql'`);
   });
 });

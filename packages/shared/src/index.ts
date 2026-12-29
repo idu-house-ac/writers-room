@@ -20,16 +20,18 @@ export const ROLE_LABELS: Record<Role, string> = {
   reader: 'Reader',
 };
 
+/** What somebody with this role can do today. Shown where a role is chosen and in invitations. */
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
-  owner: 'Everything, including inviting people, changing roles and archiving the project.',
-  writer: 'Edit the script, cards, title page and notes. Comment, name drafts, restore versions.',
-  commenter: 'Read and comment. Cannot change the script.',
-  reader: 'Read and export only.',
+  owner: 'Can write, invite people, change their roles and archive the project.',
+  writer: 'Can write and comment, name drafts and go back to earlier versions.',
+  commenter: 'Can read the script and its earlier versions, and comment. Cannot write.',
+  reader: 'Can read the script and its comments, nothing else.',
 };
 
 // Every row of the "Who can do what" table in BRIEF.md.
 export const ACTIONS = [
   'read',
+  'read_history',
   'export',
   'comment',
   'edit',
@@ -43,6 +45,7 @@ export type Action = (typeof ACTIONS)[number];
 
 export const PERMISSIONS: Record<Action, readonly Role[]> = {
   read: ['owner', 'writer', 'commenter', 'reader'],
+  read_history: ['owner', 'writer', 'commenter'],
   export: ['owner', 'writer', 'commenter', 'reader'],
   comment: ['owner', 'writer', 'commenter'],
   edit: ['owner', 'writer'],
@@ -57,6 +60,28 @@ export function can(role: Role | null | undefined, action: Action): boolean {
   if (!role) return false;
   return PERMISSIONS[action].includes(role);
 }
+
+// ---- Accounts ----
+
+/**
+ * What an account is on this server, apart from the projects it is in. Only the team starts projects and
+ * invites people, so only the team can be Owners; guests see what they are invited to. Administrators are
+ * on the team and look after the accounts.
+ */
+export const STANDINGS = ['guest', 'team', 'admin'] as const;
+export type Standing = (typeof STANDINGS)[number];
+
+export const STANDING_LABELS: Record<Standing, string> = { guest: 'Guest', team: 'Our team', admin: 'Administrator' };
+export const STANDING_DESCRIPTIONS: Record<Standing, string> = {
+  guest: 'Sees only the projects they are invited to.',
+  team: 'Can also start projects, be an Owner and invite people.',
+  admin: 'Is on the team, and looks after the accounts on this page.',
+};
+
+export const onTeam = (standing: Standing | null | undefined): boolean => standing === 'team' || standing === 'admin';
+
+/** A name that the first account got when nobody had set one. */
+export const NO_NAME = 'Owner';
 
 // Fixed presence colours, assigned round-robin when an account is created.
 // Chosen to read on the dark chrome and to be distinct from the gold accent.
@@ -73,22 +98,39 @@ export const PRESENCE_COLOURS = [
 
 // ---- API payload shapes ----
 
+/** How others see somebody. Without the email address: only Owners get those of their members. */
 export interface UserSummary {
   id: string;
   name: string;
-  email: string;
   avatarUrl: string | null;
   colour: string;
 }
 
 export interface CurrentUser extends UserSummary {
+  email: string;
   createdAt: string;
+  standing: Standing;
+  /** Somebody has shown that the address is theirs, or an administrator knows that it is. Only then links for a new password go there. */
+  emailConfirmed: boolean;
+  /** The address is not confirmed, and it could be: this server sends emails. */
+  askToConfirm: boolean;
 }
 
 export interface MemberSummary extends UserSummary {
   role: Role;
   addedAt: string;
+  /** Only for Owners. */
+  email?: string;
+  standing?: Standing;
+  /** The account is closed: they cannot sign in. */
+  closed?: boolean;
 }
+
+/**
+ * What became of an email. `off`: this server has no mail server. `failed`: the mail server does not work.
+ * `refused`: it knows of no such mailbox. `limit`: too many in a short time, against misuse.
+ */
+export type MailResult = 'sent' | 'off' | 'failed' | 'refused' | 'limit';
 
 export interface ProjectSummary {
   id: string;
@@ -107,24 +149,86 @@ export interface InviteSummary {
   id: string;
   email: string;
   role: Role;
+  /** Whoever invited last. */
   invitedBy: UserSummary;
   createdAt: string;
   expiresAt: string;
+  expired: boolean;
+  /** The account that has this address already. */
+  account: { name: string; emailConfirmed: boolean } | null;
+  /** The ids of those whose links are still good. When all of them have to go, the invitation goes with them. */
+  linksBy: string[];
 }
 
 export interface ProjectDetail extends ProjectSummary {
   invites: InviteSummary[]; // only filled for owners
+  /** Whether this server sends emails. Without that, links have to be passed on by hand. */
+  sendsEmail: boolean;
   /** Changes when a backup is put back. Copies that browsers keep of another edition must not be mixed in. */
   edition: string;
 }
 
+/** What somebody sees who opens the link of an invitation. */
 export interface InvitePreview {
+  /** `used`: somebody has joined with it. `ended`: withdrawn or declined. */
+  state: 'open' | 'expired' | 'used' | 'ended';
   email: string;
   role: Role;
-  project: { id: string; title: string };
+  /** Null when it has ended. */
+  project: { id: string; title: string } | null;
   invitedBy: { name: string };
+  /** There is an account with this address already. */
   accountExists: boolean;
-  expired: boolean;
+  /** Somebody has joined with an account under another address; that one, not in full. */
+  joinedAs: string | null;
+  /** Whoever is looking is in the project already. */
+  member: boolean;
+}
+
+/** An open invitation for whoever is signed in. */
+export interface MyInvitation {
+  id: string;
+  role: Role;
+  project: { title: string };
+  invitedBy: { name: string };
+  expiresAt: string;
+}
+
+export interface MyInvitations {
+  invitations: MyInvitation[];
+  /** So many more are shown once the address is confirmed. */
+  hidden: number;
+}
+
+/** Everybody with an account, for administrators. */
+export interface Person extends UserSummary {
+  email: string;
+  emailConfirmed: boolean;
+  standing: Standing;
+  closedAt: string | null;
+  createdAt: string;
+  lastSeenAt: string | null;
+  projects: number;
+  /** In so many of them they are the only Owner whose account is open. */
+  onlyOwnerOf: number;
+}
+
+export interface PeopleList {
+  people: Person[];
+  /** Projects of which every Owner is gone, for example because their account was closed. */
+  withoutOwner: { id: string; title: string; members: number }[];
+  sendsEmail: boolean;
+  /** An update has divided everybody into team and guests, and no administrator has said yet that this is right. */
+  toCheck: boolean;
+}
+
+/** What the account page needs besides `CurrentUser`. */
+export interface AccountDetails {
+  /** In how many other browsers this person is signed in. */
+  otherSessions: number;
+  /** The new address that still has to be confirmed. */
+  newEmail: string | null;
+  sendsEmail: boolean;
 }
 
 export interface ApiError {
@@ -133,6 +237,7 @@ export interface ApiError {
 
 import type { ScriptBlock } from './format/pagination';
 
+export * from './password';
 export * from './format/elements';
 export * from './format/feature';
 export * from './format/profiles';
@@ -169,14 +274,29 @@ export interface CommentThread {
   comments: Comment[];
 }
 
-export type NotificationType = 'mention' | 'reply' | 'invite';
+/**
+ * mention, reply: in a comment. joined, declined: an invitation, for Owners. role, removed, archived, unarchived, owner
+ * (somebody made themselves Owner of a project that had none): for those it is about. standing, address, password_link:
+ * what an administrator did to an account. stuck (cannot get a new password alone), kept (a script that only a browser still
+ * had): for administrators. invite: until December 2026.
+ */
+export type NotificationType =
+  | 'mention' | 'reply' | 'joined' | 'declined' | 'role' | 'removed' | 'archived' | 'unarchived' | 'owner' | 'standing' | 'address' | 'password_link' | 'stuck' | 'kept' | 'invite';
 
 export interface NotificationPayload {
-  projectId: string;
-  projectTitle: string;
+  projectId?: string;
+  projectTitle?: string;
   threadId?: string;
+  /** Whoever did it, or whom it is about. */
   actor: { id: string; name: string };
   excerpt?: string;
+  role?: Role;
+  standing?: Standing;
+  email?: string;
+  /** joined: they use another address than the one that was invited, which is in `email`. */
+  otherAddress?: boolean;
+  /** joined: through a link that was passed on by hand, so nobody knows whether the address is theirs. */
+  unconfirmed?: boolean;
 }
 
 export interface Notification {
@@ -208,7 +328,7 @@ export interface SnapshotDetail extends SnapshotSummary {
 
 // ---- The server ----
 
-/** How the server is doing, for Owners. */
+/** How the server is doing, for administrators. */
 export interface ServerStatus {
   /** When the latest good backup was made, and when it last went to a second place. */
   lastBackup: string | null;
@@ -230,6 +350,10 @@ export type LiveRefusal =
   /** The script could not be converted to the present version. It is tried again when the server starts. */
   | 'not-converted'
   | 'signed-out'
+  /** Somebody else is signed in in this browser now. */
+  | 'other-person'
+  /** An administrator has closed the account. */
+  | 'account-closed'
   | 'no-access';
 
 /** What a browser says about itself when it connects: JSON, as the token of the connection. */
@@ -237,6 +361,8 @@ export interface LiveHello {
   /** `SCRIPT_FORMAT` that the page works with. */
   v: number;
   edition: string;
+  /** The id of the person whose page this is. The session can be somebody else's by now. */
+  user?: string;
 }
 
 /** What the server tells the browsers that have a script open. */
@@ -248,8 +374,10 @@ export type LiveMessage =
   | { type: 'ended'; reason: LiveRefusal }
   /** What this person may do, when they connect and when it changes. */
   | { type: 'role'; role: Role }
-  /** Somebody made the script read like one of its versions again. */
-  | { type: 'restore'; by: string; version: SnapshotSummary }
+  /** Somebody made the script read like one of its versions again. Which one is only said to those who may see versions. */
+  | { type: 'restore'; by: string; version: SnapshotSummary | null }
+  /** The title, the members or their roles have changed. */
+  | { type: 'project' }
   | { type: 'comments' };
 
 /**

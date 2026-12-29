@@ -9,6 +9,7 @@ import { longestRising, newLineId, type ScriptLine } from '@writers-room/shared/
 import { linesOfOldVersion, type OldNode } from './convert';
 import type { Queryable } from './db';
 import { blocksOf, pageCountOf } from './docs';
+import { userJson } from './users';
 
 /** Lines of versions from before December 2026 have no ids, see `withIds`. */
 export type VersionLine = Omit<ScriptLine, 'id'> & { id?: string };
@@ -63,9 +64,6 @@ export async function replaceLines(db: Queryable, id: string, lines: readonly Ve
   await db.query('update snapshots set lines = $2, content_hash = $3, page_count = $4 where id = $1', [id, await contents.lines, contents.hash, contents.pages]);
 }
 
-const USER_JSON = (alias: string) =>
-  `json_build_object('id', ${alias}.id, 'name', ${alias}.name, 'email', ${alias}.email, 'avatarUrl', ${alias}.avatar_url, 'colour', ${alias}.colour)`;
-
 interface Row {
   id: string;
   kind: SnapshotKind;
@@ -81,8 +79,8 @@ interface Row {
 
 const SELECT = (withLines: boolean) => `
   select s.id, s.kind, s.name, s.page_count, s.created_at, ${withLines ? 's.lines, s.content,' : ''}
-         case when cu.id is null then null else ${USER_JSON('cu')} end as creator,
-         coalesce((select json_agg(${USER_JSON('au')}) from users au where au.id = any(s.authors)), '[]'::json) as author_list
+         case when cu.id is null then null else ${userJson('cu')} end as creator,
+         coalesce((select json_agg(${userJson('au')}) from users au where au.id = any(s.authors)), '[]'::json) as author_list
     from snapshots s left join users cu on cu.id = s.created_by`;
 
 function toSummary(r: Row): SnapshotSummary {

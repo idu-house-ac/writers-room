@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import type { ProjectDetail } from '@writers-room/shared';
 import { SCRIPT_FORMAT } from '@writers-room/shared/script';
-import { addMember, afterQuery, createProject, createTestApp, makeUser, refuseQueries, signIn, tokenFromMail, until, wait, type TestContext, type TestUser } from './helpers';
+import { addMember, afterQuery, createProject, createTestApp, makeUser, refuseQueries, signIn, confirmAddress, forgotPassword, until, wait, type TestContext, type TestUser } from './helpers';
 import { openPage, Page, storedText, type PageOptions } from './page';
 
 let ctx: TestContext;
@@ -60,6 +60,10 @@ describe('who is let in', () => {
 
   it('pages from before an update, and copies from before a backup was put back, are told so', async () => {
     expect((await open(owner, { hello: 'cookie' })).refused).toBe('update-required');
+    // Somebody else has signed in with this browser. What this page has is not theirs.
+    const hello = { v: SCRIPT_FORMAT, edition: project.edition };
+    expect((await open(writer, { hello: { ...hello, user: owner.id } })).refused).toBe('other-person');
+    expect((await open(writer, { hello: { ...hello, user: writer.id } })).refused).toBeNull();
     expect((await open(owner, { hello: { v: SCRIPT_FORMAT - 1, edition: project.edition } })).refused).toBe('update-required');
     expect((await open(owner, { hello: { v: SCRIPT_FORMAT, edition: crypto.randomUUID() } })).refused).toBe('other-edition');
   });
@@ -331,8 +335,8 @@ describe('ending somebody’s access', () => {
 
   it('a new password ends it everywhere', async () => {
     const page = await open(writer);
-    await ctx.app.inject({ method: 'POST', url: '/api/auth/forgot-password', payload: { email: writer.email } });
-    const token = tokenFromMail(ctx, 'reset-password');
+    await confirmAddress(ctx, writer.email);
+    const token = await forgotPassword(ctx, writer.email);
     await endsWith(page, 'signed-out', () => ctx.app.inject({ method: 'POST', url: '/api/auth/reset-password', payload: { token, password: 'another-password' } }));
     writer = { ...writer, cookie: await signIn(ctx, writer.email, 'another-password') };
   });
@@ -429,7 +433,7 @@ describe('who is here', () => {
   it('the dashboard shows it to members only', async () => {
     await open(writer);
     const presence = async (user: TestUser) => (await request(user, 'GET', '/api/presence')).json().presence;
-    expect((await presence(owner))[project.id]).toEqual([{ id: writer.id, name: 'Will Writer', email: '', avatarUrl: null, colour: writer.colour }]);
+    expect((await presence(owner))[project.id]).toEqual([{ id: writer.id, name: 'Will Writer', avatarUrl: null, colour: writer.colour }]);
     expect(await presence(stranger)).toEqual({});
   });
 });

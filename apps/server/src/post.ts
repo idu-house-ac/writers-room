@@ -1,0 +1,106 @@
+// Every email that the app sends goes through here. Whoever caused it is told what became of it: an
+// invitation or a new password must never seem to be on its way when it is not.
+import type { MailResult } from '@writers-room/shared';
+import { withTransaction, type Db } from './db';
+import { MailError, type Mailer, type MailMessage } from './mail';
+
+/** Somebody is waiting for the answer. */
+const PATIENCE_MS = 15_000;
+/** What it is about: `note` tells somebody that something has changed. */
+export type MailKind = 'invite' | 'password' | 'confirm' | 'note';
+
+/**
+ * Against misuse: nobody can send junk to strangers with this server, or fill somebody's mailbox. Far
+ * more than people need. The invitation or the change itself is not kept back, only the email.
+ */
+export const MAIL_LIMITS: Record<MailKind, { bySender?: number; toAddress?: number; hours: number }> = {
+  invite: { bySender: 40, toAddress: 10, hours: 24 },
+  password: { toAddress: 5, hours: 1 },
+  confirm: { bySender: 10, toAddress: 5, hours: 1 },
+  note: { hours: 1 },
+};
+
+const inTime = <T>(work: Promise<T>): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`The mail server has not taken the email within ${PATIENCE_MS / 1000} seconds.`)), PATIENCE_MS);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+};
+
+export class Post {
+  private readonly underWay = new Set<Promise<void>>();
+
+  constructor(
+    private readonly db: Db,
+    private readonly mailer: Mailer,
+    private readonly log: (message: string) => void,
+  ) {}
+
+  /** Whether there is a mail server at all. */
+  get on(): boolean {
+    return this.mailer.on;
+  }
+
+  /** Work that nobody waits for, so that the time it takes gives nothing away. */
+  later(work: () => Promise<void>): void {
+    const doing = work()
+      .catch((error: unknown) => this.log(`Something went wrong around an email. ${(error as Error).message}`))
+      .finally(() => this.underWay.delete(doing));
+    this.underWay.add(doing);
+  }
+
+  /** When all of that is done. */
+  async settled(): Promise<void> {
+    while (this.underWay.size) await Promise.all(this.underWay);
+  }
+
+  /** Never fails: says what became of it. `sender`: whoever caused it, if they are signed in. */
+  async send(kind: MailKind, message: MailMessage, sender: string | null = null): Promise<MailResult> {
+    if (!this.on) {
+      await this.mailer.send(message); // into the log
+      return 'off';
+    }
+    const id = await this.note(kind, message.to, sender);
+    if (id === null) return 'limit';
+    let result: MailResult = 'sent';
+    let problem: string | null = null;
+    try {
+      await inTime(this.mailer.send(message));
+    } catch (error) {
+      problem = (error as Error).message;
+      result = error instanceof MailError && error.noSuchMailbox ? 'refused' : 'failed';
+      this.log(`An email (${kind}) could not be sent. ${problem}`);
+    }
+    await this.db.query('update sent_mail set result = $2, problem = $3 where id = $1', [id, result, problem]).catch(() => undefined);
+    return result;
+  }
+
+  /** The number under which this one is noted; null when there have been too many. */
+  private note(kind: MailKind, to: string, sender: string | null): Promise<string | null> {
+    const { bySender = null, toAddress = null, hours } = MAIL_LIMITS[kind];
+    return withTransaction(this.db, async (tx) => {
+      // One at a time, or many requests at once would all count the same.
+      await tx.query(`select pg_advisory_xact_lock(hashtext('sent_mail'))`);
+      await tx.query(`delete from sent_mail where sent_at < now() - interval '30 days'`);
+      const { rows } = await tx.query<{ id: string }>(
+        `insert into sent_mail (kind, recipient, caused_by)
+         select $1, $2, $3::uuid
+          where ($4::int is null or $3::uuid is null or (select count(*) from sent_mail where kind = $1 and caused_by = $3 and sent_at > now() - make_interval(hours => $6)) < $4)
+            and ($5::int is null or (select count(*) from sent_mail where kind = $1 and recipient = $2 and sent_at > now() - make_interval(hours => $6)) < $5)
+         returning id`,
+        [kind, to, sender, bySender, toAddress, hours],
+      );
+      return rows[0]?.id ?? null;
+    });
+  }
+
+  /** Why the last email of today did not go out, when that was not the fault of its address; null when it did. */
+  async trouble(): Promise<string | null> {
+    if (!this.on) return null;
+    const { rows } = await this.db.query<{ problem: string | null }>(
+      `select problem from sent_mail where result in ('sent', 'failed') and sent_at > now() - interval '1 day' order by sent_at desc limit 1`,
+    );
+    return rows[0]?.problem ?? null;
+  }
+}

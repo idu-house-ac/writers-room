@@ -102,7 +102,7 @@ const TIDYING: LocalTransactionOrigin = { source: 'local', skipStoreHooks: true 
 /** The same for what another server has stored: it is stored again together with the rest. */
 const FROM_ANOTHER_SERVER: LocalTransactionOrigin = { source: 'local', skipStoreHooks: true };
 
-const helloSchema = z.object({ v: z.number(), edition: z.string().max(100) });
+const helloSchema = z.object({ v: z.number(), edition: z.string().max(100), user: z.string().max(100).optional() });
 const markSchema = z.object({ mark: z.int().nonnegative(), written: z.array(z.tuple([z.int().nonnegative(), z.int().nonnegative()])).max(20) });
 const charSchema = z.tuple([z.int().nonnegative(), z.int().nonnegative()]).nullable();
 const pointSchema = z.object({ left: charSchema, right: charSchema });
@@ -207,16 +207,18 @@ export class LiveScripts {
     const hello = readJson(helloSchema, token);
     if (hello?.v !== SCRIPT_FORMAT) throw refuse('update-required');
     const { rows } = await this.db.query<UserSummary & { role: Role | null; edition: string; format: number }>(
-      `select u.id, u.name, u.email, u.avatar_url as "avatarUrl", u.colour, m.role, d.format, d.edition
+      `select u.id, u.name, u.avatar_url as "avatarUrl", u.colour, m.role, d.format, d.edition
          from sessions s join users u on u.id = s.user_id
          left join project_members m on m.user_id = u.id and m.project_id = $2
          left join project_docs d on d.project_id = $2
-        where s.id = $1 and s.expires_at > now()`,
+        where s.id = $1 and s.expires_at > now() and u.closed_at is null`,
       // The name of the shared document. The same id written in another way would be another document.
       [sessionId, isId(projectId) ? projectId : null],
     );
-    if (!rows[0]) throw refuse('signed-out');
+    if (!rows[0]) throw refuse((await this.isClosed(hello.user)) ? 'account-closed' : 'signed-out');
     const { role, edition, format, ...user } = rows[0];
+    // What is in this page is not theirs, and must not go into the script under their name.
+    if ((hello.user ?? user.id) !== user.id) throw refuse('other-person');
     if (!role) throw refuse(notHere(hello.edition, edition));
     if (edition !== hello.edition) throw refuse('other-edition');
     if (format !== SCRIPT_FORMAT) throw refuse('not-converted');
@@ -227,6 +229,11 @@ export class LiveScripts {
     }
     connection.readOnly = !can(role, 'edit');
     return { user, role, edition };
+  }
+
+  private async isClosed(userId: string | undefined): Promise<boolean> {
+    if (!userId || !isId(userId)) return false;
+    return Boolean((await this.db.query('select from users where id = $1 and closed_at is not null', [userId])).rowCount);
   }
 
   private async welcome(page: Page): Promise<void> {
@@ -258,18 +265,20 @@ export class LiveScripts {
         page.document.name === (which.projectId ?? page.document.name),
     );
     if (!pages.length) return;
-    const { rows } = await this.db.query<{ signed_in: boolean; role: Role | null; edition: string | null }>(
-      `select s.id is not null as signed_in, m.role, d.edition
-         from unnest($1::text[], $2::uuid[]) with ordinality as page(session_id, project_id, n)
+    const { rows } = await this.db.query<{ closed: boolean; signed_in: boolean; role: Role | null; edition: string | null }>(
+      `select u.closed_at is not null as closed, s.id is not null as signed_in, m.role, d.edition
+         from unnest($1::text[], $2::uuid[], $3::uuid[]) with ordinality as page(session_id, project_id, user_id, n)
+         left join users u on u.id = page.user_id
          left join sessions s on s.id = page.session_id and s.expires_at > now()
          left join project_members m on m.user_id = s.user_id and m.project_id = page.project_id
          left join project_docs d on d.project_id = page.project_id
         order by page.n`,
-      [pages.map((page) => page.context.sessionId), pages.map((page) => page.document.name)],
+      [pages.map((page) => page.context.sessionId), pages.map((page) => page.document.name), pages.map((page) => page.context.user.id)],
     );
-    rows.forEach(({ signed_in, role, edition }, i) => {
+    rows.forEach(({ closed, signed_in, role, edition }, i) => {
       const page = pages[i]!;
-      if (!signed_in) this.end(page, 'signed-out');
+      if (closed) this.end(page, 'account-closed');
+      else if (!signed_in) this.end(page, 'signed-out');
       else if (!role) this.end(page, notHere(page.context.edition, edition));
       else if (role !== page.context.role) {
         page.context.role = role;
@@ -529,6 +538,15 @@ export class LiveScripts {
     this.server.documents.get(projectId)?.broadcastStateless(JSON.stringify(message));
   }
 
+  /** Somebody has another name now. The others see it at the latest when that person's caret moves. */
+  rename(userId: string, name: string): void {
+    for (const { context: seat, document } of this.pages()) {
+      if (seat.user.id !== userId) continue;
+      seat.user = { ...seat.user, name };
+      this.tell(document.name, { type: 'project' });
+    }
+  }
+
   /** A comment was put somewhere. */
   commented(projectId: string, threadId: string): void {
     this.room(projectId)?.comments.placed(threadId);
@@ -538,7 +556,7 @@ export class LiveScripts {
   presence(projectIds: readonly string[]): Record<string, UserSummary[]> {
     const out: Record<string, UserSummary[]> = {};
     for (const id of projectIds) {
-      const people = new Map(((this.server.documents.get(id)?.getConnections() ?? []) as Page[]).map(({ context: { user } }) => [user.id, { ...user, email: '' }]));
+      const people = new Map(((this.server.documents.get(id)?.getConnections() ?? []) as Page[]).map(({ context: { user } }) => [user.id, user]));
       if (people.size) out[id] = [...people.values()];
     }
     return out;
@@ -587,7 +605,7 @@ export class LiveScripts {
       await this.lookAfterComments(room);
       document.flush();
       const { blocks: _, ...version } = detail;
-      this.tell(projectId, { type: 'restore', by: by.name, version });
+      for (const page of document.getConnections() as Page[]) send(page, { type: 'restore', by: by.name, version: can(page.context.role, 'read_history') ? version : null });
       this.tell(projectId, { type: 'comments' });
     } finally {
       await direct.disconnect();

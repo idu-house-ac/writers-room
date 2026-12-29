@@ -8,8 +8,6 @@ const r = 8;
 const p = 1;
 const KEYLEN = 64;
 
-export const MIN_PASSWORD_LENGTH = 8;
-
 /** Hash with Node's built-in scrypt. Format: scrypt$N$r$p$salt$hash (base64url). */
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);

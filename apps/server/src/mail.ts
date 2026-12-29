@@ -12,13 +12,26 @@ export interface MailMessage {
 }
 
 export interface Mailer {
+  /** Whether there is a mail server at all. Without one, `send` only writes something into the log. */
+  readonly on: boolean;
   send(message: MailMessage): Promise<void>;
+  /** Connect and sign in, without sending anything. Fails with a `MailError`. */
+  check(): Promise<void>;
 }
 
+/** For tests. */
 export class MemoryMailer implements Mailer {
+  on = true;
   messages: MailMessage[] = [];
+  /** What is wrong with the mail server. */
+  trouble: Error | null = null;
   async send(message: MailMessage): Promise<void> {
+    if (!this.on) return;
+    await this.check();
     this.messages.push(message);
+  }
+  async check(): Promise<void> {
+    if (this.trouble) throw this.trouble;
   }
   last(): MailMessage | undefined {
     return this.messages[this.messages.length - 1];
@@ -30,7 +43,9 @@ export class MemoryMailer implements Mailer {
 
 /** Development without a mail server: the whole email, links included, goes to the terminal. */
 class ConsoleMailer implements Mailer {
+  readonly on = false;
   constructor(private log: (msg: string) => void) {}
+  async check(): Promise<void> {}
   async send(message: MailMessage): Promise<void> {
     this.log(`\n===== EMAIL (not sent: no SMTP_HOST configured) =====\nTo: ${message.to}\nSubject: ${message.subject}\n\n${message.text}\n=====================================================\n`);
   }
@@ -38,7 +53,9 @@ class ConsoleMailer implements Mailer {
 
 /** Production without a mail server: only that an email was not sent, and what to do instead. */
 class UnsentMailer implements Mailer {
+  readonly on = false;
   constructor(private log: (msg: string) => void) {}
+  async check(): Promise<void> {}
   async send(message: MailMessage): Promise<void> {
     this.log(`Email to ${message.to} not sent, because no mail server is set (SMTP_HOST). ${message.unsent ?? ''}`.trim());
   }
@@ -46,11 +63,16 @@ class UnsentMailer implements Mailer {
 
 /** What is wrong with the mail server, in words for the person who runs this server. */
 export class MailError extends Error {
+  /** It is not the mail server that is at fault: there is no mailbox with this address. */
+  readonly noSuchMailbox: boolean;
   constructor(cause: unknown, config: Config) {
-    const { code, message, response } = cause as { code?: string; message: string; response?: string };
+    const { code, message, response, command } = cause as { code?: string; message: string; response?: string; command?: string };
+    // The first digits after "550" say what it is about; 5.1.x is the address of the person it is for (RFC 3463).
+    const noSuchMailbox = command === 'RCPT TO' && /^5\d\d[ -]5\.1\.\d/.test(response ?? '');
     const server = `The mail server ${config.SMTP_HOST}:${config.SMTP_PORT}`;
     const said = `It says: ${(response ?? message).replace(/\s+/g, ' ').trim().slice(0, 300)}`;
     const words = () => {
+      if (noSuchMailbox) return `${server} knows of no mailbox with this address. ${said}`;
       if (code === 'EAUTH') return `${server} does not accept SMTP_USER and SMTP_PASS. ${said}`;
       if (code === 'EENVELOPE' || code === 'EMESSAGE') return `${server} does not take the email. Most of them want one of their own addresses in MAIL_FROM. ${said}`;
       if (code === 'EDNS') return `There is no server with the name ${config.SMTP_HOST} (SMTP_HOST), or this server has no connection to the internet.`;
@@ -61,10 +83,12 @@ export class MailError extends Error {
     };
     super(words(), { cause });
     this.name = 'MailError';
+    this.noSuchMailbox = noSuchMailbox;
   }
 }
 
 export class SmtpMailer implements Mailer {
+  readonly on = true;
   private transport: Transporter;
   constructor(private config: Config) {
     const { hostname } = new URL(config.APP_ORIGIN);
@@ -85,7 +109,6 @@ export class SmtpMailer implements Mailer {
   async send({ to, subject, text, html }: MailMessage): Promise<void> {
     await this.plainly(this.transport.sendMail({ from: this.config.MAIL_FROM, to, subject, text, html }));
   }
-  /** Connect and sign in, without sending anything. */
   async check(): Promise<void> {
     await this.plainly(this.transport.verify());
   }
@@ -129,25 +152,25 @@ function button(href: string, label: string): string {
 <p style="font-size:13px;color:#a39c93">Or paste this link into your browser:<br><span style="word-break:break-all">${escapeHtml(href)}</span></p>`;
 }
 
-export function inviteEmail(opts: {
-  to: string;
-  inviterName: string;
-  projectTitle: string;
-  roleLabel: string;
-  link: string;
-  expiresInDays: number;
-}): MailMessage {
-  const subject = `${opts.inviterName} invited you to "${opts.projectTitle}" on Writers Room`;
-  const text = `${opts.inviterName} invited you to join the project "${opts.projectTitle}" as ${opts.roleLabel}.
+const small = (html: string) => `<p style="font-size:13px;color:#a39c93">${html}</p>`;
 
-Accept the invitation: ${opts.link}
+/** The title is not in the subject: it is the sender's own words, and this goes to people who do not know them. */
+export function inviteEmail(opts: { to: string; inviterName: string; projectTitle: string; roleLabel: string; link: string; expiresInDays: number }): MailMessage {
+  const { inviterName, projectTitle, roleLabel, link } = opts;
+  const about = `Use this link within ${opts.expiresInDays} days. After that it still brings you to the sign-in page. Scripts are best read on a computer; the same link works there.`;
+  const unexpected = `If you do not know ${inviterName}, ignore this email.`;
+  const text = `${inviterName} invited you to the script "${projectTitle}" in Writers Room, as ${roleLabel}.
 
-This link works once and expires in ${opts.expiresInDays} days.`;
+Accept the invitation: ${link}
+
+${about}
+
+${unexpected}`;
   const html = layout(
-    `You're invited to "${opts.projectTitle}"`,
-    `<p>${escapeHtml(opts.inviterName)} invited you to join as <strong>${escapeHtml(opts.roleLabel)}</strong>.</p>${button(opts.link, 'Accept invitation')}<p style="font-size:13px;color:#a39c93">This link works once and expires in ${opts.expiresInDays} days.</p>`,
+    'You are invited to a script',
+    `<p>${escapeHtml(inviterName)} invited you to <strong>${escapeHtml(projectTitle)}</strong>, as ${escapeHtml(roleLabel)}.</p>${button(link, 'Accept the invitation')}${small(escapeHtml(about))}${small(escapeHtml(unexpected))}`,
   );
-  return { to: opts.to, subject, text, html, unsent: 'It was an invitation: whoever sent it can copy the link in the Share dialog.' };
+  return { to: opts.to, subject: `${inviterName} invited you to Writers Room`, text, html, unsent: 'It was an invitation: whoever sent it can copy the link in the Share dialog.' };
 }
 
 export function testEmail(to: string): MailMessage {
@@ -155,21 +178,61 @@ export function testEmail(to: string): MailMessage {
   return { to, subject: 'Writers Room can send emails', text, html: layout('Emails work', `<p>${text}</p>`) };
 }
 
-export function passwordResetEmail(opts: { to: string; name: string; link: string; expiresInMinutes: number }): MailMessage {
-  const subject = 'Reset your Writers Room password';
-  const text = `Hi ${opts.name},
+/** What to do when somebody has forgotten their password and the server sends no emails. */
+const SET_PASSWORD =
+  'An administrator can make a link for a new password on the People page. Without one, set a password on the server, in the folder writers-room: ' +
+  "docker compose exec app node --import tsx src/cli.ts set-password --email THE-ADDRESS --password 'THE-NEW-PASSWORD'";
 
-Someone asked to reset the password for this Writers Room account. If that was you, open this link:
+export function passwordResetEmail(opts: { to: string; name: string; link: string; expiresInMinutes: number }): MailMessage {
+  const about = `The link works for ${opts.expiresInMinutes} minutes. If you did not ask for it, ignore this email: nothing changes.`;
+  const text = `Hello ${opts.name},
+
+Somebody asked for a new password for your account in Writers Room. If that was you, open this link:
 
 ${opts.link}
 
-The link expires in ${opts.expiresInMinutes} minutes. If you did not ask for this, you can ignore this email.`;
+${about}`;
   const html = layout(
-    'Reset your password',
-    `<p>Hi ${escapeHtml(opts.name)}, someone asked to reset the password for this account. If that was you, use the button below.</p>${button(opts.link, 'Choose a new password')}<p style="font-size:13px;color:#a39c93">The link expires in ${opts.expiresInMinutes} minutes. If you did not ask for this, ignore this email.</p>`,
+    'Choose a new password',
+    `<p>Hello ${escapeHtml(opts.name)}, somebody asked for a new password for your account. If that was you, use the button below.</p>${button(opts.link, 'Choose a new password')}${small(escapeHtml(about))}`,
   );
-  const unsent =
-    'It was a link for a new password. Set one on the server instead, in the folder writers-room: ' +
-    "docker compose exec app node --import tsx src/cli.ts set-password --email THE-ADDRESS --password 'THE-NEW-PASSWORD'";
-  return { to: opts.to, subject, text, html, unsent };
+  return { to: opts.to, subject: 'A new password for Writers Room', text, html, unsent: `It was a link for a new password. ${SET_PASSWORD}` };
+}
+
+/**
+ * For an account whose address nobody has confirmed. Whoever reads this could be a stranger, because somebody mistyped
+ * their own address. So there is no link in it, and no name.
+ */
+export function notConfirmedEmail(to: string): MailMessage {
+  const paragraphs = [
+    'Somebody asked for a new password for an account in Writers Room that has this email address. It was never confirmed that the address belongs to the account, so there is no link in this email.',
+    'If the account is yours, ask the person who invited you, or whoever looks after Writers Room for your team. They know about it now, and can make you a link for a new password.',
+    'If you know nothing of this, ignore this email.',
+  ];
+  return { to, subject: 'Your account in Writers Room', text: paragraphs.join('\n\n'), html: layout('Your account in Writers Room', paragraphs.map((p) => `<p>${p}</p>`).join('')) };
+}
+
+export function confirmEmail(opts: { to: string; name: string; link: string; expiresInDays: number }): MailMessage {
+  const about = `The link works for ${opts.expiresInDays} days. If you know nothing of this, ignore this email.`;
+  const text = `Hello ${opts.name},
+
+Please confirm that this is your email address in Writers Room. From then on, links for a new password come here:
+
+${opts.link}
+
+${about}`;
+  const html = layout(
+    'Is this your address?',
+    `<p>Hello ${escapeHtml(opts.name)}, please confirm that this is your email address in Writers Room. From then on, links for a new password come here.</p>${button(opts.link, 'Confirm this address')}${small(escapeHtml(about))}`,
+  );
+  return { to: opts.to, subject: 'Confirm your email address for Writers Room', text, html, unsent: 'It was a link to confirm the address.' };
+}
+
+export function addressChangedEmail(opts: { to: string; name: string; newEmail: string }): MailMessage {
+  const paragraphs = [
+    `Hello ${opts.name},`,
+    `Your account in Writers Room now has the email address ${opts.newEmail}. You sign in with it from now on.`,
+    'If that was not you, write to whoever looks after Writers Room for your team at once.',
+  ];
+  return { to: opts.to, subject: 'Your address in Writers Room has changed', text: paragraphs.join('\n\n'), html: layout('Your address has changed', paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('')) };
 }

@@ -7,11 +7,10 @@ import type { Queryable } from '../db';
 import { forbidden, notFound, parseBody } from '../errors';
 import { requireUser } from '../plugins/auth';
 import { requireAction } from '../permissions';
+import { notify } from '../notify';
+import { userJson } from '../users';
 
-const USER_JSON = (alias: string) =>
-  `json_build_object('id', ${alias}.id, 'name', ${alias}.name, 'email', ${alias}.email, 'avatarUrl', ${alias}.avatar_url, 'colour', ${alias}.colour)`;
-
-const bodySchema = z.string().trim().min(1, 'Write something first.').max(5000);
+const bodySchema = z.string('Write something first.').trim().min(1, 'Write something first.').max(5000, 'A comment has room for 5,000 characters. Split this one.');
 const mentionsSchema = z.array(z.uuid()).max(50).default([]);
 const letterSchema = z.string().refine((text) => idFromText(text) !== null, 'This is not a place in a script.');
 /** The words a comment is about. */
@@ -34,11 +33,11 @@ interface ThreadRow {
 async function loadThreads(db: Queryable, projectId: string, threadId?: string): Promise<CommentThread[]> {
   const { rows } = await db.query<ThreadRow>(
     `select t.id, t.project_id, t.anchor_start, t.anchor_end, t.quoted_text, t.status, t.created_at, t.resolved_at,
-            ${USER_JSON('cu')} as creator,
-            case when ru.id is null then null else ${USER_JSON('ru')} end as resolver,
+            ${userJson('cu')} as creator,
+            case when ru.id is null then null else ${userJson('ru')} end as resolver,
             coalesce((
               select json_agg(json_build_object(
-                       'id', c.id, 'threadId', c.thread_id, 'author', ${USER_JSON('au')}, 'body', c.body,
+                       'id', c.id, 'threadId', c.thread_id, 'author', ${userJson('au')}, 'body', c.body,
                        'mentions', c.mentions, 'createdAt', c.created_at, 'editedAt', c.edited_at) order by c.created_at)
                 from comments c join users au on au.id = c.author_id where c.thread_id = t.id), '[]'::json) as comments
        from comment_threads t
@@ -71,17 +70,6 @@ async function validMentions(db: Queryable, projectId: string, authorId: string,
     [projectId, mentions, authorId],
   );
   return rows.map((r) => r.user_id);
-}
-
-/** An invitation is for somebody who is not in the project yet. Everything else is only for those who are, right now. */
-export async function notify(db: Queryable, userIds: string[], type: NotificationType, payload: NotificationPayload): Promise<void> {
-  if (!userIds.length) return;
-  await db.query(
-    `insert into notifications (user_id, type, payload)
-     select distinct person, $2::notification_type, $3::jsonb from unnest($1::uuid[]) as person
-      where $2 = 'invite' or exists (select 1 from project_members where project_id = $4 and user_id = person)`,
-    [userIds, type, JSON.stringify(payload), payload.projectId],
-  );
 }
 
 /** Tell everyone who has the script open that comments changed, so panels refresh at once. */

@@ -1,22 +1,27 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import type { CurrentUser } from '@writers-room/shared';
 import { errorMessage } from '../api';
 import { useAuth } from '../auth';
+import { PasswordField } from './PasswordField';
 
-/** Email and password. Used on the sign-in page and over a script when the session has ended. */
-export function SignInForm({ email: known = '', focus = true, onDone, children }: { email?: string; focus?: boolean; onDone: (user: CurrentUser) => void; children?: ReactNode }) {
+/** Email and password. Used on the sign-in page and over a script when nobody is signed in any more. */
+export function SignInForm(props: { email?: string; focus?: boolean; onDone?: (user: CurrentUser) => void; forgot?: boolean; children?: ReactNode }) {
+  const { email: known = '', focus = true, onDone, forgot = false, children } = props;
   const { signIn } = useAuth();
   const [email, setEmail] = useState(known);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const id = useId();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      onDone(await signIn(email, password));
+      const user = await signIn(email.trim(), password);
+      onDone?.(user);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -27,13 +32,10 @@ export function SignInForm({ email: known = '', focus = true, onDone, children }
   return (
     <form className="stack" onSubmit={onSubmit} style={{ gap: 16 }}>
       <div className="field">
-        <label htmlFor="email">Email</label>
-        <input id="email" className="input" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus={focus && !known} />
+        <label htmlFor={id}>Email</label>
+        <input id={id} className="input" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} autoFocus={focus && !known} />
       </div>
-      <div className="field">
-        <label htmlFor="password">Password</label>
-        <input id="password" className="input" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} autoFocus={focus && Boolean(known)} />
-      </div>
+      <PasswordField label="Password" value={password} onChange={setPassword} autoFocus={focus && Boolean(known)} />
       {error && (
         <p className="error" role="alert">
           {error}
@@ -42,7 +44,19 @@ export function SignInForm({ email: known = '', focus = true, onDone, children }
       <button className="btn btn-primary btn-block" disabled={busy}>
         {busy ? 'Signing in…' : 'Sign in'}
       </button>
+      {forgot && <ForgotLink email={email} />}
       {children}
     </form>
+  );
+}
+
+/** Takes the address along, so that nobody has to type it twice. */
+export function ForgotLink({ email }: { email: string }) {
+  return (
+    <p className="small" style={{ textAlign: 'center' }}>
+      <Link to="/forgot-password" state={{ email }}>
+        Forgot your password?
+      </Link>
+    </p>
   );
 }

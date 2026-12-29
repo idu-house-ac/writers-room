@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
-import { Link, useSearchParams } from 'react-router';
-import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, type ProjectDetail } from '@writers-room/shared';
+import { useSearchParams } from 'react-router';
+import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, type CommentThread, type ProjectDetail } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
+import { AccountMenu } from '../components/AccountMenu';
 import { Avatar } from '../components/Avatar';
-import { Menu } from '../components/Menu';
+import { ConfirmEmailNotice } from '../components/ConfirmEmailNotice';
 import { ShareDialog } from '../components/ShareDialog';
+import { ownersOf, roleLine } from '../components/sharing';
 import { Wordmark } from '../components/Wordmark';
 import { applyTheme, loadTheme, type Theme } from '../lib/theme';
 import { baseExtensions } from './elements';
@@ -32,6 +34,7 @@ import { SmartType } from './smartType';
 import { Toolbar } from './Toolbar';
 import { useEditorTick } from './useEditorTick';
 import { docBlocks } from './blocks';
+import { firstZoom } from './zoom';
 import './editor.css';
 
 function statusText({ status, kept, editable }: ScriptState): string {
@@ -59,23 +62,28 @@ const NOTHING_TO = {
   redo: 'Nothing to redo here: this has been changed since.',
 };
 
+/** So many faces fit into the header. Share shows them all. */
+const FACES = 5;
+
 const STATUS_DOT: Record<SyncStatus, string> = { connecting: 'busy', saving: 'busy', saved: '', 'not-saved': 'bad', offline: 'bad', readonly: 'off', ended: 'bad' };
 
 export function EditorScreen(props: {
   project: ProjectDetail;
   script: OpenScript;
   onProjectChange: (p: ProjectDetail) => void;
+  /** This person has left the project. */
+  onLeft: () => void;
   notices: readonly Notice[];
   onNoticeClose: (notice: Notice) => void;
 }) {
   const { project, script, onProjectChange } = props;
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const profile = useMemo(() => getProfile(project.formatProfile), [project.formatProfile]);
   const state = useSyncExternalStore(script.subscribe, script.getState);
   const { status, loaded, refusal, editable: canEdit } = state;
   const canRename = can(project.myRole, 'edit');
   const [mode, setModeState] = useState<ViewMode>('page');
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(() => firstZoom(profile.page.widthIn, window.innerWidth));
   const [focus, setFocus] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [sharing, setSharing] = useState(false);
@@ -98,6 +106,9 @@ export function EditorScreen(props: {
   };
   const [draft, setDraft] = useState<Anchors | null>(null);
   const canComment = can(project.myRole, 'comment') && !refusal;
+  const maySeeHistory = can(project.myRole, 'read_history');
+  /** A card lies over the script, and nothing behind it can be used. */
+  const covered = refusal !== null && refusal !== 'not-converted';
   const scroller = useRef<HTMLDivElement>(null);
 
   useEffect(() => applyTheme(theme), [theme]);
@@ -144,47 +155,61 @@ export function EditorScreen(props: {
   }, [editor, loaded, canEdit]);
 
   // Things to be told in passing.
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const say = useCallback((text: string) => {
+    setToast(text);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 8000);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const say = (text: string) => {
-      setToast(text);
-      clearTimeout(timer);
-      timer = setTimeout(() => setToast(null), 8000);
-    };
     // "Amadin restored Draft 2"
     const stop = script.onLive((message) => {
       if (message.type !== 'restore') return;
-      say(`${message.by} restored ${snapshotLabel(message.version)}`);
+      say(message.version ? `${message.by} restored ${snapshotLabel(message.version)}` : `${message.by} went back to an earlier version`);
       setHistoryKey((k) => k + 1);
     });
     script.undo.onNothing = (what) => say(NOTHING_TO[what]);
     return () => {
-      clearTimeout(timer);
       stop();
       script.undo.onNothing = null;
     };
-  }, [script]);
+  }, [script, say]);
 
-  // Deep link from a notification: ?thread=<id> opens the panel on that thread.
+  // The address from the bell, ?thread=<id>, opens the comments at that thread. It goes away once that has happened, so the
+  // same thread can be asked for again. When comments could not be loaded, this waits until they are there.
+  const thread = searchParams.get('thread');
+  const threads = useRef(comments.threads);
+  threads.current = comments.threads;
+  const { failed: noComments, reload: loadComments, show: showThread } = comments;
   useEffect(() => {
-    const id = searchParams.get('thread');
-    if (id && comments.threads.some((t) => t.id === id)) {
-      setCommentsOpen(true);
-      comments.setActiveId(id);
-      setSearchParams({}, { replace: true });
-    }
+    if (!thread) return;
+    let current = true;
+    setCommentsOpen(true);
+    const done = () => setSearchParams({}, { replace: true });
+    void (async () => {
+      const there = (list: readonly CommentThread[] | null) => list?.some(({ id }) => id === thread);
+      const list = there(threads.current) ? threads.current : await loadComments();
+      if (!current || !list) return;
+      if (there(list)) showThread(thread);
+      else say('That comment is not there any more.');
+      done();
+    })();
+    return () => {
+      current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comments.threads]);
+  }, [thread, noComments, loadComments, showThread, say]);
 
   // Clicking a highlight in the script opens its thread.
   useEffect(() => {
     const onOpen = (e: Event) => {
       setCommentsOpen(true);
-      comments.setActiveId((e as CustomEvent<string>).detail);
+      showThread((e as CustomEvent<string>).detail);
     };
     window.addEventListener('wr:open-thread', onOpen);
     return () => window.removeEventListener('wr:open-thread', onOpen);
-  }, [comments]);
+  }, [showThread]);
 
   const startComment = useCallback(() => {
     if (!editor || !canComment) return;
@@ -223,10 +248,10 @@ export function EditorScreen(props: {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setFindOpen(true);
-      }
+      const find = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f';
+      if (find) e.preventDefault();
+      if (covered) return;
+      if (find) setFindOpen(true);
       if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
         startComment();
@@ -244,7 +269,7 @@ export function EditorScreen(props: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [findOpen, focus, startComment, editor, canEdit, script]);
+  }, [findOpen, focus, startComment, editor, canEdit, script, covered]);
 
   const people = editor ? collaborators(editor.state) : [];
 
@@ -288,12 +313,14 @@ export function EditorScreen(props: {
     if (!next || next === project.title) return;
     try {
       const r = await api<{ project: Omit<ProjectDetail, 'invites'> }>(`/projects/${project.id}`, { method: 'PATCH', body: { title: next } });
-      onProjectChange({ ...r.project, invites: project.invites });
+      onProjectChange({ ...project, ...r.project, invites: project.invites });
     } catch (err) {
       setError(errorMessage(err));
     }
   }
 
+  const openThreads = comments.threads.filter((t) => t.status === 'open').length;
+  const historyShown = historyOpen && maySeeHistory;
   const openHistory = () => {
     setCommentsOpenState(false);
     setHistoryOpen(true);
@@ -301,11 +328,13 @@ export function EditorScreen(props: {
   };
 
   return (
-    <div className={`editor-screen${focus ? ' focus-mode' : ''}${mode === 'draft' ? ' draft-mode' : ''}${commentsOpen || historyOpen ? ' with-comments' : ''}`}>
+    <div className={`editor-screen${focus ? ' focus-mode' : ''}${mode === 'draft' ? ' draft-mode' : ''}${commentsOpen || historyShown ? ' with-comments' : ''}`}>
       <style>{profileCss(profile)}</style>
-      <header className="project-head">
+      <header className="project-head" inert={covered}>
         <Wordmark />
-        <span className="faint">/</span>
+        <span className="faint" aria-hidden="true">
+          /
+        </span>
         {renaming ? (
           <input
             className="input"
@@ -336,56 +365,46 @@ export function EditorScreen(props: {
         )}
         <span className="badge badge-accent">{FORMAT_LABELS[project.formatProfile]}</span>
         <span className="badge">{ROLE_LABELS[project.myRole]}</span>
+        {project.archivedAt && (
+          <span className="badge" title="It is not in the list of projects any more, only under “Show archived”.">
+            Archived
+          </span>
+        )}
         {error && <span className="error">{error}</span>}
         <div className="grow" />
         <PresenceBar people={people} following={following} onFollow={setFollowing} />
-        <span className="sep" />
-        <div className="avatar-stack" title="Project members">
-          {project.members.map((m) => (
+        <div className="avatar-stack" title="In this project">
+          {project.members.slice(0, FACES).map((m) => (
             <Avatar key={m.id} user={m} title={`${m.name} · ${ROLE_LABELS[m.role]}`} />
           ))}
+          {project.members.length > FACES && (
+            <span className="avatar" style={{ background: 'var(--surface-3)', color: 'var(--muted)' }}>
+              +{project.members.length - FACES}
+            </span>
+          )}
         </div>
         <button className="btn" aria-pressed={commentsOpen} onClick={() => setCommentsOpen((o) => !o)} title="Comments">
-          Comments{comments.threads.filter((t) => t.status === 'open').length ? ` (${comments.threads.filter((t) => t.status === 'open').length})` : ''}
+          Comments{openThreads ? ` (${openThreads})` : ''}
         </button>
-        <button className="btn" aria-pressed={historyOpen} onClick={() => { setHistoryOpen((o) => !o); setCommentsOpenState(false); }} title="Version history">
-          History
-        </button>
+        {maySeeHistory && (
+          <button className="btn" aria-pressed={historyShown} onClick={() => (historyShown ? setHistoryOpen(false) : openHistory())} title="Version history">
+            History
+          </button>
+        )}
         <button className="btn" onClick={() => setSharing(true)}>
           Share
         </button>
         <NotificationBell />
-        {user && (
-          <Menu label="Account menu">
-            {(close) => (
-              <>
-                <button role="menuitem" disabled>
-                  {user.email}
-                </button>
-                <Link to="/" role="menuitem" className="btn btn-ghost btn-block" style={{ justifyContent: 'flex-start' }}>
-                  All projects
-                </Link>
-                <button
-                  role="menuitem"
-                  onClick={async () => {
-                    close();
-                    await signOut();
-                  }}
-                >
-                  Sign out
-                </button>
-              </>
-            )}
-          </Menu>
-        )}
+        <AccountMenu />
       </header>
 
-      <div>
+      <div inert={covered}>
         <Toolbar
           editor={editor}
           undo={script.undo}
           profile={profile}
           canEdit={canEdit}
+          limits={roleLine(project.myRole, ownersOf(project.members, user?.id))}
           mode={mode}
           onMode={setMode}
           zoom={zoom}
@@ -395,20 +414,21 @@ export function EditorScreen(props: {
           theme={theme}
           onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           canComment={canComment}
-          onComment={startComment}
+          onComment={can(project.myRole, 'comment') ? startComment : null}
         />
         {findOpen && <FindBar editor={editor} undo={script.undo} canEdit={canEdit} onClose={() => setFindOpen(false)} />}
-        <Notices notices={props.notices} onHistory={openHistory} onClose={props.onNoticeClose} />
+        <ConfirmEmailNotice />
+        <Notices notices={props.notices} onHistory={maySeeHistory ? openHistory : null} onClose={props.onNoticeClose} />
       </div>
 
-      <div className="editor-body">
+      <div className="editor-body" inert={covered}>
         <Sidebar editor={editor} undo={script.undo} loaded={loaded} canEdit={canEdit} people={people} />
         <div className="paper-scroll" ref={scroller} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus()}>
           {!loaded &&
             (refusal === 'not-converted' ? (
               <div className="paper-loading" role="alert">
                 <p>This script could not be converted to the present version, so it cannot be opened right now. Nothing in it is lost.</p>
-                <p className="small muted">Its versions can still be read in History. Please tell whoever looks after the server.</p>
+                <p className="small muted">{maySeeHistory && 'Its versions can still be read in History. '}Please tell whoever looks after the server.</p>
               </div>
             ) : (
               <div className="paper-loading" role="status">
@@ -426,7 +446,7 @@ export function EditorScreen(props: {
             </button>
           )}
         </div>
-        {historyOpen && <HistoryPanel project={project} editor={editor} loaded={loaded} onClose={() => setHistoryOpen(false)} refreshKey={historyKey} />}
+        {historyShown && <HistoryPanel project={project} editor={editor} loaded={loaded} onClose={() => setHistoryOpen(false)} refreshKey={historyKey} />}
         {commentsOpen && (
           <CommentsPanel
             project={project}
@@ -436,6 +456,8 @@ export function EditorScreen(props: {
             threads={comments.threads}
             failed={comments.failed}
             activeId={comments.activeId}
+            wanted={comments.wanted}
+            onSeen={comments.seen}
             onActive={comments.setActiveId}
             onApply={comments.apply}
             draft={draft}
@@ -448,7 +470,7 @@ export function EditorScreen(props: {
         )}
       </div>
 
-      <footer className={`statusbar${STATUS_DOT[status] === 'bad' ? ' alert' : ''}`}>
+      <footer className={`statusbar${STATUS_DOT[status] === 'bad' ? ' alert' : ''}`} inert={covered}>
         <span className="save-status" role="status">
           <span className={`dot ${STATUS_DOT[status]}`} aria-hidden="true" />
           {statusText(state)}
@@ -467,12 +489,13 @@ export function EditorScreen(props: {
         )}
         <div className="grow" />
         {focus && <span>Esc leaves focus mode</span>}
-        <span>Enter and Tab move between elements · {mode === 'page' ? 'Page view' : 'Draft view'}</span>
+        {can(project.myRole, 'edit') && <span className="keys">Enter and Tab move between elements</span>}
+        <span>{mode === 'page' ? 'Page view' : 'Draft view'}</span>
       </footer>
 
       {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} />}
-      {sharing && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} />}
-      {toast && (
+      {sharing && !covered && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} onLeft={props.onLeft} />}
+      {toast && !covered && (
         <div className="toast" role="status">
           {toast}
         </div>

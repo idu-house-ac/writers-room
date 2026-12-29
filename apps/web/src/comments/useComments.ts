@@ -20,16 +20,20 @@ export function useComments(projectId: string, editor: Editor | null, script: Op
 
   /** Counts what is asked for and what is changed here, so that an older answer does not replace a newer one. */
   const latest = useRef(0);
-  const reload = useCallback(async () => {
+  /** What the server has answered, or null when it did not. */
+  const reload = useCallback(async (): Promise<CommentThread[] | null> => {
     const turn = ++latest.current;
     try {
       const r = await api<{ threads: CommentThread[] }>(`/projects/${projectId}/comments`);
-      if (turn !== latest.current) return;
-      setFailed(false);
-      setThreads(r.threads);
+      if (turn === latest.current) {
+        setFailed(false);
+        setThreads(r.threads);
+      }
+      return r.threads;
     } catch {
       // What was loaded before stays. The next try is not far away.
       if (turn === latest.current) setFailed(true);
+      return null;
     }
   }, [projectId]);
 
@@ -54,5 +58,13 @@ export function useComments(projectId: string, editor: Editor | null, script: Op
     });
   }, []);
 
-  return { threads, failed, activeId, setActiveId, apply };
+  /** The thread that somebody has just asked for. The panel brings it into view, also when it is the active one already. */
+  const [wanted, setWanted] = useState<string | null>(null);
+  const show = useCallback((id: string) => {
+    setActiveId(id);
+    setWanted(id);
+  }, []);
+  const seen = useCallback(() => setWanted(null), []);
+
+  return { threads, failed, activeId, setActiveId, wanted, show, seen, reload, apply };
 }

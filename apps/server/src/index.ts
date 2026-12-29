@@ -1,6 +1,6 @@
 import { buildApp } from './app';
 import { bootstrapOwner } from './bootstrap';
-import { loadConfig } from './config';
+import { loadConfig, refuseToStart, SettingsError } from './config';
 import { prepareDatabase } from './convert';
 import { createDb } from './db';
 import { LiveScripts } from './live';
@@ -21,7 +21,9 @@ for (let attempt = 1; ; attempt++) {
   }
 }
 
-await prepareDatabase(db, console.log);
+await prepareDatabase(db, console.log).catch((err: unknown) => {
+  throw err instanceof SettingsError ? refuseToStart(err) : err;
+});
 
 const live = new LiveScripts(db);
 const app = await buildApp({ config, db, mailer: createMailer(config, (m) => app.log.info(m)), rateLimit: true, live });

@@ -5,6 +5,8 @@ import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import path from 'node:path';
+import { placeOf } from './auth/attempts';
+import { Door } from './auth/door';
 import type { Config } from './config';
 import type { Db } from './db';
 import { badRequest, HttpError, notFound, sendError } from './errors';
@@ -12,13 +14,16 @@ import { protectiveHeaders } from './headers';
 import type { LiveScripts } from './live';
 import type { Mailer } from './mail';
 import { isService, refuseOtherSites, requireUser, setupAuth } from './plugins/auth';
+import { Post } from './post';
+import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
 import { commentRoutes } from './routes/comments';
+import { peopleRoutes } from './routes/people';
 import { projectRoutes } from './routes/projects';
 import { snapshotRoutes } from './routes/snapshots';
 import { statusRoutes } from './routes/status';
 
-export interface AppContext {
+export interface AppParts {
   config: Config;
   db: Db;
   mailer: Mailer;
@@ -28,18 +33,30 @@ export interface AppContext {
   live: LiveScripts;
 }
 
+export interface AppContext extends Omit<AppParts, 'mailer'> {
+  /** Sends emails, and says what became of them. */
+  post: Post;
+  /** Checks passwords. */
+  door: Door;
+}
+
 /** The longest message a browser may send at once. A long script that was written without a connection is far shorter. */
 const MAX_MESSAGE = 32 * 1024 * 1024;
 /** How long pages have to answer the server's goodbye when it stops, and how long the last answers may take. */
 const GOODBYE_MS = 500;
 const LAST_ANSWERS_MS = 2_000;
 
-/** What the log says about a request. In a link to an invitation or a new password the last part is a key, which must not be kept. */
-const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: url.replace(/(\/(?:invites?|reset-password)\/)[^/?#]+/g, '$1…'), remoteAddress: ip });
+/** What the log says about a request. In a link to an invitation, to a new password or to confirm an address the last part is a key, which must not be kept. */
+const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: url.replace(/(\/(?:invites?|reset-password|confirm-email)\/)[^/?#]+/g, '$1…'), remoteAddress: ip });
+
+const REFUSED: Record<number, string> = {
+  413: 'This is too large to be sent at once.',
+  429: 'There have been too many requests from your connection. Wait a minute and try again.',
+};
 
 /** `log`: where to write the log instead of to the terminal; null = nowhere. */
-export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: string): void } | null } = {}): Promise<FastifyInstance> {
-  const dev = ctx.config.NODE_ENV === 'development';
+export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: { write(line: string): void } | null } = {}): Promise<FastifyInstance> {
+  const dev = parts.config.NODE_ENV === 'development';
   const app = Fastify({
     logger: log !== null && {
       level: 'info',
@@ -52,6 +69,9 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
     return503OnClosing: false,
   });
 
+  const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config) };
+  app.addHook('onClose', () => ctx.post.settled());
+
   const headers = protectiveHeaders(ctx.config.APP_ORIGIN);
   app.addHook('onRequest', async (_request, reply) => void reply.headers(headers));
   await app.register(cookie, { secret: ctx.config.SESSION_SECRET });
@@ -63,16 +83,16 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
       timeWindow: '1 minute',
       // A whole office can have one address. The files of the app are more than half of what it asks for, and cost nothing.
       allowList: (request) => !isService(request),
+      keyGenerator: (request) => placeOf(request.ip),
     });
   }
   setupAuth(app, { config: ctx.config, db: ctx.db });
 
   app.setErrorHandler((err: unknown, _request, reply) => {
     if (err instanceof HttpError) return sendError(reply, err);
-    const e = err as { statusCode?: number; code?: string; message?: string };
-    if (e.statusCode && e.statusCode < 500) {
-      return reply.code(e.statusCode).send({ error: { code: e.code ?? 'error', message: e.message ?? 'Request failed.' } });
-    }
+    const e = err as { statusCode?: number; code?: string };
+    // Fastify itself did not take it. Its own words are for programmers.
+    if (e.statusCode && e.statusCode < 500) return sendError(reply, new HttpError(e.statusCode, e.code ?? 'error', REFUSED[e.statusCode] ?? 'This request is not one that Writers Room knows. Load the page again.'));
     // A zero byte, which Postgres has no room for in a text.
     if (e.code === '22021' || e.code === '22P05') return sendError(reply, badRequest('This text has a character in it that cannot be stored.'));
     app.log.error(err);
@@ -102,6 +122,8 @@ export async function buildApp(ctx: AppContext, { log }: { log?: { write(line: s
       });
       await statusRoutes(api, ctx);
       await authRoutes(api, ctx);
+      await accountRoutes(api, ctx);
+      await api.register((people) => peopleRoutes(people, ctx));
       await projectRoutes(api, ctx);
       await commentRoutes(api, ctx);
       await snapshotRoutes(api, ctx);

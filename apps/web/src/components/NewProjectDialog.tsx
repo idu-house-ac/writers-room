@@ -38,7 +38,7 @@ export function NewProjectDialog({ onClose, onCreated }: { onClose: () => void; 
               </option>
             ))}
           </select>
-          <p className="small faint">You will be the project's Owner. Invite collaborators from the Share dialog afterwards.</p>
+          <p className="small faint">You will be its Owner. Invite the others with Share afterwards.</p>
         </div>
         {error && <p className="error" role="alert">{error}</p>}
         <div className="row" style={{ justifyContent: 'flex-end' }}>

@@ -217,7 +217,12 @@ describe('comments whose words are gone', () => {
     await page.stored(2);
     page.close();
     await everybodyLeft();
-    await until('the comments have been looked after', async () => (await threads()).find(({ id }) => id === long.id)!.anchorStart !== long.anchorStart);
+    // They are moved one after the other, and one of them not at all.
+    await until('the comments have been looked after', async () => {
+      const now = await threads();
+      return [long, short].every((thread) => now.find(({ id }) => id === thread.id)!.anchorStart !== thread.anchorStart);
+    });
+    await wait(100);
     const again = await openPage(ctx, owner.cookie, project);
     const now = Object.fromEntries((await threads()).map(({ id, anchorStart, anchorEnd }) => [id, { anchorStart, anchorEnd }]));
     const { quotedText: _a, ...coffee } = again.anchors(4, 5, 17);

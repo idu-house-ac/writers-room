@@ -57,6 +57,13 @@ it('says what became of an invitation', () => {
     'Writers Room does not send emails yet. Send this link to a@x.org yourself. How to switch emails on is in the guide for the server, under \u201cSending emails\u201d. Ada has an account with this address already, and also finds the invitation under the bell.',
   );
   expect(inviteAnswer('sent', 'a@x.org', { name: 'Ada', emailConfirmed: false }, false)).toContain('under the bell, once they have confirmed their address.');
+  // Whoever has invited somebody must not wait for an email that never went out, and always has the link.
+  expect(inviteAnswer('failed', 'a@x.org', null, false)).toBe('The email could not be sent. Send a@x.org this link yourself.');
+  expect(inviteAnswer('refused', 'a@x.org', null, false)).toBe('The mail server knows of no mailbox a@x.org. Look for a typing mistake. If the address is right, send them this link.');
+  // True for both limits: the one for each person who invites and the one for each address.
+  expect(inviteAnswer('limit', 'a@x.org', null, false)).toBe(
+    'This email was not sent, because too many invitations have gone out today, from you or to this address. That keeps others from sending junk with this server. Send a@x.org this link yourself.',
+  );
 });
 
 it('counts and lists people', () => {
@@ -80,6 +87,11 @@ describe('the bell', () => {
     expect(newsLine(news('joined', { role: 'writer' }))).toBe('Ben joined Night Shift as a Writer');
     expect(newsLine(news('joined', { role: 'reader', otherAddress: true, email: 'b@x.org' }))).toBe('Ben joined Night Shift as a Reader, with another address than the one you invited (b@x.org)');
     expect(newsLine(news('joined', { role: 'writer', unconfirmed: true }))).toBe('Ben joined Night Shift as a Writer, through a link that was passed on by hand');
+  });
+
+  it('says why somebody cannot get a new password alone', () => {
+    expect(newsLine(news('stuck', { email: 'b@x.org' }))).toBe('Ben cannot get a new password alone, because b@x.org is not confirmed. You can make a link for them');
+    expect(newsLine(news('stuck'))).toBe('Ben cannot get a new password alone, because the email could not be sent. You can make a link for them');
   });
 
   it('leads to what it is about', () => {

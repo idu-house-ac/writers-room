@@ -1,5 +1,6 @@
 // The words around roles, members and invitations. What is allowed, the server decides.
 import { can, ROLE_DESCRIPTIONS, ROLE_LABELS, type InviteSummary, type MailResult, type MemberSummary, type Role } from '@writers-room/shared';
+import { ApiError } from '../api';
 
 /** The roles that an invitation can have. An Owner is made afterwards. */
 export const INVITED_AS = ['writer', 'commenter', 'reader'] as const satisfies readonly Role[];
@@ -57,6 +58,10 @@ export function archiveQuestion(members: number): string {
   return `It leaves the lists of all ${members} members, and they are told. Everybody ${back}`;
 }
 
+/** The answer to a question about a project itself, when somebody has been removed from it. */
+export const notInIt = (err: unknown): boolean => err instanceof ApiError && err.status === 404;
+export const NOT_IN_IT = 'You are not in this project any more.';
+
 /** What became of an invitation, and what to do with its link. */
 export function inviteAnswer(mail: MailResult, email: string, account: InviteSummary['account'], iAmAdmin: boolean): string {
   const said: Record<MailResult, string> = {
@@ -64,7 +69,8 @@ export function inviteAnswer(mail: MailResult, email: string, account: InviteSum
     off: `Writers Room does not send emails yet. Send this link to ${email} yourself.${iAmAdmin ? ' How to switch emails on is in the guide for the server, under \u201cSending emails\u201d.' : ''}`,
     failed: `The email could not be sent. Send ${email} this link yourself.`,
     refused: `The mail server knows of no mailbox ${email}. Look for a typing mistake. If the address is right, send them this link.`,
-    limit: `You have invited many people today, so no more emails go out until tomorrow. That keeps others from sending junk with this server. Send ${email} this link yourself.`,
+    // There is a limit for whoever invites and one for each address.
+    limit: `This email was not sent, because too many invitations have gone out today, from you or to this address. That keeps others from sending junk with this server. Send ${email} this link yourself.`,
   };
   if (!account) return said[mail];
   // Without emails nobody can confirm an address, and nobody is asked to.

@@ -40,7 +40,7 @@ export function newsLine({ type, payload }: Notification): string {
     case 'password_link':
       return `${who} made a link with which you can choose a new password`;
     case 'stuck':
-      return `${who} cannot get a new password alone${payload.email ? `, because ${payload.email} is not confirmed` : ''}. You can make a link for them`;
+      return `${who} cannot get a new password alone, because ${payload.email ? `${payload.email} is not confirmed` : 'the email could not be sent'}. You can make a link for them`;
     case 'kept':
       return `${who} still had ${project}, which was missing on the server. It is a project again`;
     default:

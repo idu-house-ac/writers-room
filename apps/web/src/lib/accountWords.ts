@@ -32,7 +32,7 @@ export function confirmAnswer(mail: MailResult, email: string): Answer {
     case 'refused':
       return { ok: false, text: `There does not seem to be a mailbox with the address ${email}. Is it spelled correctly?` };
     case 'limit':
-      return { ok: false, text: `Several emails have gone to ${email} in the last hour. Look for them first, also in the folder for spam, or try again later.` };
+      return { ok: false, text: `Too many of these emails have gone out today, from you or to ${email}. Look for them first, also in the folder for spam, or try again tomorrow.` };
   }
 }
 

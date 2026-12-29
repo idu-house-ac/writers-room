@@ -99,6 +99,12 @@ describe('what an administrator reads before a change', () => {
   });
 });
 
+it('the limit for emails that confirm an address is explained with what is true for both: for one person and for one address', () => {
+  expect(confirmAnswer('limit', 'ben@example.com').text).toBe(
+    'Too many of these emails have gone out today, from you or to ben@example.com. Look for them first, also in the folder for spam, or try again tomorrow.',
+  );
+});
+
 it('only an email that has gone out counts as good news', () => {
   expect((['sent', 'off', 'failed', 'refused', 'limit'] as const).filter((mail) => confirmAnswer(mail, 'ben@example.com').ok)).toEqual(['sent']);
 });

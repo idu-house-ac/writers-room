@@ -7,7 +7,7 @@
 /* Here something is read out later on. As long as it is empty it takes no room. */
 .said:empty { position: absolute; }
 .btn-wrap { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; text-align: center; }
-.link { padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; }
+.link { padding: 0; border: 0; background: none; color: var(--link); cursor: pointer; }
 .link:hover { text-decoration: underline; }
 .plain-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 /* It is shown so that people see it and browsers save it, but it is not for changing. */
@@ -36,7 +36,7 @@
 .account-page .input.grow { flex-basis: 200px; }
 .person-who { flex: 1 1 260px; align-items: flex-start; gap: 12px; }
 .person-standing { width: 160px; flex: none; }
-.person-box { padding: 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); }
+.person-box { padding: 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); overflow-wrap: anywhere; }
 .link-field { flex: 1 1 200px; font-size: 13px; }
 .to-check { border-color: var(--accent); }
 

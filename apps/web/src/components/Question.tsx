@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { focusAgain } from '../lib/focus';
 
 /** Asks in place before something is done that others notice, or that cannot be taken back by whoever does it. */
 export function Question(props: {
@@ -21,9 +22,7 @@ export function Question(props: {
     // On the harmless button: whoever holds down Enter must not say yes by accident.
     if (!keepFocus) no.current?.focus();
     box.current?.scrollIntoView({ block: 'nearest' });
-    return () => {
-      if (before instanceof HTMLElement && before.isConnected && (document.activeElement ?? document.body) === document.body) before.focus();
-    };
+    return () => focusAgain(before);
   }, [keepFocus, before]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return;

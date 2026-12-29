@@ -110,17 +110,16 @@ export function Invitations({ onJoined }: { onJoined?: (projectId: string) => vo
               {error.text}
             </p>
           )}
-          {refusing === invitation.id ? (
+          <div className="row">
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void answer(invitation, true)}>
+              Join
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setRefusing(invitation.id)}>
+              No thanks
+            </button>
+          </div>
+          {refusing === invitation.id && (
             <Question text={`${invitation.invitedBy.name} is told that you said no.`} yes="Say no" busy={busy} onYes={() => void answer(invitation, false)} onNo={() => setRefusing(null)} />
-          ) : (
-            <div className="row">
-              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void answer(invitation, true)}>
-                Join
-              </button>
-              <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setRefusing(invitation.id)}>
-                No thanks
-              </button>
-            </div>
           )}
         </div>
       ))}

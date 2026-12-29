@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { focusAgain } from '../lib/focus';
+
+/** What Tab stops at. */
+const STOPS = ['a[href]', 'button', 'input', 'select', 'textarea', '[tabindex="0"]'].map((what) => `${what}:not(:disabled)`).join();
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean | 'xl' }) {
   const box = useRef<HTMLDivElement>(null);
@@ -13,14 +17,18 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
 
   // The keyboard goes into the window, and back to where it was afterwards.
   useEffect(() => {
-    if (!box.current?.contains(document.activeElement)) box.current?.focus();
-    return () => {
-      if (before instanceof HTMLElement && before.isConnected && (document.activeElement ?? document.body) === document.body) before.focus();
-    };
+    // A window that this one takes over from, such as the one that says "Loading", has just put it back.
+    const back = document.activeElement;
+    if (!box.current?.contains(back)) box.current?.focus();
+    return () => focusAgain(before, back);
   }, [before]);
+
+  /** In front of the window and behind it. Whoever gets there with Tab goes round to its other end, and not to the page that it covers. */
+  const edge = (other: 0 | -1) => <span className="sr-only" tabIndex={0} onFocus={() => [...box.current!.querySelectorAll<HTMLElement>(STOPS)].at(other)?.focus()} />;
 
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      {edge(-1)}
       <div
         className={`card dialog${wide === 'xl' ? ' dialog-xl' : ''}`}
         role="dialog"
@@ -38,6 +46,7 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
         </div>
         {children}
       </div>
+      {edge(0)}
     </div>
   );
 }

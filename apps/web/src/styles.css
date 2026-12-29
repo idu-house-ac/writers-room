@@ -11,6 +11,8 @@
   --accent: #e0b04a;
   --accent-hover: #ebc06a;
   --accent-ink: #1a1408;
+  /* The accent as text, in links and badges */
+  --link: var(--accent);
   --danger: #e0634a;
   --ok: #4fc48b;
   --paper: #fbf8f1;
@@ -38,7 +40,7 @@ h1, h2, h3 { font-family: var(--font-heading); font-weight: 600; letter-spacing:
 h1 { font-size: 26px; }
 h2 { font-size: 18px; }
 h3 { font-size: 15px; }
-a { color: var(--accent); text-decoration: none; }
+a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 p { margin: 0; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -104,7 +106,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* Badges and avatars */
 .badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; background: var(--surface-3); color: var(--muted); text-transform: uppercase; }
-.badge-accent { background: rgba(224, 176, 74, 0.15); color: var(--accent); }
+.badge-accent { background: rgba(224, 176, 74, 0.15); color: var(--link); }
 .badge-live { background: rgba(79, 196, 139, 0.15); color: var(--ok); }
 .avatar { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700; color: #121110; flex: none; border: 2px solid var(--surface); }
 .avatar-lg { width: 36px; height: 36px; font-size: 13px; }
@@ -155,8 +157,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* Dialog */
 .dialog-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); display: grid; place-items: center; padding: 20px; z-index: 50; }
-.dialog { width: 100%; max-width: 560px; max-height: calc(100vh - 40px); overflow: auto; padding: 22px 24px 24px; box-shadow: var(--shadow); outline: none; }
+.dialog { width: 100%; max-width: 560px; max-height: calc(100vh - 40px); overflow: auto; padding: 22px 24px 24px; box-shadow: var(--shadow); outline: none; overflow-wrap: anywhere; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+/* However long the title is, the window can be closed. */
+.dialog-head h2 { min-width: 0; }
+.dialog-head .btn { flex: none; }
 
 /* Members list */
 .member { border-top: 1px solid var(--border); }
@@ -165,7 +170,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .member-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
 
 /* Invitations for whoever is signed in, on a page and under the bell */
-.invitations { display: grid; gap: 8px; }
+.invitations { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .invitation { display: grid; gap: 10px; padding: 12px; border-radius: 8px; border: 1px solid var(--accent); background: var(--surface); }
 .menu .invitations { margin: 0 4px 8px; }
 .menu .invitation { font-size: 13.5px; }
@@ -189,6 +194,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
   --accent: #c8952e;
   --accent-hover: #b4841f;
   --accent-ink: #1a1408;
+  --link: #83590f;
+  --danger: #b83a22;
+  --ok: #176640;
   --paper: #ffffff;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
 }

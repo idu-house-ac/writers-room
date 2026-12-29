@@ -376,7 +376,9 @@ part 'What an update that was cut off must not go back over'
 # goes_back: would the prepared database become live, or has somebody done something since? "written", or nothing if it is live.
 goes_back() { with_functions "backup_tool note restore.sh go-live $PREPARED unless-written; echo \${TOLD[refused]:-}"; }
 sql "insert into invites (email, project_id, role, token_hash, invited_by, expires_at) select 'asked@example.com', p.id, 'reader', 'y', u.id, now() + interval '7 days' from projects p, users u limit 1"
-SOMEBODY=$(sql "select '''' || id || '''' from users where standing = 'admin' limit 1")
+# The stand-in for the app makes nobody an administrator.
+SOMEBODY=$(sql "select '''' || id || '''' from users order by created_at, email limit 1")
+sql "update users set standing = 'admin' where id = $SOMEBODY"
 COUNT=$(databases before)
 for from in 'the same version' 'the version before the accounts'; do
   # The columns that came with migration 007, and what they say about everybody.

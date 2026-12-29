@@ -129,7 +129,7 @@ function CannotOpen({ id, why, left, onTryAgain }: { id: string; why: ReactNode;
 
 /** For somebody who was sent the address of a script instead of an invitation. */
 function NoWayIn({ id }: { id: string }) {
-  const { user } = useAuth();
+  const { user, signOut } = useAuth();
   const field = useRef<HTMLTextAreaElement>(null);
   const [copied, setCopied] = useState(false);
   const request = `Please invite me to this script in Writers Room: ${location.origin}/projects/${id}\nMy address there is ${user?.email}. Open the script, click Share, and invite exactly this address.`;
@@ -151,6 +151,12 @@ function NoWayIn({ id }: { id: string }) {
           </span>
         )}
       </div>
+      <p>If you have another account, use that one. After signing in you come to this script.</p>
+      <div className="row">
+        <button className="btn btn-sm" onClick={() => void signOut({ from: `/projects/${id}` })}>
+          Use another account
+        </button>
+      </div>
     </section>
   );
 }
@@ -169,7 +175,7 @@ function OpenProject(props: {
   const { project, script, onProject, notices, onNotices } = props;
   const { user } = useAuth();
   const navigate = useNavigate();
-  const { refusal } = useSyncExternalStore(script.subscribe, script.getState);
+  const { refusal, status } = useSyncExternalStore(script.subscribe, script.getState);
   const reopen = useRef(props.onReopen);
   reopen.current = props.onReopen;
   const tell = useCallback((notice: Notice) => onNotices((list) => [...list, notice]), [onNotices]);
@@ -183,6 +189,14 @@ function OpenProject(props: {
     loadProject(project.id).then((p) => turn === asked.current && onProject(() => p), console.error);
   }, [project.id, onProject]);
   useEffect(() => script.onLive((message) => message.type === 'project' && refresh()), [script, refresh]);
+  /** While there was no connection, nobody could tell this page. */
+  const wasAway = useRef(false);
+  useEffect(() => {
+    if (status === 'offline') wasAway.current = true;
+    if (!wasAway.current || (status !== 'saved' && status !== 'readonly')) return;
+    wasAway.current = false;
+    refresh();
+  }, [status, refresh]);
 
   // Nobody goes away from here without a word while there is something that neither the server nor this browser has.
   useEffect(() => {
@@ -262,7 +276,8 @@ function OpenProject(props: {
       <main className="page" style={{ maxWidth: 720 }}>
         <h1>{project.title}</h1>
         <p className="notice" role="alert" style={{ margin: '12px 0' }}>
-          {refusal === 'no-access' ? 'You are no longer a member of this project, so it is closed.' : `Your account was closed, so the script is closed too. If you think that is a mistake, ask ${owners.length ? listOf(owners, true) : 'whoever invited you'}.`}
+          {refusal === 'no-access' ? 'You are no longer a member of this project, so it is closed.' : 'Your account was closed, so the script is closed too.'}
+          {` If you think that is a mistake, ask ${owners.length ? listOf(owners, true) : 'whoever invited you'}.`}
           {words && ' These last words of yours may not be in the script. Copy them if you want to keep them.'}
         </p>
         {words && <Words text={words} onCopied={() => void script.forget()} />}

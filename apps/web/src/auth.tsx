@@ -10,15 +10,15 @@ interface AuthState {
   /** Nobody has said yet who this is; 'away' when the server does not answer. */
   loading: boolean | 'away';
   signIn(email: string, password: string): Promise<CurrentUser>;
-  /** Asks first when words would stay behind, and tells the person when it does not work. False when they are still signed in. */
-  signOut(): Promise<boolean>;
+  /** Asks first when words would stay behind, and tells the person when it does not work. False when they are still signed in. `then`: where to go after signing in as somebody else. */
+  signOut(then?: CameFrom): Promise<boolean>;
   setUser(user: CurrentUser | null): void;
   /** Ask the server who is signed in here now. */
   check(): Promise<void>;
   /** Who was signed in last in this page. */
   last: string | null;
-  /** That person has signed out themselves. The sign-in page then does not lead back to where they were. */
-  left: boolean;
+  /** Not null when that person has signed out themselves. The sign-in page is told this, and does not lead back to where they were. */
+  left: CameFrom | null;
 }
 
 /** What the sign-in page is told. */
@@ -49,7 +49,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // user undefined: not known yet
   const [{ user, last }, setKnown] = useState<{ user: CurrentUser | null | undefined; last: string | null }>({ user: undefined, last: null });
   const [away, setAway] = useState(false);
-  const [left, setLeft] = useState(false);
+  const [left, setLeft] = useState<CameFrom | null>(null);
   const [notSignedOut, setNotSignedOut] = useState(0);
   const [asking, setAsking] = useState<{ behind: Behind; answer: (leave: boolean) => void } | null>(null);
   const unknown = user === undefined;
@@ -65,7 +65,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     turn.current++;
     now.current = next;
     setKnown((known) => ({ user: next, last: next?.id ?? known.last }));
-    if (next) setLeft(false);
+    if (next) setLeft(null);
   }, []);
 
   /** Somebody has signed in, here or in another tab. If it is not the person of this page, they do not go on where that one was. */
@@ -174,7 +174,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const leaving = useRef<Promise<boolean> | null>(null);
-  const signOut = useCallback(() => {
+  const signOut = useCallback((then: CameFrom = {}) => {
     const leave = async () => {
       const ask = (behind: Behind) => new Promise<boolean>((answer) => setAsking({ behind, answer })).finally(() => setAsking(null));
       const clearUp = now.current ? await readyToLeave(now.current.id, ask) : async () => undefined;
@@ -188,7 +188,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void clearUp();
       setNotSignedOut(0);
       setUser(null);
-      setLeft(true);
+      setLeft(then);
       return true;
     };
     return (leaving.current ??= leave().finally(() => (leaving.current = null)));
@@ -244,7 +244,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   const { user, loading, last, left } = useAuth();
   const location = useLocation();
   if (loading) return <Waiting away={loading === 'away'} />;
-  if (!user) return <Navigate to="/sign-in" replace state={left ? null : ({ from: location.pathname + location.search, of: last } satisfies CameFrom)} />;
+  if (!user) return <Navigate to="/sign-in" replace state={left ?? ({ from: location.pathname + location.search, of: last } satisfies CameFrom)} />;
   // Nothing of what one person sees stays when another one signs in.
   return <Fragment key={user.id}>{children}</Fragment>;
 }

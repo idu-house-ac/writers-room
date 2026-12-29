@@ -5,7 +5,8 @@ test('somebody who is removed loses the open script at once', async ({ room }) =
   const { project, olive, ben } = await room();
   await olive.page.getByRole('button', { name: 'Share' }).click();
   await remove(olive.page, 'Ben');
-  await expect(ben.page.getByRole('alert')).toContainText('You are no longer a member of this project');
+  const { user } = (await (await olive.page.request.get('/api/auth/me')).json()) as { user: { name: string } };
+  await expect(ben.page.getByRole('alert')).toHaveText(`You are no longer a member of this project, so it is closed. If you think that is a mistake, ask ${user.name}.`);
   await expect(ben.paper).toHaveCount(0);
   // The door stays shut.
   const received: number[] = [];
@@ -29,6 +30,22 @@ test('a writer who becomes a reader goes on reading, and can no longer write', a
   const expected = SCRIPT.map((line) => (line.startsWith('action: Unpacked') ? `${line} The kettle clicks.` : line));
   await ben.reads(expected);
   await olive.reads(expected);
+});
+
+test('a comment that somebody was writing when they became a reader can still be copied', async ({ room }) => {
+  const { olive, ben } = await room();
+  const panel = ben.page.getByRole('complementary', { name: 'Comments' });
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  await ben.select('Twelve');
+  await ben.page.getByRole('button', { name: 'Comment', exact: true }).last().click();
+  await panel.getByLabel('Comment', { exact: true }).fill('Why twelve?');
+  await giveRole(olive.page, 'Ben', 'reader');
+  await expect(panel).toContainText('You can no longer comment here. Copy this if you want to keep it.');
+  await expect(panel.getByLabel('Your last words')).toHaveValue('Why twelve?');
+  await expect(panel).toContainText('No open comments.');
+  await expect(panel.getByRole('button', { name: 'Comment', exact: true })).toHaveCount(0);
+  await giveRole(olive.page, 'Ben', 'commenter');
+  await expect(panel.getByLabel('Comment', { exact: true })).toHaveValue('Why twelve?');
 });
 
 test('somebody who becomes a reader while offline sees the script as it is, and their last words go in once they may write again', async ({ room }) => {
@@ -192,6 +209,21 @@ test('somebody who could not be signed out is told so', async ({ arrive }) => {
   await page.getByRole('menuitem', { name: 'Sign out' }).click();
   await expect(page.getByRole('alert')).toContainText('You are still signed in');
   await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+});
+
+test('title and members are up to date again when the connection is back', async ({ room, newcomer }) => {
+  const { project, olive, ben } = await room({ prepare: (page, person) => (person === BEN ? page.cutable() : Promise.resolve()) });
+  await newcomer('Cleo', project);
+  const faces = ben.page.locator('.avatar-stack .avatar');
+  await expect(faces).toHaveCount(3);
+  await ben.disconnect();
+  await expect(ben.status).toHaveText('Offline, changes saved locally');
+  await olive.page.getByRole('button', { name: 'Share' }).click();
+  await remove(olive.page, 'Cleo');
+  await olive.page.request.patch(`/api/projects/${project.id}`, { data: { title: 'Night Bus' } });
+  ben.reconnect();
+  await expect(ben.page.getByRole('heading', { name: 'Night Bus' })).toBeVisible();
+  await expect(faces).toHaveCount(2);
 });
 
 test('words that never reached the server can be copied by somebody who was removed', async ({ room }) => {

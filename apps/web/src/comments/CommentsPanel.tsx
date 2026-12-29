@@ -5,6 +5,7 @@ import { can, getProfile, type CommentThread, type MemberSummary, type ProjectDe
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { Avatar } from '../components/Avatar';
+import { Words } from '../editor/Notices';
 import type { ScriptBinding } from '../editor/sync/binding';
 import { timeAgo } from '../lib/time';
 import { anchorsOf, type Anchors } from './anchors';
@@ -156,6 +157,9 @@ export function CommentsPanel(props: {
       props.onApply(r.thread, t.id);
     });
 
+  /** What somebody was writing when they got a role in which they may not comment. */
+  const unsent = canComment ? [] : [draft && composer.text, reply?.text, editing?.text].filter((text) => text?.trim());
+
   const counts = { open: threads.filter((t) => t.status === 'open').length, resolved: threads.filter((t) => t.status === 'resolved').length };
 
   return (
@@ -182,6 +186,12 @@ export function CommentsPanel(props: {
       {props.failed && <p className="small muted" style={{ padding: '0 12px 8px' }}>Comments could not be loaded just now. Trying again…</p>}
 
       <div className="comments-list">
+        {unsent.length > 0 && (
+          <div className="thread composing">
+            <p className="small">You can no longer comment here. Copy this if you want to keep it.</p>
+            <Words text={unsent.join('\n\n')} />
+          </div>
+        )}
         {draft && canComment && (
           <div className="thread composing">
             <blockquote className="quote">{draft.quotedText || '(selection)'}</blockquote>
@@ -197,7 +207,7 @@ export function CommentsPanel(props: {
           </div>
         )}
 
-        {visible.length === 0 && !draft && !props.failed && (
+        {visible.length === 0 && !(draft && canComment) && !props.failed && (
           <p className="hint">
             {filter === 'open' ? (canComment ? 'No open comments. Select some text and press Comment.' : 'No open comments.') : filter === 'resolved' ? 'Nothing resolved yet.' : 'No comments involve you yet.'}
           </p>
@@ -244,7 +254,7 @@ export function CommentsPanel(props: {
                       </span>
                     )}
                   </div>
-                  {editing?.commentId === c.id ? (
+                  {canComment && editing?.commentId === c.id ? (
                     <div style={{ marginTop: 6 }}>
                       <MentionInput members={project.members} value={editing.text} onChange={(text, mentions) => setEditing({ ...editing, text, mentions })} onSubmit={() => saveEdit(t)} autoFocus />
                       <div className="row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>

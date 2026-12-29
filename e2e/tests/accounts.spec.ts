@@ -345,6 +345,20 @@ test('whoever comes after somebody who has not signed out has a copy of their ow
   await expect(cleo.status).toHaveText('Offline, changes saved locally');
 });
 
+test('whoever is signed in with the wrong one of two accounts comes to the script with the other one', async ({ room, newcomer, arrive }) => {
+  const { project } = await room();
+  const cleo = await newcomer('Cleo', project);
+  const email = await addressIn(cleo.page);
+  const { project: other } = await room();
+  await newcomer('Dan', other);
+  const dan = await arrive('Dan');
+  await dan.page.goto(`/projects/${project.id}`);
+  await dan.page.getByRole('button', { name: 'Use another account' }).click();
+  await signIn(dan.page, email, PASSWORD);
+  await expect(dan.status).toHaveText('Saved');
+  await dan.reads(SCRIPT);
+});
+
 test('whoever is removed finds out why under the bell, and can be invited again', async ({ room, newcomer }) => {
   const { project, olive } = await room();
   const cleo = await newcomer('Cleo', project);

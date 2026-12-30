@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
+import type { EditorState } from '@tiptap/pm/state';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useSearchParams } from 'react-router';
-import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, type CommentThread, type ProjectDetail } from '@writers-room/shared';
+import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, sheets, type CommentThread, type ProjectDetail } from '@writers-room/shared';
 import { useAuth } from '../auth';
 import { AccountMenu } from '../components/AccountMenu';
 import { Avatar } from '../components/Avatar';
@@ -12,14 +13,20 @@ import { ShareDialog } from '../components/ShareDialog';
 import { ownersOf, roleLine } from '../components/sharing';
 import { Toasts, useToasts } from '../components/Toasts';
 import { Wordmark } from '../components/Wordmark';
+import { DownloadDialog } from '../files/DownloadDialog';
 import { pagesText } from '../lib/pages';
 import { applyTheme, loadTheme, type Theme } from '../lib/theme';
+import { usePrintable } from '../sheets/print';
+import { TitleLine } from '../titlePage/TitleLine';
+import { TitlePageDialog } from '../titlePage/TitlePageDialog';
+import { useTitlePage } from '../titlePage/useTitlePage';
 import { baseExtensions } from './elements';
 import { EditorPlugins } from './extensions';
+import { FileMenu } from './FileMenu';
 import { FindBar } from './FindBar';
 import { paginationKey, setViewMode, type ViewMode } from './pagination';
 import { ScreenplayKit } from './ScreenplayKit';
-import type { Notice, OpenScript, ScriptState, SyncStatus } from './collab';
+import type { Notice, OpenScript, SyncStatus } from './collab';
 import { collaborators } from './presence';
 import { PresenceBar } from './PresenceBar';
 import { CommentsPanel } from '../comments/CommentsPanel';
@@ -33,35 +40,18 @@ import { wentBack } from '../history/names';
 import { Ended } from './Ended';
 import { Leaving } from './leaving';
 import { Notices } from './Notices';
+import { PageSetupDialog } from './PageSetupDialog';
 import { showChange } from './place';
 import { Sidebar } from './Sidebar';
 import { keepSteady } from './steady';
 import { SmartType } from './smartType';
+import { savedText, statusText } from './statusText';
 import { Toolbar } from './Toolbar';
 import { useEditorTick } from './useEditorTick';
 import { useProfile } from './useProfile';
 import { docBlocks } from './blocks';
 import { firstZoom } from './zoom';
 import './editor.css';
-
-function statusText({ status, kept, editable }: ScriptState): string {
-  switch (status) {
-    case 'connecting':
-      return 'Connecting…';
-    case 'saving':
-      return 'Saving…';
-    case 'saved':
-      return 'Saved';
-    case 'not-saved':
-      return 'Not saved on the server. Keep this tab open.';
-    case 'offline':
-      return !editable ? 'Offline' : kept ? 'Offline, changes saved locally' : 'Offline. Keep this tab open: this browser keeps no copy.';
-    case 'readonly':
-      return 'Read only';
-    case 'ended':
-      return 'Not connected';
-  }
-}
 
 /** Said when a key press shows nothing. Without it, Undo would seem broken. */
 const NOTHING_TO = {
@@ -80,6 +70,12 @@ const ROOM = { scrollThreshold: { top: 48, bottom: 96, left: 0, right: 0 }, scro
 
 /** So long everybody can read that somebody has gone back to a version, and so long whoever did it can take that back at once. */
 const WENT_BACK_S = { others: 20, mine: 60 };
+
+/** Empty lines are on pages as well. Only a script that has not been begun has none. */
+function pagesOf(state: EditorState): number {
+  const { blocks } = docBlocks(state.doc);
+  return blocks.length > 1 || blocks.some(({ text }) => text.trim()) ? (paginationKey.getState(state)?.result?.pages.length ?? 0) : 0;
+}
 
 /** So many faces fit into the header. Share shows them all. */
 const FACES = 5;
@@ -111,7 +107,11 @@ export function EditorScreen(props: {
   const [findAsked, setFindAsked] = useState(0);
   const findOpen = findAsked > 0;
   const setFindOpen = useCallback((open: boolean) => setFindAsked((n) => (open ? n + 1 : 0)), []);
-  const [sharing, setSharing] = useState(false);
+  /** Which part of the Share window is open. */
+  const [sharing, setSharing] = useState<'people' | 'links' | null>(null);
+  /** The window that was opened from the File menu. */
+  const [fileWindow, setFileWindow] = useState<'title page' | 'page setup' | 'download' | null>(null);
+  const titlePage = useTitlePage(script.script);
   const [theme, setTheme] = useState<Theme>(loadTheme);
   const [following, setFollowing] = useState<number | null>(null);
   const stopFollowing = useCallback(() => setFollowing(null), []);
@@ -220,6 +220,21 @@ export function EditorScreen(props: {
     return () => void (script.undo.onChange = null);
   }, [script, editor]);
 
+  // "Ben has changed the page setup." It is said once the pages are the new ones.
+  const setupBy = useRef<string | null>(null);
+  useEffect(() => script.onLive((message) => void (message.type === 'project' && message.pagesBy && (setupBy.current = message.pagesBy))), [script]);
+  const laidOut = useRef(profile);
+  useEffect(() => {
+    if (laidOut.current === profile || !editor) return;
+    laidOut.current = profile;
+    const by = setupBy.current;
+    setupBy.current = null;
+    const pages = pagesText(pagesOf(editor.state), '');
+    // Whoever has done it only wants to know what came of it.
+    const who = !by ? 'The page setup has been changed.' : by === user?.name ? '' : `${by} has changed the page setup.`;
+    say([who, pages && `The script now has ${pages}.`].filter(Boolean).join(' ') || 'The page setup is saved.');
+  }, [profile, editor, user?.name, say]);
+
   // The address from the bell, ?thread=<id>, opens the comments at that thread. It goes away once that has happened, so the
   // same thread can be asked for again. When comments could not be loaded, this waits until they are there.
   const thread = searchParams.get('thread');
@@ -299,8 +314,13 @@ export function EditorScreen(props: {
 
   const setMode = useCallback(
     (m: ViewMode) => {
-      setModeState(m);
-      if (editor) keepSteady(editor.view, () => editor.view.dispatch(setViewMode(editor.state.tr, m)));
+      // The line above page 1 comes and goes with the pages.
+      const draw = () => flushSync(() => setModeState(m));
+      if (!editor) return draw();
+      keepSteady(editor.view, () => {
+        draw();
+        editor.view.dispatch(setViewMode(editor.state.tr, m));
+      });
     },
     [editor],
   );
@@ -327,7 +347,7 @@ export function EditorScreen(props: {
     else (on ? leaveButton : focusButton).current?.focus();
   };
 
-  const saveText = status === 'saved' ? 'Saved. Writers Room saves while you type.' : statusText(state);
+  const saveText = savedText(state);
   const isOnItsWay = status === 'saving' || status === 'connecting';
   useEffect(() => {
     if (!askedToSave.current || isOnItsWay) return;
@@ -402,12 +422,24 @@ export function EditorScreen(props: {
     };
   }, [following]);
 
-  const pagination = editor ? paginationKey.getState(editor.state)?.result : undefined;
   const blocks = editor ? docBlocks(editor.state.doc).blocks : [];
-  const hasText = blocks.some((b) => b.text.trim() !== '');
-  // Empty lines are on pages as well. Only a script that has not been begun has none.
-  const pageCount = (hasText || blocks.length > 1) && pagination ? pagination.pages.length : 0;
+  const pageCount = editor ? pagesOf(editor.state) : 0;
   const sceneCount = blocks.filter((b) => b.type === 'sceneHeading' && b.text.trim()).length;
+
+  // Whoever prints gets the pages, whatever is on the screen: the toolbar, a window or the draft view. Under the card it is somebody else, perhaps.
+  usePrintable(() => (loaded && !covered ? { profile, sheets: sheets(script.script.read(), profile, { title: project.title, titlePage }).sheets } : null));
+  const closeWindow = useCallback(() => setFileWindow(null), []);
+  const file = (
+    <FileMenu
+      loaded={loaded}
+      onTitlePage={canRename || titlePage ? () => setFileWindow('title page') : null}
+      onPageSetup={canRename ? () => setFileWindow('page setup') : null}
+      onDownload={() => setFileWindow('download')}
+      // The list is gone from the screen by then.
+      onPrint={() => (pageCount || titlePage ? void setTimeout(() => window.print()) : say('There is nothing to print yet.'))}
+      onReadingLink={can(project.myRole, 'manage_members') ? () => setSharing('links') : null}
+    />
+  );
 
   const openThreads = comments.threads.filter((t) => t.status === 'open').length;
   const historyShown = historyOpen && maySeeHistory;
@@ -424,7 +456,7 @@ export function EditorScreen(props: {
    */
   const keepWriting = (e: MouseEvent) => {
     const target = e.target as Element;
-    const isInField = document.activeElement?.matches(':is(.findbar, .comments-panel) :is(input, textarea)') && target.closest('.toolbar, .leave-focus, .project-head > :not([aria-pressed])');
+    const isInField = document.activeElement?.matches(':is(.findbar, .comments-panel) :is(input, textarea)') && target.closest('.toolbar, .leave-focus, .focus-file, .project-head > :not([aria-pressed])');
     if ((editor?.view.hasFocus() || isInField) && target.closest('button, a, summary') && !target.closest('[role=dialog], [draggable=true]')) e.preventDefault();
   };
 
@@ -464,7 +496,7 @@ export function EditorScreen(props: {
             History
           </button>
         )}
-        <button className="btn" onClick={() => setSharing(true)}>
+        <button className="btn" onClick={() => setSharing('people')}>
           Share
         </button>
         <NotificationBell />
@@ -473,6 +505,7 @@ export function EditorScreen(props: {
 
       <div inert={covered}>
         <Toolbar
+          file={file}
           editor={editor}
           undo={script.undo}
           profile={profile}
@@ -496,6 +529,7 @@ export function EditorScreen(props: {
       </div>
 
       <div className="editor-body" inert={covered}>
+        {focus && <div className="focus-file">{file}</div>}
         {focus && (
           <button className="btn btn-sm leave-focus" ref={leaveButton} onClick={(e) => setFocusMode(false, e.detail > 0)} title="Leave focus mode (Esc)">
             Leave focus mode
@@ -516,6 +550,7 @@ export function EditorScreen(props: {
                 {state.slow && <p className="small muted">The server is not answering yet. This page keeps trying, and shows the script as soon as it is there.</p>}
               </div>
             ))}
+          {loaded && mode === 'page' && <TitleLine page={titlePage} title={project.title} canEdit={canEdit} width={`${profile.page.widthIn * zoom}in`} hidden={focus} onOpen={() => setFileWindow('title page')} />}
           <div className="paper-wrap" hidden={!loaded} style={{ ['--zoom' as string]: zoom }}>
             <EditorContent editor={editor} />
           </div>
@@ -555,7 +590,10 @@ export function EditorScreen(props: {
         {followed && <span>Following {followed.name} · scroll or type to stop</span>}
         {loaded && (
           <>
-            <span>{pagesText(pageCount, 'Nothing written yet')}</span>
+            <span>
+              {pagesText(pageCount, 'Nothing written yet')}
+              {pageCount > 0 && titlePage && <span className="and-title"> and a title page</span>}
+            </span>
             <span>
               {sceneCount} {sceneCount === 1 ? 'scene' : 'scenes'}
             </span>
@@ -574,7 +612,10 @@ export function EditorScreen(props: {
       </footer>
 
       {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} comment={unsent.text} />}
-      {sharing && !covered && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} onLeft={props.onLeft} />}
+      {fileWindow === 'title page' && !covered && <TitlePageDialog script={script} title={project.title} profile={profile} onClose={closeWindow} />}
+      {fileWindow === 'page setup' && !covered && canRename && <PageSetupDialog project={project} blocks={blocks} onSaved={(changed) => ((setupBy.current = user?.name ?? null), onProjectChange(changed))} onClose={closeWindow} />}
+      {fileWindow === 'download' && !covered && <DownloadDialog project={project} script={script} version={null} onClose={(done) => (closeWindow(), done && say(done))} onTitlePage={canEdit ? () => setFileWindow('title page') : undefined} />}
+      {sharing && !covered && <ShareDialog project={project} onClose={() => setSharing(null)} onChange={onProjectChange} onLeft={props.onLeft} />}
       <Toasts
         toasts={covered ? [] : can(project.myRole, 'restore_version') ? toasts : toasts.map((toast) => ({ ...toast, button: undefined }))}
         onClose={closeToast}

@@ -38,19 +38,28 @@ export const TITLE_PAGE_LABELS: Record<TitlePageField, string> = {
 
 const withoutHalf = (text: string) => text.replace(/[\uD800-\uDBFF]$/, '');
 
-/**
- * A field as it is stored while somebody types in it: with the space at the end that the next word goes behind, but without
- * control characters and without more than there is room for.
- */
-export function titlePageTyped(field: TitlePageField, value: string): string {
-  // Of a very long text, only the beginning is looked at.
-  const text = value
+/** Without control characters. Of a very long text, only the beginning is looked at. */
+export const titlePageLetters = (value: string): string =>
+  value
     .slice(0, 10_000)
     .replace(/\r\n?|[\u2028\u2029]/g, '\n')
     .replace(/\t/g, ' ')
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g, '');
-  return withoutHalf(text.slice(0, TITLE_PAGE_LIMITS[field].chars));
+
+/**
+ * A field as it is stored while somebody types in it: with the space at the end that the next word goes behind, but without
+ * control characters and without more than there is room for.
+ */
+export const titlePageTyped = (field: TitlePageField, value: string): string => titlePageRoom(field, '', value, Infinity);
+
+/**
+ * As much of what somebody puts into a field as there is room for beside what is in it already: characters, and lines.
+ */
+export function titlePageRoom(field: TitlePageField, beside: string, value: string, lines = TITLE_PAGE_LIMITS[field].lines): string {
+  const text = withoutHalf(titlePageLetters(value).slice(0, Math.max(0, TITLE_PAGE_LIMITS[field].chars - beside.length)));
+  const more = Math.max(0, lines - beside.split('\n').length);
+  return text.split('\n').slice(0, more + 1).join('\n');
 }
 
 /** A field as it goes onto paper, into versions and files, whatever somebody has typed or sent. */

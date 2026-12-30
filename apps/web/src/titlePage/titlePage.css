@@ -1,0 +1,27 @@
+/* The window for the title page: the fields, and beside them the sheet as it goes onto paper. */
+.title-page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: 28px; align-items: start; margin-top: 10px; }
+.title-page.only-sheet { grid-template-columns: minmax(0, 1fr); }
+.title-fields { gap: 12px; }
+.title-fields textarea { display: block; resize: none; }
+/* It grows with what is written, also with lines that are longer than it is wide. Not every browser can do the second. */
+.title-fields textarea { min-height: calc(2lh + 20px); }
+@supports (field-sizing: content) {
+  .title-fields textarea { field-sizing: content; min-height: 0; }
+  .title-fields textarea[rows='3'] { min-height: calc(3lh + 20px); }
+}
+/* The sheet stays in view beside the field that is being filled in. */
+.title-page > :last-child { position: sticky; top: 0; }
+.title-sheet { position: relative; margin: 6px 1px 1px; }
+.title-sheet .sheets { justify-content: start; }
+.title-sheet .sheet { box-shadow: 0 0 0 1px var(--border-strong); }
+.no-title-page { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; color: var(--paper-muted); }
+/* In a narrow window the sheet stands below the fields. */
+@media (max-width: 760px) {
+  .title-page { grid-template-columns: minmax(0, 1fr); }
+  .title-page > :last-child { position: static; }
+}
+/* What is stored, and the way out: always to be seen, however long the window is. */
+.dialog-foot { position: sticky; bottom: -24px; display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin: 16px -24px -24px; padding: 12px 24px 16px; background: var(--surface); border-top: 1px solid var(--border); }
+
+.title-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; margin: 0 auto 8px; color: var(--muted); }
+.title-line .btn { flex: none; padding-block: 3px; }

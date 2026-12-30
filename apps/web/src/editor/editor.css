@@ -9,6 +9,10 @@
 /* The way out has a row of its own above the script, so that it lies over nothing. Find and messages are above it, comments and history beside it. */
 .leave-focus { grid-area: 1 / 1; justify-self: end; z-index: 1; margin: 10px 24px; opacity: 0.6; }
 .leave-focus:is(:hover, :focus-visible) { opacity: 1; }
+/* The menu for the script as a whole is at the other end of it, over the left margin of the largest page. */
+.focus-file { grid-area: 1 / 1; justify-self: start; z-index: 26; margin: 10px 24px; }
+.focus-file .menu-trigger { padding: 5px 10px; font-size: 13px; border-color: var(--border-strong); background: var(--surface-2); color: var(--text); opacity: 0.6; }
+.focus-file .menu-trigger:is(:hover, :focus-visible, [aria-expanded='true']) { opacity: 1; }
 .editor-screen.focus-mode .editor-body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
 .editor-screen.focus-mode .paper-scroll { grid-area: 2 / 1; padding-top: 12px; }
 .editor-screen.focus-mode .comments-panel { grid-area: 1 / 2 / 3; }
@@ -49,10 +53,12 @@
 .toolbar .sep { width: 1px; height: 22px; background: var(--border-strong); margin: 0 4px; }
 .toolbar .limits { padding: 5px 8px 5px 0; color: var(--muted); }
 .toolbar .menu-trigger { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); padding: 5px 10px; font-size: 13px; }
-.toolbar .menu { left: 0; right: auto; }
-.toolbar .menu [role='menuitemradio'] { display: flex; justify-content: space-between; gap: 24px; white-space: nowrap; }
+.toolbar .menu, .focus-file .menu { left: 0; right: auto; }
+:is(.toolbar, .focus-file) .menu [role^='menuitem'] { display: flex; justify-content: space-between; gap: 24px; white-space: nowrap; }
 .toolbar .menu [aria-checked='true'] { background: var(--surface-3); font-weight: 600; }
-.toolbar .menu kbd { font: inherit; font-weight: 400; color: var(--muted); }
+:is(.toolbar, .focus-file) .menu kbd { font: inherit; font-weight: 400; color: var(--muted); }
+.menu [role^='menuitem'] .small { display: block; }
+.menu-line { height: 1px; margin: 4px 6px; background: var(--border-strong); }
 .element-picker { display: inline-flex; justify-content: space-between; gap: 10px; min-width: 128px; }
 .mark-bold { font-weight: 700; }
 .mark-italic { font-style: italic; }
@@ -259,7 +265,7 @@ button.quote:hover { color: var(--text); }
   /* Below the way out. */
   .editor-screen.focus-mode .comments-panel { grid-area: 2 / 1; }
   .paper-scroll { padding: 12px 12px 80px; }
-  .statusbar .keys { display: none; }
+  .statusbar :is(.keys, .and-title) { display: none; }
   .statusbar { gap: 12px; }
   /* Below the whole head, wherever the button has gone to, and above the comments. */
   .project-head { position: relative; }

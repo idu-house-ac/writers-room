@@ -4,14 +4,16 @@ import { focusAgain } from '../lib/focus';
 /** What Tab stops at. */
 const STOPS = ['a[href]', 'button', 'input', 'select', 'textarea', '[tabindex="0"]'].map((what) => `${what}:not(:disabled)`).join();
 
-export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean | 'xl' }) {
+/** `wide`: 680 px, so many pixels, or as wide as the window ("xl"). */
+export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean | 'xl' | number }) {
   const box = useRef<HTMLDivElement>(null);
   const heading = useId();
   const [before] = useState(() => document.activeElement);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Another window can lie over this one: the question before leaving. It is gone by the time this one hears of the same key.
-      if (e.key !== 'Escape' || [...document.querySelectorAll('.dialog')].at(-1) !== box.current) return;
+      // While a word is being composed, Esc is about that word.
+      if (e.key !== 'Escape' || e.isComposing || [...document.querySelectorAll('.dialog')].at(-1) !== box.current) return;
       e.stopImmediatePropagation();
       onClose();
     };
@@ -48,7 +50,7 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
         aria-labelledby={heading}
         ref={box}
         tabIndex={-1}
-        style={wide === true ? { maxWidth: 680 } : undefined}
+        style={wide && wide !== 'xl' ? { maxWidth: wide === true ? 680 : wide } : undefined}
       >
         <div className="dialog-head">
           <h2 id={heading}>{title}</h2>

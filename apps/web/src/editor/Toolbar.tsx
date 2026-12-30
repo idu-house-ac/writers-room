@@ -1,4 +1,4 @@
-import type { MouseEvent, RefObject } from 'react';
+import type { MouseEvent, ReactNode, RefObject } from 'react';
 import type { Editor } from '@tiptap/core';
 import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { Menu } from '../components/Menu';
@@ -11,6 +11,8 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigat
 export const MOD = isMac ? '⌘' : 'Ctrl';
 
 export function Toolbar(props: {
+  /** The menu for the script as a whole. */
+  file: ReactNode;
   editor: Editor | null;
   undo: ScriptUndo;
   profile: FormatProfile;
@@ -61,6 +63,8 @@ export function Toolbar(props: {
   };
   return (
     <div className="toolbar" role="toolbar" aria-label="Editor toolbar">
+      {props.file}
+      <span className="sep" />
       {props.limits ? (
         <p className="small limits">{props.limits}</p>
       ) : (

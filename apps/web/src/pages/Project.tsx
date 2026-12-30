@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { can, ROLE_LABELS, type ProjectDetail, type Role } from '@writers-room/shared';
 import { api, ApiError, errorMessage } from '../api';
 import { OTHER_PERSON, useAuth, useSignInEnds } from '../auth';
+import { AskBeforeLeaving } from '../comments/AskBeforeLeaving';
 import { copyText } from '../components/copy';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { Invitations } from '../components/Invitations';
@@ -215,9 +216,9 @@ function OpenProject(props: {
     };
   }, [script]);
 
-  /** This person has left the project. When there are words that the server does not have, this page shows them as soon as it is refused. */
+  /** This person has left the project. When there are words that the server does not have, also in a comment, this page shows them as soon as it is refused. */
   const onLeft = useCallback(async () => {
-    if (script.unsaved) return;
+    if (script.unsaved || halfWritten.current) return;
     await script.forget();
     navigate('/');
   }, [script, navigate]);
@@ -303,16 +304,18 @@ function OpenProject(props: {
     );
   }
   return (
-    <ErrorBoundary text="Something on this page stopped working. The script itself is not affected.">
-      <EditorScreen
-        project={project}
-        script={script}
-        onProjectChange={(p) => onProject(() => p)}
-        onLeft={onLeft}
-        halfWritten={halfWritten}
-        notices={notices}
-        onNoticeClose={(notice) => onNotices((list) => list.filter((n) => n !== notice))}
-      />
-    </ErrorBoundary>
+    <AskBeforeLeaving halfWritten={halfWritten}>
+      <ErrorBoundary text="Something on this page stopped working. The script itself is not affected.">
+        <EditorScreen
+          project={project}
+          script={script}
+          onProjectChange={(p) => onProject(() => p)}
+          onLeft={onLeft}
+          halfWritten={halfWritten}
+          notices={notices}
+          onNoticeClose={(notice) => onNotices((list) => list.filter((n) => n !== notice))}
+        />
+      </ErrorBoundary>
+    </AskBeforeLeaving>
   );
 }

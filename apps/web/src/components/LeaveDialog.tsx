@@ -1,10 +1,12 @@
+import { Words } from '../editor/Notices';
 import type { Behind } from '../lib/signOut';
 import { Dialog } from './Dialog';
 
-/** Asked before somebody signs out while the server does not have all their words. */
-export function LeaveDialog({ behind: { titles, inPage }, onAnswer }: { behind: Behind; onAnswer: (leave: boolean) => void }) {
+/** Asked before somebody signs out while the server does not have all their words, or goes to another page over a half-written comment. */
+export function LeaveDialog({ behind: { titles, inPage, comment }, signsOut = true, onAnswer }: { behind: Behind; signsOut?: boolean; onAnswer: (leave: boolean) => void }) {
+  const inScript = titles.length > 0 || inPage;
   return (
-    <Dialog title="Some words have not reached the server yet" onClose={() => onAnswer(false)}>
+    <Dialog title={inScript ? 'Some words have not reached the server yet' : 'Your comment has not been sent'} onClose={() => onAnswer(false)}>
       <div className="stack" style={{ gap: 14 }}>
         {titles.length > 0 && (
           <>
@@ -24,12 +26,20 @@ export function LeaveDialog({ behind: { titles, inPage }, onAnswer }: { behind: 
             {titles.length > 0 ? 'The script that is open has more words, which this browser could not keep.' : 'This browser could not keep them.'} They are lost if you sign out now.
           </p>
         )}
+        {comment && (
+          <div>
+            <p>
+              {inScript ? 'You are also still writing a comment. It' : 'What you have written'} is lost if you {signsOut ? 'sign out' : 'leave this page'} now.
+            </p>
+            <Words text={comment} />
+          </div>
+        )}
         <div className="row wrap" style={{ justifyContent: 'flex-end' }}>
           <button className="btn" onClick={() => onAnswer(true)}>
-            Sign out anyway
+            {signsOut ? 'Sign out anyway' : 'Leave anyway'}
           </button>
           <button className="btn btn-primary" onClick={() => onAnswer(false)} autoFocus>
-            Stay signed in
+            {signsOut ? 'Stay signed in' : 'Stay here'}
           </button>
         </div>
       </div>

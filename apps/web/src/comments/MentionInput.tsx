@@ -1,6 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { MemberSummary } from '@writers-room/shared';
 
+/** Between the field and the names above it, in pixels, and between those and the edge of the window. */
+const GAP = 4;
+
+/** The field with its buttons, and all of the thread that it is in when there is room for that too. */
+function showWhole(field: HTMLElement): void {
+  for (const box of [field.closest('.thread'), field.closest('.writing')]) box?.scrollIntoView({ block: 'nearest' });
+}
+
 /** A textarea where typing @ offers project members; chosen names are inserted as "@Name" and tracked as mentions. */
 export function MentionInput(props: {
   members: MemberSummary[];
@@ -22,6 +30,7 @@ export function MentionInput(props: {
 }) {
   const { members, value, onChange, fresh, onTaken } = props;
   const ref = useRef<HTMLTextAreaElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState<{ at: number; text: string } | null>(null);
   const [index, setIndex] = useState(0);
   const [picked, setPicked] = useState(() => new Map(members.filter((m) => props.mentions.includes(m.id)).map((m) => [m.name, m.id]))); // name → id
@@ -32,6 +41,7 @@ export function MentionInput(props: {
     if (!fresh || !field) return;
     field.focus();
     field.setSelectionRange(field.value.length, field.value.length);
+    showWhole(field);
     onTaken?.();
   }, [fresh, onTaken]);
 
@@ -47,6 +57,31 @@ export function MentionInput(props: {
   const candidates = query ? members.filter((m) => m.name.toLowerCase().startsWith(query.text.toLowerCase())).slice(0, 6) : [];
 
   useEffect(() => setIndex(0), [query?.text]);
+
+  const isOpen = candidates.length > 0;
+  useLayoutEffect(() => {
+    if (isOpen) showWhole(ref.current!);
+  }, [isOpen]);
+  // Above the field, where the names cover neither what is being written nor the buttons. The list of comments would cut them
+  // off, so they are not part of it, and whatever moves the field moves them as well.
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const place = () => {
+      const [field, names] = [ref.current!, list.current!];
+      const { top, bottom, left, width } = field.getBoundingClientRect();
+      const comments = field.closest('.comments-list')!.getBoundingClientRect();
+      names.hidden = bottom < comments.top || top > comments.bottom;
+      Object.assign(names.style, { left: `${left}px`, width: `${width}px`, bottom: `${document.documentElement.clientHeight - top + GAP}px`, maxHeight: `${top - 2 * GAP}px` });
+    };
+    place();
+    list.current!.children[index]?.scrollIntoView({ block: 'nearest' });
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  });
 
   function update(text: string) {
     const el = ref.current;
@@ -114,8 +149,8 @@ export function MentionInput(props: {
         aria-label={props.label ?? 'Comment'}
         aria-describedby={props.describedBy}
       />
-      {candidates.length > 0 && (
-        <div className="mention-list" role="listbox">
+      {isOpen && (
+        <div className="mention-list" role="listbox" ref={list}>
           {candidates.map((m, i) => (
             <button key={m.id} type="button" role="option" aria-selected={i === index} className={`mention-item${i === index ? ' active' : ''}`} onMouseDown={(e) => { e.preventDefault(); choose(m); }}>
               <span className="avatar" style={{ background: m.colour, width: 20, height: 20, fontSize: 9 }}>{m.name.slice(0, 1).toUpperCase()}</span>

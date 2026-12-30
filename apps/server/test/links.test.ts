@@ -43,6 +43,7 @@ const opens = async (key: string): Promise<string> => {
   return res.statusCode === 200 ? 'yes' : `${res.statusCode} ${res.json().error.code}`;
 };
 const links = async (user = ada, id = project.id): Promise<ReadLink[]> => (await send(user, 'GET', `/projects/${id}/links`)).json().links;
+const detail = async (who: TestUser) => (await send(who, 'GET', `/projects/${project.id}`)).json().project as ProjectDetail;
 const textOf = ({ lines }: ReadingScript) => lines.map(({ runs }) => runs.map(({ text }) => text).join('')).join(' / ');
 
 beforeAll(async () => {
@@ -102,7 +103,6 @@ describe('making a link', () => {
       expect(answers.map(({ statusCode }) => statusCode), `${method} ${rest}`).toEqual([403, 403, 404, 401]);
     }
     // Nor do the others hear that there are any.
-    const detail = async (who: TestUser) => (await send(who, 'GET', `/projects/${project.id}`)).json().project as ProjectDetail;
     expect([(await detail(wren)).links, (await detail(wren)).readers]).toEqual([[], undefined]);
     expect([(await detail(ben)).links.length, (await detail(ben)).readers]).toEqual([1, ['Dana Reed']]);
     const listed = ((await send(wren, 'GET', '/projects')).json().projects as ProjectSummary[]).find((one) => one.id === project.id);
@@ -374,10 +374,13 @@ describe('a link ends', () => {
   it('with SESSION_SECRET, and the list says so', async () => {
     const key = await keyFor(ada);
     const [{ id }] = (await links()) as [ReadLink];
+    expect(await detail(ada)).toMatchObject({ readers: ['Dana Reed'] });
     // As if it had been made with another one.
     await ctx.db.query(`update read_links set fingerprint = 'another' where id = $1`, [id]);
     expect(await opens(key)).toBe('404 unknown');
     expect(await links()).toMatchObject([{ state: 'broken' }]);
+    // Nobody is told, when they archive the script or bring it back, that this link would work.
+    expect(await detail(ada)).toMatchObject({ readers: [] });
     for (const [method, rest] of [['GET', 'address'], ['POST', 'renew']] as const) expect((await send(ada, method, `/projects/${project.id}/links/${id}/${rest}`)).json().error.code).toBe('broken');
     for (const wrong of ['x', key.slice(0, -1), `${key.slice(0, -1)}2`]) expect(await opens(wrong)).toBe('404 unknown');
   });

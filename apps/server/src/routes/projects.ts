@@ -2,11 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { countedAs, FORMAT_PROFILES, HEADING_SPACES, onTeam, ROLES, type FormatProfileId, type HeadingSpace, type MemberSummary, type PageSetup, type ProjectDetail, type ProjectSummary, type Role, USUAL_HEADING_SPACE, type UserSummary } from '@writers-room/shared';
 import type { AppContext } from '../app';
+import type { Config } from '../config';
 import { withTransaction, type Queryable } from '../db';
 import { badRequest, conflict, HttpError, notFound, parseBody } from '../errors';
 import { newScript, pageCountOf, stateOf } from '../docs';
 import { decline, holdMembers, invite, loadInvites, myInvitations, accept, requireMine, withdraw, withdrawInvites } from '../invites';
-import { canMakeLinks, loadLinks, WORKS } from '../links';
+import { canMakeLinks, fingerprintOf, loadLinks, WORKS } from '../links';
 import { oneLine } from '../mail';
 import { notify, notifyProject } from '../notify';
 import { requireUser } from '../plugins/auth';
@@ -45,7 +46,7 @@ interface ProjectRow {
   page_count: number;
   edition: string;
   members: Required<MemberSummary>[];
-  readers: string[] | null;
+  links: { id: string; reader: string; fingerprint: string }[] | null;
 }
 
 const PROJECT_SELECT = `
@@ -58,13 +59,14 @@ const PROJECT_SELECT = `
                     'role', m.role, 'addedAt', m.added_at, 'closed', u.closed_at is not null, 'email', u.email, 'standing', u.standing) order by m.added_at)
              from project_members m join users u on u.id = m.user_id
             where m.project_id = p.id), '[]'::json) as members,
-         case when me.role = 'owner' then (select json_agg(l.reader order by l.created_at) from read_links l where l.project_id = p.id and ${WORKS('l')}) end as readers
+         case when me.role = 'owner' then (select json_agg(json_build_object('id', l.id, 'reader', l.reader, 'fingerprint', l.fingerprint) order by l.created_at)
+             from read_links l where l.project_id = p.id and ${WORKS('l')}) end as links
     from projects p
     join project_members me on me.project_id = p.id and me.user_id = $1
     join project_docs d on d.project_id = p.id
     left join users ue on ue.id = coalesce(p.updated_by, p.created_by)`;
 
-function toSummary(row: ProjectRow): ProjectSummary {
+function toSummary(row: ProjectRow, config: Config): ProjectSummary {
   return {
     id: row.id,
     title: row.title,
@@ -83,7 +85,7 @@ function toSummary(row: ProjectRow): ProjectSummary {
       ...(closed && { closed }),
       ...(row.my_role === 'owner' && { email, standing }),
     })),
-    ...(row.my_role === 'owner' && { readers: row.readers ?? [] }),
+    ...(row.my_role === 'owner' && { readers: (row.links ?? []).filter(({ id, fingerprint }) => fingerprint === fingerprintOf(config, id)).map(({ reader }) => reader) }),
   };
 }
 
@@ -93,7 +95,7 @@ async function loadProject(ctx: AppContext, projectId: string, userId: string, d
   if (!row) throw notFound('Project not found.');
   const owner = row.my_role === 'owner';
   return {
-    ...toSummary(row),
+    ...toSummary(row, ctx.config),
     edition: row.edition,
     invites: owner ? await loadInvites(db, projectId) : [],
     links: owner ? await loadLinks(db, ctx.config, projectId) : [],
@@ -156,7 +158,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
       `${PROJECT_SELECT} where ($2::boolean or p.archived_at is null) order by p.updated_at desc`,
       [user.id, includeArchived],
     );
-    return { projects: rows.map(toSummary) };
+    return { projects: rows.map((row) => toSummary(row, ctx.config)) };
   });
 
   // With a script that somebody still has in their browser and a backup that was put back does not have.

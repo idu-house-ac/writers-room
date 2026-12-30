@@ -15,11 +15,13 @@ import { protectiveHeaders } from './headers';
 import type { LiveScripts } from './live';
 import type { Mailer } from './mail';
 import { isService, refuseOtherSites, requireUser, setupAuth } from './plugins/auth';
+import { Press } from './pdf';
 import { Post } from './post';
 import { Recounter } from './recount';
 import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
 import { commentRoutes } from './routes/comments';
+import { exportRoutes } from './routes/export';
 import { peopleRoutes } from './routes/people';
 import { projectRoutes } from './routes/projects';
 import { snapshotRoutes } from './routes/snapshots';
@@ -42,6 +44,8 @@ export interface AppContext extends Omit<AppParts, 'mailer'> {
   door: Door;
   /** Counts pages anew when they were counted in another way. */
   recounter: Recounter;
+  /** Makes PDFs, one at a time. */
+  press: Press;
 }
 
 /** The longest message a browser may send at once. A long script that was written without a connection is far shorter. */
@@ -50,8 +54,8 @@ const MAX_MESSAGE = 32 * 1024 * 1024;
 const GOODBYE_MS = 500;
 const LAST_ANSWERS_MS = 2_000;
 
-/** What the log says about a request. In a link to an invitation, to a new password or to confirm an address the last part is a key, which must not be kept. */
-const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: url.replace(/(\/(?:invites?|reset-password|confirm-email)\/)[^/?#]+/g, '$1…'), remoteAddress: ip });
+/** What the log says about a request. In a link to an invitation, to a new password or to confirm an address the last part is a key, which must not be kept. In the address of a PDF there is the name that stands across its pages. */
+const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: url.replace(/(\/(?:invites?|reset-password|confirm-email|read)\/)[^/?#]+/g, '$1…').replace(/(\/export)\?.*/, '$1'), remoteAddress: ip });
 
 const REFUSED: Record<number, string> = {
   413: 'This is too large to be sent at once.',
@@ -86,7 +90,7 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
   });
 
   const recounter = new Recounter(parts.db, (message, error) => app.log.warn(error, message), (id) => parts.live.tell(id, { type: 'counted' }));
-  const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config), recounter };
+  const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config), recounter, press: new Press() };
   parts.live.onMiscounted = () => recounter.start();
   app.addHook('onListen', async () => ctx.recounter.start());
   app.addHook('onClose', () => ctx.recounter.stop());
@@ -145,6 +149,7 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
       await projectRoutes(api, ctx);
       await commentRoutes(api, ctx);
       await snapshotRoutes(api, ctx);
+      await exportRoutes(api, ctx);
       api.get('/presence', async (request) => {
         const user = requireUser(request);
         const { rows } = await ctx.db.query<{ project_id: string }>('select project_id from project_members where user_id = $1', [user.id]);

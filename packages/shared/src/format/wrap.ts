@@ -48,3 +48,12 @@ export function wrapText(text: string, width: number, from = 0, most = Infinity)
 
 /** How many places of the width of one letter a text takes. */
 export const cellsOf = (text: string): number => text.length;
+
+/** One sign as people see it, which can be several characters, and how many places it takes. */
+export interface Sign {
+  from: number;
+  to: number;
+  cells: number;
+}
+
+export const signsOf = (text: string): Sign[] => Array.from(text, (_, i) => ({ from: i, to: i + 1, cells: 1 }));

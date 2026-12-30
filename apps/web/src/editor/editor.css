@@ -108,7 +108,7 @@
 .paper-loading { display: grid; justify-items: center; gap: 6px; max-width: 380px; margin: 60px auto; text-align: center; color: var(--muted); }
 .paper-loading .spinner { margin: 0 0 8px; }
 .paper-wrap { zoom: var(--zoom, 1); width: max-content; margin: 0 auto; }
-.paper { background: var(--paper); color: var(--paper-ink); font-family: var(--font-mono); box-shadow: 0 2px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.25); outline: none; caret-color: var(--paper-ink); position: relative; }
+.paper { background: var(--paper); color: var(--paper-ink); font-family: var(--font-mono); font-variant-ligatures: none; box-shadow: 0 2px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.25); outline: none; caret-color: var(--paper-ink); position: relative; }
 .paper[contenteditable='false'] { caret-color: transparent; }
 .paper .el { margin: 0; white-space: pre-wrap; overflow-wrap: break-word; hyphens: none; min-height: var(--line); }
 .paper .el u { text-decoration: underline; }

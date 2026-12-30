@@ -127,7 +127,7 @@ const notHere = (known: string, edition: string | null): LiveRefusal => (known =
 /** The page finds the reason in the refusal of its connection. */
 const refuse = (reason: LiveRefusal): Error => Object.assign(new Error(), { reason });
 
-const isId = (name: string) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name);
+export const isId = (name: string) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name);
 
 /** The script as it reads now, with its title page. */
 const readingOf = (script: ScriptDoc) => ({ lines: script.version(), titlePage: script.titlePage() });

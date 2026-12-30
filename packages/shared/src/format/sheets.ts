@@ -105,3 +105,18 @@ export function sheets(lines: readonly SheetLine[], profile: FormatProfile, opti
   }
   return { sheets: out, result };
 }
+
+/**
+ * A name that stands across every page, behind the text: its middle is the middle of the paper, and it rises from the lower
+ * left to the upper right. As long as there is room for on the diagonal, but not higher than an inch and a quarter.
+ */
+export function watermarkShape(text: string, { page }: FormatProfile): { sizePt: number; degrees: number; cells: number } {
+  const cells = Math.max(1, cellsOf(text));
+  /** For one point of its size. */
+  const width = (cells * 72) / page.charsPerInch / page.fontSizePt;
+  const diagonal = Math.hypot(page.widthIn, page.heightIn) * 72;
+  return { sizePt: Math.min(90, (diagonal * 0.72) / width), degrees: (Math.atan2(page.heightIn, page.widthIn) * 180) / Math.PI, cells };
+}
+
+/** How dark it is, from 0 (black) to 1 (white). */
+export const WATERMARK_GREY = 0.894;

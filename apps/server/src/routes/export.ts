@@ -1,0 +1,75 @@
+// A script as a file. Every member may take one along, and versions go to those who may see the history.
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { FILE_KINDS, fileName, MOST_WATERMARK, type FileKind, type ScriptFile } from '@writers-room/shared';
+import type { AppContext } from '../app';
+import { HttpError, notFound, parseBody } from '../errors';
+import { isId } from '../live';
+import { makePdf } from '../pdf';
+import { requireAction } from '../permissions';
+import { requireUser } from '../plugins/auth';
+import { getSnapshot } from '../snapshots';
+
+const yes = z
+  .enum(['0', '1'])
+  .optional()
+  .transform((value) => value === '1');
+export const watermarkSchema = z
+  .string()
+  .transform((text) => text.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim())
+  .refine((text) => Array.from(text).length <= MOST_WATERMARK, `Use at most ${MOST_WATERMARK} characters for the name across the pages.`);
+const choicesSchema = z.object({
+  format: z.enum(FILE_KINDS),
+  titlePage: yes,
+  sceneNumbers: yes,
+  watermark: watermarkSchema.optional(),
+  version: z.string().optional(),
+});
+
+/** Until whoever asked for something is gone. */
+export function goneSignal(request: FastifyRequest, reply: FastifyReply): AbortSignal {
+  const gone = new AbortController();
+  reply.raw.on('close', () => !reply.raw.writableFinished && gone.abort());
+  if (request.raw.destroyed) gone.abort();
+  return gone.signal;
+}
+
+/** A name with any signs in it, for every browser (RFC 6266 and RFC 8187). */
+export function named(kind: 'attachment' | 'inline', name: string): string {
+  const plain = name.replace(/[^\x20-\x7e]|["\\%]/g, '_');
+  return `${kind}; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (sign) => `%${sign.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+}
+
+export const sendPdf = (reply: FastifyReply, pdf: Buffer, disposition: string) =>
+  reply.header('content-type', 'application/pdf').header('content-disposition', disposition).header('cache-control', 'no-store').send(pdf);
+
+export async function exportRoutes(app: FastifyInstance, ctx: AppContext) {
+  app.get<{ Params: { id: string } }>('/projects/:id/export', { exposeHeadRoute: false }, async (request, reply) => {
+    const user = requireUser(request);
+    const { id } = request.params;
+    await requireAction(ctx.db, id, user.id, 'export');
+    const { format, version, watermark, sceneNumbers, titlePage } = parseBody(choicesSchema, request.query);
+    if (version !== undefined) {
+      await requireAction(ctx.db, id, user.id, 'read_history');
+      if (!isId(version)) throw notFound('Version not found.');
+    }
+
+    const read = async (): Promise<{ script: ScriptFile; versionName: string | null }> => {
+      const { rows } = await ctx.db.query<{ title: string }>('select title from projects where id = $1', [id]);
+      const now = await ctx.live.read(id);
+      const snapshot = version === undefined ? null : await getSnapshot(ctx.db, id, version);
+      if (!rows[0] || (version !== undefined && !snapshot)) throw notFound('Version not found.');
+      const { lines, titlePage: page } = snapshot ?? now;
+      return { script: { title: rows[0].title, lines, titlePage: titlePage ? page : null, setup: now.setup }, versionName: snapshot && (snapshot.detail.name ?? snapshot.detail.createdAt.slice(0, 10)) };
+    };
+    const day = new Date().toISOString().slice(0, 10);
+    const nameOf = (script: ScriptFile, kind: FileKind, versionName: string | null) => named('attachment', fileName(script, kind, day, versionName));
+
+    if (format !== 'pdf') throw new HttpError(501, 'not_yet', 'This kind of file cannot be made yet.');
+    const { pdf, name } = await ctx.press.run('member', goneSignal(request, reply), async () => {
+      const { script, versionName } = await read();
+      return { pdf: await makePdf(script, { sceneNumbers, watermark }), name: nameOf(script, 'pdf', versionName) };
+    });
+    return sendPdf(reply, pdf, name);
+  });
+}

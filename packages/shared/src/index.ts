@@ -250,6 +250,8 @@ export * from './format/pagination';
 export * from './format/script';
 export * from './format/titlePage';
 export * from './format/sheets';
+export * from './files/index';
+export { MARKS, runsText, type MarkName, type TextRun } from './script/runs';
 
 // ---- Comments and notifications (M3) ----
 

@@ -7,6 +7,7 @@ import '@fontsource/space-grotesk/700.css';
 import '@fontsource/courier-prime/400.css';
 import '@fontsource/courier-prime/700.css';
 import '@fontsource/courier-prime/400-italic.css';
+import '@fontsource/courier-prime/700-italic.css';
 import { applyTheme, loadTheme } from './lib/theme';
 import './styles.css';
 import './styles/accounts.css';

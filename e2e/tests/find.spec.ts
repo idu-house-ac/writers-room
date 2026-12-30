@@ -84,6 +84,34 @@ test('Find takes the window to each match, and gives the keyboard back to the sc
   await expect.poll(() => selected(ben)).toBe('ballerina');
 });
 
+test('Esc puts everything back when nobody has gone on to a match, and belongs to the window in front', async ({ room }) => {
+  const { olive, ben } = await room({ script: LONG });
+  const { page } = olive;
+  const { keyboard } = page;
+  await page.locator('.paper-scroll').evaluate((area) => area.scrollTo(0, 60));
+  await olive.click('Twelve machines');
+  const before = await top(olive);
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('Number 5');
+  await expect(match(olive)).toBeInViewport();
+  expect(await top(olive)).toBeGreaterThan(before + 500);
+  await keyboard.press('Escape');
+  await expect(page.getByRole('search')).toHaveCount(0);
+  await expect.poll(() => top(olive)).toBe(before);
+  await olive.type(' Night.');
+  await ben.shows('folding table. Night.');
+
+  // A window in front has the keys to itself.
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('Tomas');
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await keyboard.press('ControlOrMeta+f');
+  await keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('search')).toBeVisible();
+});
+
 test('Find begins with what is selected, and selects it when it is asked for again', async ({ room }) => {
   const { olive } = await room();
   const { page } = olive;

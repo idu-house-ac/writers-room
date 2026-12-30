@@ -247,9 +247,8 @@ test('Undo leaves the window alone when what it changes can be seen already', as
   await page.getByRole('button', { name: 'Replace all' }).click();
   await ben.shows('granite table');
   await page.getByPlaceholder('Replace with').press('Escape');
-  await area.evaluate((el) => el.scrollTo(0, el.scrollHeight - el.clientHeight - 40));
   const line = olive.lines.nth(row);
-  await expect(line).toBeInViewport();
+  await line.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   const { y } = (await line.boundingBox())!;
   for (const [key, words] of [['ControlOrMeta+z', 'granite slab'], ['ControlOrMeta+Shift+z', 'granite table']] as const) {
     await page.keyboard.press(key);

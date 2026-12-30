@@ -77,6 +77,12 @@ export function shownText(profile: FormatProfile, type: ElementType, text: strin
   return profile.elements[type].textCase === 'upper' ? text.toUpperCase() : text;
 }
 
+/** The same with every letter in its old place: an ß stays one, although it is shown as SS. */
+export function shownInPlace(profile: FormatProfile, type: ElementType, text: string): string {
+  const shown = shownText(profile, type, text);
+  return shown.length === text.length ? shown : Array.from(text, (char) => (char.toUpperCase().length === char.length ? shownText(profile, type, char) : char)).join('');
+}
+
 /**
  * Which character of the typed text an offset in the shown text belongs to. They differ after an ß,
  * which is shown as SS. To be asked with rising offsets: it goes through the text only once.

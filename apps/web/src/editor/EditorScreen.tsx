@@ -276,7 +276,8 @@ export function EditorScreen(props: {
       const find = mod && e.key.toLowerCase() === 'f';
       const save = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's';
       if (find || save) e.preventDefault();
-      if (covered) return;
+      // A window in front of the script has the keys to itself.
+      if (covered || document.querySelector('[aria-modal=true]')) return;
       if (find) setFindOpen(true);
       if (save) say(status === 'saved' ? 'Saved. Writers Room saves while you type.' : statusText(state));
       // On a Mac the Option key makes another sign of the letter.

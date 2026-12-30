@@ -30,6 +30,13 @@ export function FindBar(props: {
   const input = useRef<HTMLInputElement>(null);
   /** As long as nothing else is done, Undo in here is about these. */
   const replaced = useRef(NONE);
+  /** Where the window was when Find was asked for, and where it has gone since. Null once somebody has gone on to a match: then that is where they want to be. */
+  const cameFrom = useRef<{ top: number; now: number } | null>(null);
+  const area = () => editor?.view.dom.closest<HTMLElement>('.paper-scroll');
+  const begin = () => {
+    const top = area()?.scrollTop;
+    cameFrom.current = top === undefined ? null : { top, now: top };
+  };
 
   /** As it is by now. What is drawn below can be a moment older. */
   const found = () => (editor && searchKey.getState(editor.state)) ?? { matches: [], current: 0, choices: { matchCase: false, wholeWords: false } };
@@ -42,6 +49,7 @@ export function FindBar(props: {
     if (!match) return;
     onGo();
     showPlace(editor.view, match.from, match.to);
+    if (cameFrom.current) cameFrom.current.now = area()!.scrollTop;
   };
   const look = (words: string, how: SearchChoices = found().choices) => {
     if (!editor) return;
@@ -53,6 +61,7 @@ export function FindBar(props: {
 
   useEffect(() => {
     if (!editor) return;
+    begin();
     if (query) look(query);
     return () => {
       if (!editor.isDestroyed) editor.view.dispatch(setSearch(editor.state.tr, ''));
@@ -64,7 +73,9 @@ export function FindBar(props: {
   const [answered, setAnswered] = useState(asked);
   useEffect(() => {
     if (asked === answered) return;
-    const words = editor && !bar.current!.contains(document.activeElement) ? chosenWords(editor.state) : '';
+    const isOutside = !bar.current!.contains(document.activeElement);
+    const words = editor && isOutside ? chosenWords(editor.state) : '';
+    if (isOutside) begin();
     if (words) look(words);
     setAnswered(asked);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -86,6 +97,7 @@ export function FindBar(props: {
   const step = (n: 1 | -1) => {
     if (!editor || !currentMatch(editor.state)) return;
     setSaid('');
+    cameFrom.current = null;
     dispatch(stepSearch(editor.state, n));
     show();
   };
@@ -94,6 +106,7 @@ export function FindBar(props: {
   /** Each press of Replace is one step for Undo. */
   const replace = (tr: Transaction | null | undefined) => {
     if (!tr) return false;
+    cameFrom.current = null;
     undo.pause();
     dispatch(tr);
     undo.pause();
@@ -137,9 +150,12 @@ export function FindBar(props: {
     const at = document.activeElement ?? document.body;
     // Whoever has gone back to the script already goes on writing where they are.
     if (editor && (at === document.body || bar.current?.contains(at))) {
-      dispatch(chooseCurrent(editor.state));
+      const from = cameFrom.current;
+      if (!from) dispatch(chooseCurrent(editor.state));
       goIntoScript(editor.view);
-      show();
+      if (!from) show();
+      // Nobody went on to a match, so everything is as it was before, unless they have moved the window by hand.
+      else if (area()!.scrollTop === from.now) area()!.scrollTop = from.top;
     }
     onClose();
   };

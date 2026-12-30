@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { getSchema } from '@tiptap/core';
 import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { DecorationSet } from '@tiptap/pm/view';
+import { FEATURE_PROFILE } from '@writers-room/shared';
 import { baseExtensions } from './elements';
 import { aimSearch, chooseCurrent, replaceAll, replaceCurrent, searchKey, searchPlugin, setSearch, stepSearch } from './search';
 import { FROM_SCRIPT } from './sync/ids';
@@ -11,7 +12,7 @@ const schema = getSchema(baseExtensions);
 const start = (...lines: string[]) =>
   EditorState.create({
     doc: schema.nodes.doc!.create(null, lines.map((text, i) => schema.nodes.line!.create({ element: 'action', id: `l${i}` }, text ? schema.text(text) : null))),
-    plugins: [searchPlugin()],
+    plugins: [searchPlugin(FEATURE_PROFILE)],
   });
 const lines = (state: EditorState) => state.doc.children.map((line) => line.textContent);
 const found = (state: EditorState) => searchKey.getState(state)!;
@@ -134,6 +135,19 @@ describe('find', () => {
     state = does(state, setSearch(state.tr, ''));
     state = does(state, setSearch(state.tr, 'TOM'));
     expect([found(state).choices, found(state).matches.length]).toEqual([{ matchCase: true, wholeWords: true }, 1]);
+  });
+
+  it('goes by the capitals that the page shows', () => {
+    let state = start('will', 'Will, straße', 'You will.');
+    state = state.apply(state.tr.setNodeAttribute(0, 'element', 'character').setNodeAttribute(state.doc.child(0).nodeSize, 'element', 'sceneHeading'));
+    const matches = (query: string) => {
+      state = does(state, setSearch(state.tr, query, { matchCase: true, wholeWords: true }));
+      return found(state).matches.map(({ from, to }) => `${state.doc.resolve(from).index(0)}:${state.doc.textBetween(from, to)}`);
+    };
+    expect(matches('WILL')).toEqual(['0:will', '1:Will']);
+    expect(matches('will')).toEqual(['2:will']);
+    expect(matches('Will')).toEqual([]);
+    expect(matches('STRAßE')).toEqual(['1:straße']);
   });
 
   it('finds words that are half bold', () => {

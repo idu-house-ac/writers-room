@@ -2,6 +2,8 @@
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { shownInPlace, type FormatProfile } from '@writers-room/shared';
+import { elementOf } from './elements';
 import { FROM_SCRIPT } from './sync/ids';
 import { changedWindow, findLine } from './sync/lines';
 import { inCapitals, placesIn, putInstead, small } from './words';
@@ -44,13 +46,14 @@ export const searchKey = new PluginKey<SearchState>('search');
 
 const NOTHING: Omit<SearchState, 'choices' | 'known'> = { query: '', matches: [], current: 0, isAway: false, all: DecorationSet.empty, decorations: DecorationSet.empty };
 
-function findMatches(doc: PmNode, { query, choices: { matchCase, wholeWords }, known }: Pick<SearchState, 'query' | 'choices' | 'known'>): Match[] {
-  const plain = matchCase ? (text: string) => text : small;
-  const words = plain(query);
+function findMatches(doc: PmNode, { query, choices: { matchCase, wholeWords }, known }: Pick<SearchState, 'query' | 'choices' | 'known'>, profile: FormatProfile): Match[] {
+  /** With capitals it goes by what the page shows: a name typed as "will" stands there as WILL. */
+  const textOf = (line: PmNode) => (matchCase ? shownInPlace(profile, elementOf(line), line.textContent) : small(line.textContent));
+  const words = matchCase ? query : small(query);
   const out: Match[] = [];
   doc.forEach((line, pos) => {
     let places = known.get(line);
-    if (!places) known.set(line, (places = placesIn(plain(line.textContent), words, wholeWords)));
+    if (!places) known.set(line, (places = placesIn(textOf(line), words, wholeWords)));
     for (const at of places) out.push({ from: pos + 1 + at, to: pos + 1 + at + words.length });
   });
   return out;
@@ -72,10 +75,10 @@ function withCurrent(state: SearchState, doc: PmNode, current: number): SearchSt
   return { ...state, current, isAway: false, decorations };
 }
 
-function search({ doc, selection }: EditorState, query: string, choices: SearchChoices): SearchState {
+function search({ doc, selection }: EditorState, query: string, choices: SearchChoices, profile: FormatProfile): SearchState {
   const state: SearchState = { ...NOTHING, query, choices, known: new WeakMap() };
   if (!query) return state;
-  state.matches = findMatches(doc, state);
+  state.matches = findMatches(doc, state, profile);
   state.all = highlightAll(doc, state.matches);
   return withCurrent(state, doc, firstFrom(state.matches, selection.from));
 }
@@ -101,20 +104,20 @@ function redraw({ all, matches: before }: SearchState, { mapping, doc }: Transac
   return set.remove(set.find(start, end)).add(doc, highlight(matches.filter((m) => m.from > start && m.to < end)));
 }
 
-export function searchPlugin(): Plugin<SearchState> {
+export function searchPlugin(profile: FormatProfile): Plugin<SearchState> {
   return new Plugin<SearchState>({
     key: searchKey,
     state: {
       init: () => ({ ...NOTHING, choices: { matchCase: false, wholeWords: false }, known: new WeakMap() }),
       apply(tr, prev, old, state) {
         const meta = tr.getMeta(searchKey) as SearchMeta | undefined;
-        if (meta && 'query' in meta) return search(state, meta.query, meta.choices ?? prev.choices);
+        if (meta && 'query' in meta) return search(state, meta.query, meta.choices ?? prev.choices, profile);
         if (!prev.query) return prev;
         if (meta && 'current' in meta) return withCurrent(prev, tr.doc, meta.current);
         if (meta && 'aim' in meta) return withCurrent(prev, tr.doc, firstFrom(prev.matches, state.selection.from));
         const isAway = prev.isAway || (tr.selectionSet && !tr.getMeta(FROM_SCRIPT));
         if (!tr.docChanged) return isAway === prev.isAway ? prev : { ...prev, isAway };
-        const matches = findMatches(tr.doc, prev);
+        const matches = findMatches(tr.doc, prev, profile);
         // Stay with the match, also when a colleague's words bring in or take out others above it.
         const at = meta?.next ?? follow(tr, old.doc, prev.matches[prev.current]?.from ?? 0);
         const next = { ...prev, matches, all: redraw(prev, tr, old.doc, matches) };

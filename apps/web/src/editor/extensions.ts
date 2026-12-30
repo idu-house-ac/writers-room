@@ -39,7 +39,7 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
       scriptSyncPlugin(binding),
       autocompletePlugin(profile, undo),
       paginationPlugin(profile, mode),
-      searchPlugin(),
+      searchPlugin(profile),
       commentMarksPlugin(binding.script),
       remoteCaretsPlugin(binding, presence),
       clipboardPlugin(profile, step),

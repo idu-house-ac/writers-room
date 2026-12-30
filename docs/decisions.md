@@ -2,6 +2,24 @@
 
 Kept short, newest first. Each entry says what was chosen, why, and what was checked.
 
+## Stage 3: typing and finding your way (Dec 2026)
+
+**When the program writes by itself.** It puts in letters only in answer to a key or a choice of this person, never while a letter is being composed, and never because of what a colleague did. What it puts in (dots, brackets, a suggestion) is one step of its own for Undo. A colleague who is typing at that place stays in front of a bracket that comes by itself.
+
+**Enter and Tab** follow the table in the brief. New is that Tab on an empty line begins with the element from the table (dialogue → parenthetical) and then goes on to those that have not been there yet, in the order of Ctrl/Cmd+1..8, until all eight have been there. Before, it only knew that fixed order, and a parenthetical was seven presses away. In a line where a colleague has just begun to write, Tab does not change anything, although the line was empty when this person went there. **Shift+Enter** begins a new line of the same element and not a line break inside one: the page engine, the comparison of versions and the file formats would all have to know such breaks.
+
+**What becomes something by itself** does so from action lines only. `FADE IN:` stays action, because it is printed at the left. "Est. 1962" is a sentence, so `EST.` counts only in capitals. A line like "Fade out." is a transition only once Enter is pressed behind it: until then it can be the beginning of a sentence. It is two steps, first the new line and then the transition, so that Undo takes back just the second one. Brackets that were typed belong to the line and stay when it becomes something else; those that came by themselves go.
+
+**Suggestions never put in something that was not begun or picked.** The list opens because of what this person types, not because of a click, Undo or a colleague. It is not opened by erasing either: that is how a name is corrected. A name that a colleague has only half written is not offered. What was typed counts when it is known already (TOM stays TOM). When it is not, the first longer one is picked, as in other screenwriting programs, and the grey rest of the word shows that before Enter is pressed. The first Esc after typing means "leave it like that" whether or not there is a list, so nobody has to look before pressing it.
+
+**Whole lines.** Lines selected from the beginning of the first to the end of the last are cut and pasted as lines, with their elements. A single line without its line break is taken for words, so that a name can be pasted into a sentence. The clipboard says which of the two it is.
+
+**Undo in smaller steps.** A pause of half a second ends a step, as before. So does the end of a sentence, or of a word after more than 30 letters. The window follows only when nothing of what has changed can be seen: Undo can be about something far away, but whoever is looking at the place does not want it to jump.
+
+**The mouse leaves the keyboard in the script.** A click on a button above or beside the script does not take the focus (`keepWriting` in `EditorScreen.tsx`), so one can go on writing at once. The list of elements had to become a menu for that: a list box of the browser takes the keyboard and does not give it back. With the keyboard itself, the focus moves as everywhere else. Because Tab belongs to the script, Esc and then Tab leaves it (`leaving.ts`), as the [W3C's guidance on keyboard traps](https://www.w3.org/WAI/WCAG21/Understanding/no-keyboard-trap.html) asks for: there is a way out, and the status bar names it.
+
+**Left as it is, on purpose.** If two people turn the same line into a parenthetical at the same moment, it gets two pairs of brackets: both wrote a pair, and taking one away would have to guess whose. A heading that is swiped in one go on the keyboard of a phone ("int kitchen") stays action, because it arrives as one composed piece; it can be set in the list.
+
 ## Stage 2: accounts and sharing (Dec 2026)
 
 **Three kinds of people** (`standing` in `users`): an administrator, the team, guests. Only the team can start projects, be an Owner and invite; guests see what they are invited to. That is separate from the role in a project. The migration puts whoever owned a project on the team and makes everybody else a guest, because nothing in the old data says more. An administrator sees the list of people, but not their projects, and does not become a member of anything by being one. If nobody is administrator when the app starts (after the update, or after an old backup was put back), it is the account from `BOOTSTRAP_OWNER_EMAIL`, or else the oldest one that owns a project, and the log says so. At least one administrator whose account is open always stays.

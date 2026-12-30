@@ -233,6 +233,32 @@ test('Undo goes back sentence by sentence, and shows what it changes', async ({ 
   await expect(olive.lines.nth(1)).toBeInViewport();
 });
 
+test('Undo leaves the window alone when what it changes can be seen already', async ({ room }) => {
+  const script = LONG.map((line, i) => (i === LONG.length - 5 ? line.replace(/\.$/, ' and a granite slab.') : line));
+  const row = script.findIndex((line) => line.includes('granite slab'));
+  const { olive, ben } = await room({ script });
+  const { page } = olive;
+  const area = page.locator('.paper-scroll');
+  await area.evaluate((el) => el.scrollTo(0, 0));
+  await olive.click('Twelve machines');
+  await page.keyboard.press('ControlOrMeta+f');
+  await page.getByPlaceholder('Find', { exact: true }).fill('slab');
+  await page.getByPlaceholder('Replace with').fill('table');
+  await page.getByRole('button', { name: 'Replace all' }).click();
+  await ben.shows('granite table');
+  await page.getByPlaceholder('Replace with').press('Escape');
+  await area.evaluate((el) => el.scrollTo(0, el.scrollHeight - el.clientHeight - 40));
+  const line = olive.lines.nth(row);
+  await expect(line).toBeInViewport();
+  const { y } = (await line.boundingBox())!;
+  for (const [key, words] of [['ControlOrMeta+z', 'granite slab'], ['ControlOrMeta+Shift+z', 'granite table']] as const) {
+    await page.keyboard.press(key);
+    await ben.shows(words);
+    await page.waitForTimeout(300);
+    expect(Math.abs((await line.boundingBox())!.y - y), key).toBeLessThan(2);
+  }
+});
+
 test('the line that somebody writes in is never at the edge of the window', async ({ room }) => {
   const { olive } = await room({ script: LONG });
   const { page } = olive;

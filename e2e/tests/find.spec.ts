@@ -85,7 +85,7 @@ test('Find takes the window to each match, and gives the keyboard back to the sc
 });
 
 test('Esc puts everything back when nobody has gone on to a match, and belongs to the window in front', async ({ room }) => {
-  const { olive, ben } = await room({ script: LONG });
+  const { olive, ben } = await room({ script: LONG, prepare: (page, person) => (person === OLIVE ? page.cutable() : Promise.resolve()) });
   const { page } = olive;
   const { keyboard } = page;
   await page.locator('.paper-scroll').evaluate((area) => area.scrollTo(0, 60));
@@ -107,6 +107,14 @@ test('Esc puts everything back when nobody has gone on to a match, and belongs t
   await page.getByRole('button', { name: 'Share', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await keyboard.press('ControlOrMeta+f');
+  await keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('search')).toBeVisible();
+  // Also when something has changed behind it meanwhile.
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await olive.disconnect();
+  await expect(olive.status).toHaveText(/Offline/);
   await keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByRole('search')).toBeVisible();

@@ -289,36 +289,39 @@ export function EditorScreen(props: {
     [editor],
   );
 
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  onKey.current = (e) => {
+    const mod = e.metaKey || e.ctrlKey;
+    const find = mod && e.key.toLowerCase() === 'f';
+    const save = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's';
+    if (find || save) e.preventDefault();
+    // A window in front of the script has the keys to itself.
+    if (covered || document.querySelector('[aria-modal=true]')) return;
+    if (find) setFindOpen(true);
+    if (save) say(status === 'saved' ? 'Saved. Writers Room saves while you type.' : statusText(state));
+    // On a Mac the Option key makes another sign of the letter.
+    if (mod && e.altKey && (e.key.toLowerCase() === 'm' || (e.metaKey && e.code === 'KeyM'))) {
+      e.preventDefault();
+      startComment();
+    }
+    // Undo and Redo also work while the keyboard is on a button. Text fields have their own.
+    const redo = e.key.toLowerCase() === 'y' || e.shiftKey;
+    if (editor && canEdit && (e.metaKey || e.ctrlKey) && !e.altKey && /^[yz]$/i.test(e.key) && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable], [role=dialog]'))) {
+      e.preventDefault();
+      script.undo[redo ? 'redo' : 'undo'](editor.state);
+    }
+    if (e.key === 'Escape') {
+      if (findOpen) setFindOpen(false);
+      else if (focus) setFocus(false);
+      else if (e.target instanceof Node && editor?.view.dom.contains(e.target)) leaving.next();
+    }
+  };
+  // Only once, so that it always comes before the windows that open later: when they hear of Esc, they are gone at once.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      const find = mod && e.key.toLowerCase() === 'f';
-      const save = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's';
-      if (find || save) e.preventDefault();
-      // A window in front of the script has the keys to itself.
-      if (covered || document.querySelector('[aria-modal=true]')) return;
-      if (find) setFindOpen(true);
-      if (save) say(status === 'saved' ? 'Saved. Writers Room saves while you type.' : statusText(state));
-      // On a Mac the Option key makes another sign of the letter.
-      if (mod && e.altKey && (e.key.toLowerCase() === 'm' || (e.metaKey && e.code === 'KeyM'))) {
-        e.preventDefault();
-        startComment();
-      }
-      // Undo and Redo also work while the keyboard is on a button. Text fields have their own.
-      const redo = e.key.toLowerCase() === 'y' || e.shiftKey;
-      if (editor && canEdit && (e.metaKey || e.ctrlKey) && !e.altKey && /^[yz]$/i.test(e.key) && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable], [role=dialog]'))) {
-        e.preventDefault();
-        script.undo[redo ? 'redo' : 'undo'](editor.state);
-      }
-      if (e.key === 'Escape') {
-        if (findOpen) setFindOpen(false);
-        else if (focus) setFocus(false);
-        else if (e.target instanceof Node && editor?.view.dom.contains(e.target)) leaving.next();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [findOpen, focus, startComment, editor, canEdit, script, covered, leaving, say, state, status]);
+    const press = (e: KeyboardEvent) => onKey.current(e);
+    window.addEventListener('keydown', press);
+    return () => window.removeEventListener('keydown', press);
+  }, []);
 
   const people = editor ? collaborators(editor.state) : [];
 

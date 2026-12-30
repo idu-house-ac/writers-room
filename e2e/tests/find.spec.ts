@@ -146,7 +146,7 @@ test('Replace can go by whole words and capitals, says what it has done, and can
   const { olive, ben } = await room({ script });
   const { page } = olive;
   const { keyboard } = page;
-  const [whole, capitals] = [page.getByRole('button', { name: 'Whole words' }), page.getByRole('button', { name: 'Match case' })];
+  const [whole, capitals] = [page.getByRole('button', { name: 'Whole words', exact: true }), page.getByRole('button', { name: 'Match case', exact: true })];
   await olive.click('TOM, 60s', 'start');
   await keyboard.press('ControlOrMeta+f');
   await olive.type('tom');

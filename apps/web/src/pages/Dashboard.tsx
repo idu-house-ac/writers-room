@@ -106,7 +106,10 @@ export function DashboardPage() {
   /** How many are archived, when there are no others. */
   const [archived, setArchived] = useState(0);
   const lost = useLost(projects);
+  /** What went wrong with something that somebody did here. It stays until they do something else. */
   const [error, setError] = useState<string | null>(null);
+  /** Why there is no list, or an old one. It goes as soon as the list could be loaded. */
+  const [listError, setListError] = useState<string | null>(null);
   /** What came of the last thing that somebody has done here. */
   const [done, setDone] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -145,6 +148,7 @@ export function DashboardPage() {
   async function load(unasked = false) {
     const turn = ++asked.current;
     const showArchived = withArchived.current;
+    if (!unasked) setError(null);
     const find = async (also: boolean) => (await api<{ projects: ProjectSummary[] }>(`/projects${also ? '?archived=1' : ''}`)).projects;
     try {
       const found = await find(showArchived);
@@ -155,9 +159,9 @@ export function DashboardPage() {
       listed.current = true;
       setProjects(found);
       setArchived(hidden);
-      setError(null);
+      setListError(null);
     } catch (err) {
-      if (!signInEnds(err) && turn === asked.current && !(unasked && listed.current)) setError(errorMessage(err));
+      if (!signInEnds(err) && turn === asked.current && !(unasked && listed.current)) setListError(errorMessage(err));
     }
   }
   useEffect(() => {
@@ -211,6 +215,7 @@ export function DashboardPage() {
   }
 
   function begin(what: 'share' | 'rename' | 'leave' | 'archive', project: ProjectSummary) {
+    setError(null);
     setDone(null);
     setDoing({ what, project });
   }
@@ -265,6 +270,7 @@ export function DashboardPage() {
                 Import
               </button>
               <button className="btn btn-primary" onClick={() => {
+                  setError(null);
                   setDone(null);
                   setCreating(true);
                 }}>
@@ -292,7 +298,7 @@ export function DashboardPage() {
           </label>
         </div>
 
-        {error && <p className="notice notice-error" role="alert" style={{ marginBottom: 16 }}>{error}</p>}
+        {(error ?? listError) && <p className="notice notice-error" role="alert" style={{ marginBottom: 16 }}>{error ?? listError}</p>}
 
         <div ref={doneBox} style={{ marginBottom: done ? 16 : 0 }}>
           <Said done={done} />
@@ -304,7 +310,7 @@ export function DashboardPage() {
           </p>
         ))}
 
-        {projects === null && error ? (
+        {projects === null && listError ? (
           <button className="btn" onClick={() => void load()}>
             Try again
           </button>

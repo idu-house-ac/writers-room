@@ -38,14 +38,14 @@ describe('roles', () => {
       text: 'Owner: Can write, invite people, change their roles and archive the project. An Owner can also remove you. This also puts Cleo on your team: they can start projects and invite people.',
       button: 'Make Cleo an Owner',
     });
-    expect(roleQuestion({ ...cleo, role: 'writer' }, 'reader', 'olive', [])).toEqual({ text: 'Reader: Can read the script and its comments, nothing else.', button: 'Change to Reader' });
+    expect(roleQuestion({ ...cleo, role: 'writer' }, 'reader', 'olive', [])).toEqual({ text: 'Reader: Can read the script and its comments, and download the script.', button: 'Change to Reader' });
     expect(roleQuestion(olive, 'writer', 'olive', []).text).toContain('Only another Owner can give you that back.');
   });
 
   it('tells those who may not write what they can do and whom to ask', () => {
     expect(roleLine('writer', ['Olive'])).toBeNull();
-    expect(roleLine('reader', ['Olive', 'Ben'])).toBe('You are a Reader: you can read the script and its comments. Olive or Ben can change that.');
-    expect(roleLine('commenter', [])).toBe('You are a Commenter: you can read the script and comment on it.');
+    expect(roleLine('reader', ['Olive', 'Ben'])).toBe('You are a Reader: you can read the script and its comments, and download it. Olive or Ben can change that.');
+    expect(roleLine('commenter', [])).toBe('You are a Commenter: you can read the script, comment on it, and download it.');
     expect(ownersOf([olive, { ...ben, closed: true }, cleo])).toEqual(['Olive']);
   });
 });

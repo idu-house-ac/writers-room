@@ -215,7 +215,7 @@ button.quote:hover { color: var(--text); }
 .el.diff-del-block { background: rgba(224, 99, 74, 0.12); }
 .side-by-side { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .side-by-side .preview-paper { zoom: 0.6; width: var(--page-width); }
-.toasts { position: fixed; left: 0; right: 0; bottom: 48px; z-index: 80; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 12px; pointer-events: none; }
+.toasts { position: fixed; left: 0; right: 0; bottom: 48px; z-index: 48; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 12px; pointer-events: none; }
 .toast { display: flex; align-items: center; gap: 12px; max-width: min(600px, 100%); padding: 10px 16px; border: 1px solid var(--accent); border-radius: 10px; background: var(--surface-2); color: var(--text); box-shadow: var(--shadow); font-size: 13.5px; overflow-wrap: anywhere; pointer-events: auto; }
 .toast .btn { flex: none; }
 .toast .btn-sm { background: var(--surface-3); border-color: var(--border-strong); }

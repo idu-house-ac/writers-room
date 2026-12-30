@@ -24,6 +24,14 @@ Kept short, newest first. Each entry says what was chosen, why, and what was che
 
 **The lists beside the script** are one stop for Tab each, and the arrow keys go through their rows. Rows of scenes are not real buttons, because Firefox is known for not letting those be dragged (not tried there). Moving a scene with the keyboard alone is still missing.
 
+**Going back to a version can be taken back** by whoever did it, with one press in the message about it. It makes the script read like the copy from before, by the id of that copy, which only this person is sent (`before` in the message to the pages). The button goes away as soon as the script reads differently, because from then on it would take back other people's words as well. The copy itself stays in History, and the message says where.
+
+**History shows two lists, 50 versions at a time.** The page asks for `?list=named|others&limit=50`. Without these parameters the server still answers with everything, for pages that were opened before an update. A named draft is credited to those who have written since the last version of any kind; whoever named it stands beside it. Days and times are those of the reader's browser. Two versions with the same name from the same minute show the seconds.
+
+**Half-written comments** belong to the page and not to the panel (`useUnsent.ts`), so they survive closing it, History and focus mode. Only sending and Cancel clear them. When the words cannot be sent any more, because the comment was deleted or the person may not comment now, they are shown to be copied.
+
+**The projects page** loads its list again 1.5 and 4 seconds after somebody has come to it: a script that was just left is stored and counted within that time. After that it does so when somebody comes back to the window, as before. A copy says what is not in it (people, comments, earlier versions) instead of copying them.
+
 **Left as it is, on purpose.** If two people turn the same line into a parenthetical at the same moment, it gets two pairs of brackets: both wrote a pair, and taking one away would have to guess whose. A heading that is swiped in one go on the keyboard of a phone ("int kitchen") stays action, because it arrives as one composed piece; it can be set in the list.
 
 ## Stage 2: accounts and sharing (Dec 2026)

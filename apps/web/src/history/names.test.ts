@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EMPTY_TITLE_PAGE, type SnapshotDetail, type SnapshotSummary } from '@writers-room/shared';
 import { clockOf } from '../lib/time';
-import { goBackQuestion, snapshotLabel, snapshotName, wentBack } from './names';
+import { aboutPages, goBackQuestion, snapshotLabel, snapshotName, wentBack } from './names';
 
 const now = new Date(2026, 11, 23, 12, 0).getTime();
 const version = (change: Partial<SnapshotSummary> = {}): SnapshotSummary => ({
@@ -38,6 +38,10 @@ describe('the name of a version', () => {
     expect(snapshotName(a!, now)).not.toBe(snapshotName(b!, now));
     expect(snapshotName(a!, now)).toContain(':05:09');
   });
+});
+
+it('says what there is to see in a version', () => {
+  expect([aboutPages(104, true), aboutPages(1, false), aboutPages(0, true), aboutPages(0, false)]).toEqual(['104 pages and a title page.', '1 page.', 'Only a title page is written in it.', 'Nothing is written in it.']);
 });
 
 describe('the question before going back', () => {

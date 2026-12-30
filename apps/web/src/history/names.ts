@@ -1,4 +1,5 @@
 import { isEmptyTitlePage, type LiveMessage, type SnapshotDetail, type SnapshotSummary, type TitlePage } from '@writers-room/shared';
+import { pagesText } from '../lib/pages';
 import { whenOf } from '../lib/time';
 
 /** What a version is called in the list, where the day and the time stand next to it. */
@@ -16,6 +17,12 @@ export const snapshotName = (s: SnapshotSummary, now?: number): string => `${sna
 export function snapshotLabel(s: SnapshotSummary, now?: number): string {
   const label = s.name ?? (s.kind === 'pre_restore' ? 'the copy from before a restore' : s.kind === 'offline' ? `${s.createdBy?.name ?? 'somebody'}\u2019s own copy` : 'the automatic version');
   return `${label} (${when(s, now)})`;
+}
+
+/** What stands above the pages of a version. */
+export function aboutPages(pages: number, hasTitlePage: boolean): string {
+  if (!pages) return hasTitlePage ? 'Only a title page is written in it.' : 'Nothing is written in it.';
+  return `${pagesText(pages, '')}${hasTitlePage ? ' and a title page' : ''}.`;
 }
 
 /** What becomes of the title page when somebody goes back to a version. `today`: the one that the script has now. */

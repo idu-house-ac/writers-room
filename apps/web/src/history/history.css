@@ -2,7 +2,7 @@
 .dialog-backdrop:has(> .dialog > .version-body) { grid-template-rows: minmax(0, 1fr); }
 .dialog:has(> .version-body) { display: flex; flex-direction: column; max-height: 100%; }
 .dialog:has(> .version-body) > :not(.version-body) { flex: none; }
-.version-body { flex: 0 1 auto; min-height: 200px; overflow: auto; scrollbar-gutter: stable; padding: 16px; border-radius: 8px; background: var(--bg); }
+.version-body { flex: 0 1 auto; min-height: 200px; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; padding: 16px; border-radius: 8px; background: var(--bg); }
 .version-body .fitted, .version-body .compared { margin: 0 auto; }
 /* Only what is near is laid out. The rest is in the page all the same: the browser finds words in it. */
 .version-body .sheet { content-visibility: auto; }
@@ -12,7 +12,7 @@
   .dialog-backdrop:has(> .dialog > .version-body) { padding: 4px; }
   .dialog.dialog-xl:has(> .version-body) { max-width: none; padding: 12px 2px 2px; }
   .dialog:has(> .version-body) > :not(.version-body) { margin-inline: 10px; }
-  .version-body { padding: 4px; scrollbar-gutter: auto; }
+  .version-body { padding: 4px; scrollbar-gutter: auto; outline-offset: -2px; }
 }
 
 /* Two versions compared. An underline is a mark of the script, so what is new has dots below it. */

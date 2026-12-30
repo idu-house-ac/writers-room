@@ -1,14 +1,13 @@
-import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { can, getProfile, runsText, sheets, type ProjectDetail, type SnapshotDetail } from '@writers-room/shared';
 import { Dialog } from '../components/Dialog';
 import { profileCss } from '../editor/pageStyles';
-import { pagesText } from '../lib/pages';
 import { Fitted, fitInto, useRoom } from '../sheets/fit';
 import { usePrintable } from '../sheets/print';
 import { Sheets } from '../sheets/Sheets';
 import { Comparison, ComparisonKey, fitComparison, sideName, TitlePageCompared, type Side } from './Comparison';
 import { asShown, diffScripts, diffSummary } from './diff';
-import { snapshotName } from './names';
+import { aboutPages, snapshotName } from './names';
 import './history.css';
 
 interface Restoring {
@@ -56,10 +55,13 @@ function useAll(): boolean {
   return all;
 }
 
-/** What the window says about a version above its pages. */
-export function aboutPages(pages: number, hasTitlePage: boolean): string {
-  if (!pages) return hasTitlePage ? 'Only a title page is written in it.' : 'Nothing is written in it.';
-  return `${pagesText(pages, '')}${hasTitlePage ? ' and a title page' : ''}.`;
+/** When the window gets another width, for example because a phone is turned, what somebody is reading stays in it. */
+function useSamePlace(body: RefObject<HTMLElement | null>, zoom: number): void {
+  const before = useRef(0);
+  useLayoutEffect(() => {
+    if (before.current) body.current!.scrollTop *= zoom / before.current;
+    before.current = zoom;
+  }, [body, zoom]);
 }
 
 export function PreviewDialog({ project, version, onClose, ...restoring }: { project: ProjectDetail; version: SnapshotDetail; onClose: () => void } & Restoring) {
@@ -70,6 +72,8 @@ export function PreviewDialog({ project, version, onClose, ...restoring }: { pro
   const isWritten = version.lines.some(({ runs }) => runsText(runs));
   usePrintable(() => ({ sheets: drawn, profile }));
   const [body, room] = useBody();
+  const fit = fitInto(room, profile);
+  useSamePlace(body, fit.zoom);
   const all = useAll();
   return (
     <Dialog title={`Preview: ${snapshotName(version)}`} onClose={onClose} wide="xl">
@@ -82,7 +86,7 @@ export function PreviewDialog({ project, version, onClose, ...restoring }: { pro
       </div>
       <div className="version-body" ref={body} tabIndex={0} role="region" aria-label="Pages of this version">
         {room > 0 && (
-          <Fitted fit={fitInto(room, profile)} profile={profile}>
+          <Fitted fit={fit} profile={profile}>
             <Sheets sheets={all ? drawn : drawn.slice(0, 3)} profile={profile} />
           </Fitted>
         )}
@@ -105,7 +109,10 @@ export function CompareDialog({ project, a, b, onClose, ...restoring }: { projec
   // The button answers at once, the lines a moment later.
   const wantsSideNow = useDeferredValue(wantsSide);
   const side = maySide && wantsSideNow;
+  const fit = useMemo(() => fitComparison(room, profile, side), [room, profile, side]);
+  useSamePlace(body, fit.zoom);
   const all = useAll();
+  const shown = useMemo(() => (all ? blocks : blocks.slice(0, 100)), [all, blocks]);
   const place = useRef<{ line: string; top: number } | null>(null);
   /** What somebody is reading stays where it is in the window. */
   const lineUp = (isSide: boolean) => {
@@ -117,6 +124,7 @@ export function CompareDialog({ project, a, b, onClose, ...restoring }: { projec
   useLayoutEffect(() => {
     const line = place.current && body.current!.querySelector(`[data-line="${place.current.line}"]`);
     if (line) body.current!.scrollTop += line.getBoundingClientRect().top - place.current!.top;
+    place.current = null;
   }, [side, body]);
   const { widthIn } = profile.page;
   usePrintable(() => ({
@@ -137,8 +145,6 @@ export function CompareDialog({ project, a, b, onClose, ...restoring }: { projec
       </div>
     ),
   }));
-  const fit = useMemo(() => fitComparison(room, profile, side), [room, profile, side]);
-  const shown = useMemo(() => (all ? blocks : blocks.slice(0, 100)), [all, blocks]);
   return (
     <Dialog title={`Compare: ${names[0]} → ${names[1]}`} onClose={onClose} wide="xl">
       <style>{profileCss(profile)}</style>

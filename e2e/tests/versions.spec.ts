@@ -41,19 +41,18 @@ const scenes = (count: number) => Array.from({ length: count }, (_, i) => [line(
 
 interface Fixtures {
   /** A script of Olive's, open in front of her with its history. `earlier` is a version of it with the name "Draft 1". */
-  script: (options?: { earlier?: Line[]; now?: Line[]; prepare?: (page: Page) => Promise<unknown> }) => Promise<{ project: Project; api: APIRequestContext; olive: ScriptPage; page: Page }>;
+  script: (options?: { earlier?: Line[]; now?: Line[]; titlePage?: object | null }) => Promise<{ project: Project; api: APIRequestContext; olive: ScriptPage; page: Page }>;
 }
 
 const test = base.extend<Fixtures>({
   script: async ({ playwright, arrive }, use) => {
     const api = await connect(playwright, OLIVE);
     const projects: Project[] = [];
-    await use(async ({ earlier = EARLIER, now = NOW, prepare } = {}) => {
-      const { project } = await post<{ project: Project }>(api, '/projects', { title: 'Working title', formatProfile: 'feature', lines: earlier, titlePage: TITLE_PAGE });
+    await use(async ({ earlier = EARLIER, now = NOW, titlePage = TITLE_PAGE } = {}) => {
+      const { project } = await post<{ project: Project }>(api, '/projects', { title: 'Working title', formatProfile: 'feature', lines: earlier, titlePage });
       projects.push(project);
       await post(api, `/projects/${project.id}/snapshots`, { name: 'Draft 1' });
       const olive = await arrive(OLIVE);
-      await prepare?.(olive.page);
       await olive.open(project);
       if (now !== earlier) await rewrite(olive, now);
       await olive.page.getByRole('button', { name: 'History' }).click();
@@ -174,6 +173,42 @@ test('Compare says which words have only become bold, and what is different on t
   await page.locator('.version', { hasText: 'Own copy of' }).getByRole('button', { name: 'Compare with now' }).click();
   await expect(dialog).toContainText('All lines are the same');
   await expect(body(page).getByRole('region', { name: 'Title page' })).toHaveText('Title pageDraftSecond draft → First draft');
+});
+
+test('two versions are compared with each other, also when one is from before there was a title page', async ({ script }) => {
+  const { page, project, api } = await script({ now: EARLIER, titlePage: null });
+  await post(api, `/projects/${project.id}/snapshots/own`, { lines: NOW, titlePage: TITLE_PAGE });
+  await page.getByRole('button', { name: 'Close history' }).click();
+  await page.getByRole('button', { name: 'History' }).click();
+  await draft(page).getByRole('button', { name: 'Compare with another…' }).click();
+  await page.locator('.version', { hasText: 'Own copy of' }).getByRole('button', { name: 'Compare with selected' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(/^Compare: Draft 1 .* → Own copy of /);
+  await expect(dialog).toContainText('2 changed (1 of them only bold, italics or underline), 1 added, 1 removed lines');
+  await expect(body(page).getByRole('region', { name: 'Title page' })).toHaveText(/^Title pageWhen Draft 1 \(.*\) was made, nobody had written a title page yet\.$/);
+});
+
+test('what is being read stays in the window when it gets another width, and when Compare is shown side by side', async ({ script }) => {
+  const { page } = await script({ earlier: scenes(200), now: scenes(1) });
+  await draft(page).getByRole('button', { name: 'Preview' }).click();
+  const sheet = body(page).getByRole('region', { name: 'Page 12' });
+  await sheet.scrollIntoViewIfNeeded();
+  for (const width of [390, 1360]) {
+    await page.setViewportSize({ width, height: 860 });
+    await page.waitForTimeout(200);
+    await expect(sheet, `${width} pixels`).toBeInViewport();
+  }
+  await page.keyboard.press('Escape');
+  await draft(page).getByRole('button', { name: 'Compare with now' }).click();
+  const words = body(page).locator('.el', { hasText: 'corner number 100,' }).first();
+  // At the top of what can be seen.
+  await words.evaluate((dom) => dom.scrollIntoView());
+  const { y } = (await words.boundingBox())!;
+  for (const layout of ['Side by side', 'Inline']) {
+    await page.getByRole('button', { name: layout }).click();
+    await expect(page.locator('.side-by-side')).toHaveCount(layout === 'Inline' ? 0 : 1);
+    expect((await words.boundingBox())!.y, layout).toBeCloseTo(y, -1);
+  }
 });
 
 test('the question before going back says that the title page comes back as well', async ({ script }) => {

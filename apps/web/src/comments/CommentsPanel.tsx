@@ -1,18 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { Editor } from '@tiptap/core';
-import { TextSelection } from '@tiptap/pm/state';
 import { can, getProfile, type CommentThread, type MemberSummary, type ProjectDetail } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { Avatar } from '../components/Avatar';
 import { Words } from '../editor/Notices';
 import type { ScriptBinding } from '../editor/sync/binding';
+import { focusAgain } from '../lib/focus';
 import { timeAgo } from '../lib/time';
 import { anchorsOf, type Anchors } from './anchors';
 import { commentMarksKey } from './commentMarks';
 import { MentionInput } from './MentionInput';
+import { isUnsent, NOTHING, orphans, type Field, type Unsent } from './useUnsent';
 
 type Filter = 'open' | 'resolved' | 'mine';
+
+const MOVED = 'What you have written is now about these words';
+
+const anchorsIn = ({ anchorStart, anchorEnd, quotedText }: Anchors): Anchors => ({ anchorStart, anchorEnd, quotedText });
 
 /** Render "@Name" for mentioned members in the comment's own colour. */
 function Body({ text, members }: { text: string; members: MemberSummary[] }) {
@@ -47,22 +52,22 @@ export function CommentsPanel(props: {
   wanted: string | null;
   onSeen: () => void;
   onActive: (id: string | null) => void;
+  /** Takes the window to the words of a thread. */
+  onShowWords: (id: string) => void;
   onApply: (thread: CommentThread | null, removedId?: string) => void;
-  draft: Anchors | null;
-  onDraftDone: () => void;
-  /** Always holds what is half-written here, for whoever has to close this panel. */
-  halfWritten: { current: string };
+  /** What is half-written here. It stays when this panel is closed. */
+  unsent: Unsent;
   onClose: () => void;
 }) {
-  const { project, editor, threads, activeId, draft } = props;
+  const { project, editor, threads, activeId, unsent } = props;
+  const { fields, place } = unsent;
   const { user } = useAuth();
   const canComment = can(project.myRole, 'comment');
   const [filter, setFilter] = useState<Filter>('open');
   const [error, setError] = useState<string | null>(null);
-  const [composer, setComposer] = useState<{ text: string; mentions: string[] }>({ text: '', mentions: [] });
-  const [reply, setReply] = useState<{ threadId: string; text: string; mentions: string[] } | null>(null);
-  const [editing, setEditing] = useState<{ commentId: string; was: string; text: string; mentions: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The field whose words are on their way to the server. */
+  const [sending, setSending] = useState<Field | null>(null);
 
   const ranges = editor && props.loaded ? commentMarksKey.getState(editor.state)?.ranges : undefined;
 
@@ -72,12 +77,14 @@ export function CommentsPanel(props: {
       return { t, from: range?.from ?? 0, loose: range === null };
     });
     const filtered = withPlace.filter(({ t }) => {
+      // Somebody can resolve it while this person is still answering.
+      if (fields.has(`reply:${t.id}`) || t.comments.some((c) => fields.has(`edit:${c.id}`))) return true;
       if (filter === 'mine') return t.comments.some((c) => c.author.id === user?.id) || t.comments.some((c) => c.mentions.includes(user?.id ?? ''));
       return t.status === filter;
     });
     // In the order of the script. Comments whose words are gone are not hidden, they come last.
     return filtered.sort((a, b) => Number(a.loose) - Number(b.loose) || a.from - b.from || a.t.createdAt.localeCompare(b.t.createdAt));
-  }, [threads, ranges, filter, user?.id]);
+  }, [threads, ranges, filter, user?.id, fields]);
 
   useEffect(() => {
     if (activeId) document.getElementById(`thread-${activeId}`)?.scrollIntoView({ block: 'nearest' });
@@ -105,29 +112,39 @@ export function CommentsPanel(props: {
     }
   }
 
-  const jump = (t: CommentThread) => {
+  /** Whether the keyboard was in the script when the mouse was pressed here. */
+  const wasWriting = useRef(false);
+  const goTo = (t: CommentThread, { detail }: MouseEvent) => {
     props.onActive(t.id);
-    const r = ranges?.get(t.id);
-    if (!editor || !r) return;
-    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, r.from, r.to)).scrollIntoView());
+    props.onShowWords(t.id);
+    // A click that comes from a key has no number. Whoever marks some words of a comment wants to copy them.
+    if (detail && wasWriting.current && getSelection()?.isCollapsed) editor?.view.focus();
+  };
+  const onThread = (t: CommentThread, e: MouseEvent) => {
+    if (e.target instanceof Element && !e.target.closest('button, a, input, textarea')) goTo(t, e);
   };
 
-  const submitNew = () =>
-    run(async () => {
-      if (!draft) return;
-      const r = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments`, { method: 'POST', body: { ...draft, body: composer.text, mentions: composer.mentions } });
-      props.onApply(r.thread);
-      setComposer({ text: '', mentions: [] });
-      props.onDraftDone();
-      props.onActive(r.thread.id);
-    });
+  /** A field is gone. Whoever used the keyboard in it goes on in the thread that it was in, or in the script. */
+  const leave = (field: Field, threadId?: string) => {
+    unsent.drop(field);
+    const script = editor?.isEditable ? editor.view.dom : null;
+    setTimeout(() => focusAgain(...(field === 'new' ? [script] : []), document.querySelector(`#thread-${threadId} button`), script, document.querySelector('.comments-panel button')));
+  };
 
-  const submitReply = () =>
+  const send = (field: Field, path: string, method: 'POST' | 'PATCH', threadId?: string) =>
     run(async () => {
-      if (!reply) return;
-      const r = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments/${reply.threadId}/replies`, { method: 'POST', body: { body: reply.text, mentions: reply.mentions } });
-      props.onApply(r.thread);
-      setReply(null);
+      const written = fields.get(field);
+      if (!written?.text.trim()) return;
+      const body = { body: written.text, mentions: written.mentions };
+      setSending(field);
+      try {
+        const { thread } = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments${path}`, { method, body: field === 'new' ? { ...body, ...anchorsIn(place!) } : body });
+        props.onApply(thread);
+        leave(field, threadId ?? thread.id);
+        if (field === 'new') props.onActive(thread.id);
+      } finally {
+        setSending(null);
+      }
     });
 
   const setStatus = (t: CommentThread, status: 'open' | 'resolved') =>
@@ -144,14 +161,6 @@ export function CommentsPanel(props: {
       props.onApply(r.thread);
     });
 
-  const saveEdit = (t: CommentThread) =>
-    run(async () => {
-      if (!editing) return;
-      const r = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments/${t.id}/replies/${editing.commentId}`, { method: 'PATCH', body: { body: editing.text, mentions: editing.mentions } });
-      props.onApply(r.thread);
-      setEditing(null);
-    });
-
   const remove = (t: CommentThread, commentId: string) =>
     run(async () => {
       if (!confirm('Delete this comment?')) return;
@@ -159,12 +168,35 @@ export function CommentsPanel(props: {
       props.onApply(r.thread, t.id);
     });
 
-  const unsent = [draft && composer.text, reply?.text, editing && editing.text !== editing.was && editing.text].filter((text) => text && text.trim()).join('\n\n');
-  const { halfWritten } = props;
-  useEffect(() => {
-    halfWritten.current = unsent;
-    return () => void (halfWritten.current = '');
-  }, [halfWritten, unsent]);
+  const lost = orphans(fields, threads).filter((field) => isUnsent(fields.get(field)!));
+
+  /** A field for writing with its two buttons. */
+  const writing = (field: Field, onSend: () => void, button: string, threadId: string | undefined, texts: { label?: string; describedBy?: string; placeholder?: string }) => {
+    const written = fields.get(field) ?? NOTHING;
+    return (
+      <>
+        <MentionInput
+          {...texts}
+          members={project.members}
+          value={written.text}
+          mentions={written.mentions}
+          onChange={(text, mentions) => unsent.write(field, { ...written, text, mentions })}
+          onSubmit={() => busy || onSend()}
+          readOnly={sending === field}
+          fresh={unsent.fresh === field}
+          onTaken={unsent.taken}
+        />
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
+          <button className="btn btn-ghost btn-sm" onClick={() => leave(field, threadId)}>
+            Cancel
+          </button>
+          <button className="btn btn-primary btn-sm" disabled={busy || !written.text.trim()} onClick={onSend}>
+            {button}
+          </button>
+        </div>
+      </>
+    );
+  };
 
   const counts = { open: threads.filter((t) => t.status === 'open').length, resolved: threads.filter((t) => t.status === 'resolved').length };
 
@@ -191,29 +223,38 @@ export function CommentsPanel(props: {
       {error && <p className="error" style={{ padding: '0 12px 8px' }}>{error}</p>}
       {props.failed && <p className="small muted" style={{ padding: '0 12px 8px' }}>Comments could not be loaded just now. Trying again…</p>}
 
-      <div className="comments-list">
-        {unsent && !canComment && (
+      <div className="comments-list" onMouseDown={() => void (wasWriting.current = Boolean(editor?.view.hasFocus()))}>
+        {unsent.text && !canComment && (
           <div className="thread composing">
             <p className="small">You can no longer comment here. Copy this if you want to keep it.</p>
-            <Words text={unsent} />
+            <Words text={unsent.text} />
           </div>
         )}
-        {draft && canComment && (
-          <div className="thread composing">
-            <blockquote className="quote">{draft.quotedText || '(selection)'}</blockquote>
-            <MentionInput members={project.members} value={composer.text} onChange={(text, mentions) => setComposer({ text, mentions })} onSubmit={submitNew} autoFocus placeholder="Comment on this selection. Type @ to mention someone." />
-            <div className="row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
-              <button className="btn btn-ghost btn-sm" onClick={props.onDraftDone}>
-                Cancel
-              </button>
-              <button className="btn btn-primary btn-sm" disabled={busy || !composer.text.trim()} onClick={submitNew}>
-                Comment
+        {canComment &&
+          lost.map((field) => (
+            <div className="thread composing" key={field}>
+              <p className="small">Somebody has deleted the comment that you were writing this for. Copy it if you want to keep it.</p>
+              <Words text={fields.get(field)!.text} />
+              <button className="btn btn-ghost btn-sm" onClick={() => leave(field)}>
+                Throw it away
               </button>
             </div>
+          ))}
+        {place && canComment && (
+          <div className="thread composing">
+            {place.moved && <p className="small muted">{MOVED}:</p>}
+            <blockquote className="quote" id="new-comment-words">
+              {place.quotedText || '(selection)'}
+            </blockquote>
+            {writing('new', () => send('new', '', 'POST'), 'Comment', undefined, {
+              label: place.moved ? MOVED : undefined,
+              describedBy: 'new-comment-words',
+              placeholder: 'Comment on this selection. Type @ to mention someone.',
+            })}
           </div>
         )}
 
-        {visible.length === 0 && !(draft && canComment) && !props.failed && (
+        {visible.length === 0 && !(place && canComment) && !props.failed && (
           <p className="hint">
             {filter === 'open' ? (canComment ? 'No open comments. Select some text and press Comment.' : 'No open comments.') : filter === 'resolved' ? 'Nothing resolved yet.' : 'No comments involve you yet.'}
           </p>
@@ -221,10 +262,14 @@ export function CommentsPanel(props: {
 
         {visible.map(({ t, loose }) => {
           return (
-            <div key={t.id} id={`thread-${t.id}`} className={`thread${t.id === activeId ? ' active' : ''}${loose ? ' loose' : ''}`} onClick={() => props.onActive(t.id)}>
-              <blockquote className="quote" onClick={() => jump(t)} title={loose ? undefined : 'Jump to this text'}>
-                {t.quotedText || '(selection)'}
-              </blockquote>
+            <div key={t.id} id={`thread-${t.id}`} className={`thread${t.id === activeId ? ' active' : ''}${loose ? ' loose' : ''}`} onClick={(e) => onThread(t, e)}>
+              {loose ? (
+                <blockquote className="quote">{t.quotedText || '(selection)'}</blockquote>
+              ) : (
+                <button type="button" className="quote" onClick={(e) => goTo(t, e)} title="Show these words in the script">
+                  {t.quotedText || '(selection)'}
+                </button>
+              )}
               {loose && (
                 <div className="row wrap" style={{ margin: '0 0 6px' }}>
                   <span className="small faint grow">The words this comment was about are no longer in the script.</span>
@@ -250,7 +295,7 @@ export function CommentsPanel(props: {
                     {canComment && (c.author.id === user?.id || project.myRole === 'owner') && (
                       <span className="comment-actions">
                         {c.author.id === user?.id && (
-                          <button className="btn btn-ghost btn-sm" onClick={() => setEditing({ commentId: c.id, was: c.body, text: c.body, mentions: c.mentions })}>
+                          <button className="btn btn-ghost btn-sm" onClick={() => unsent.open(`edit:${c.id}`, { was: c.body, text: c.body, mentions: c.mentions })}>
                             Edit
                           </button>
                         )}
@@ -260,18 +305,8 @@ export function CommentsPanel(props: {
                       </span>
                     )}
                   </div>
-                  {canComment && editing?.commentId === c.id ? (
-                    <div style={{ marginTop: 6 }}>
-                      <MentionInput members={project.members} value={editing.text} onChange={(text, mentions) => setEditing({ ...editing, text, mentions })} onSubmit={() => saveEdit(t)} autoFocus />
-                      <div className="row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
-                        <button className="btn btn-ghost btn-sm" onClick={() => setEditing(null)}>
-                          Cancel
-                        </button>
-                        <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => saveEdit(t)}>
-                          Save
-                        </button>
-                      </div>
-                    </div>
+                  {canComment && fields.has(`edit:${c.id}`) ? (
+                    <div style={{ marginTop: 6 }}>{writing(`edit:${c.id}`, () => send(`edit:${c.id}`, `/${t.id}/replies/${c.id}`, 'PATCH', t.id), 'Save', t.id, { label: 'Change this comment' })}</div>
                   ) : (
                     <p className="comment-body">
                       <Body text={c.body} members={project.members} />
@@ -281,21 +316,16 @@ export function CommentsPanel(props: {
               ))}
               {canComment && (
                 <div className="thread-foot">
-                  {reply?.threadId === t.id ? (
-                    <div>
-                      <MentionInput members={project.members} value={reply.text} onChange={(text, mentions) => setReply({ threadId: t.id, text, mentions })} onSubmit={submitReply} autoFocus placeholder="Reply. Type @ to mention someone." />
-                      <div className="row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
-                        <button className="btn btn-ghost btn-sm" onClick={() => setReply(null)}>
-                          Cancel
-                        </button>
-                        <button className="btn btn-primary btn-sm" disabled={busy || !reply.text.trim()} onClick={submitReply}>
-                          Reply
-                        </button>
-                      </div>
-                    </div>
+                  {/* Somebody has done that while this person is still answering. Otherwise it is not in this list. */}
+                  {t.status === 'resolved' && filter === 'open' && <p className="small muted">{t.resolvedBy ? `${t.resolvedBy.name} has resolved this.` : 'This has been resolved.'}</p>}
+                  {fields.has(`reply:${t.id}`) ? (
+                    <div>{writing(`reply:${t.id}`, () => send(`reply:${t.id}`, `/${t.id}/replies`, 'POST', t.id), 'Reply', t.id, {
+                        label: `Reply to ${t.createdBy.name}`,
+                        placeholder: 'Reply. Type @ to mention someone.',
+                      })}</div>
                   ) : (
                     <div className="row">
-                      <button className="btn btn-ghost btn-sm" onClick={() => setReply({ threadId: t.id, text: '', mentions: [] })}>
+                      <button className="btn btn-ghost btn-sm" onClick={() => unsent.open(`reply:${t.id}`)}>
                         Reply
                       </button>
                       <div className="grow" />

@@ -1060,6 +1060,23 @@ describe('undo', () => {
     });
   });
 
+  it('says whether there was nothing left to take back, or only nothing to show for it', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', 'two']);
+    const told: string[] = [];
+    ann.undo.onNothing = (what, none) => told.push(`${what} ${none}`);
+    ann.undo.undo(ann.state);
+    ann.undo.redo(ann.state);
+    expect(told).toEqual(['undo true', 'redo true']);
+    ann.goTo(0, 3);
+    ann.type('!');
+    room.settle();
+    ben.goTo(0, 4);
+    for (let i = 0; i < 4; i++) ben.backspace();
+    room.settle();
+    ann.undo.undo(ann.state);
+    expect(told.slice(2)).toEqual(['undo false']);
+  });
+
   it('brings back the only word that kept a line in the script', () => {
     const { room, ann, ben } = two(['1', 'one'], ['2', 'two words'], ['3', 'three']);
     ben.goTo(1, 3);

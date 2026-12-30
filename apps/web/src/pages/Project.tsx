@@ -161,6 +161,8 @@ function NoWayIn({ id }: { id: string }) {
   );
 }
 
+const COMMENT_LEFT = 'You were writing a comment. Copy it if you want to keep it.';
+
 const roleText = (role: Role) =>
   `Your role in this project is now ${ROLE_LABELS[role]}. ${can(role, 'edit') ? 'You can edit the script.' : can(role, 'comment') ? 'You can read and comment, but not edit.' : 'You can read the script and its comments, but not change anything.'}`;
 
@@ -181,7 +183,7 @@ function OpenProject(props: {
   const tell = useCallback((notice: Notice) => onNotices((list) => [...list, notice]), [onNotices]);
   const halfWritten = useRef('');
   const openAnew = useCallback(() => {
-    if (halfWritten.current) tell({ text: 'You were writing a comment. Copy it if you want to keep it.', words: halfWritten.current });
+    if (halfWritten.current) tell({ text: COMMENT_LEFT, words: halfWritten.current });
     reopen.current();
   }, [tell]);
 
@@ -286,6 +288,12 @@ function OpenProject(props: {
           {words && ' These last words of yours may not be in the script. Copy them if you want to keep them.'}
         </p>
         {words && <Words text={words} onCopied={() => void script.forget()} />}
+        {halfWritten.current && (
+          <>
+            <p style={{ margin: '16px 0 0' }}>{COMMENT_LEFT}</p>
+            <Words text={halfWritten.current} />
+          </>
+        )}
         {refusal === 'no-access' && (
           <p style={{ marginTop: 16 }}>
             <Link to="/">Back to projects</Link>

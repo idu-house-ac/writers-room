@@ -5,18 +5,35 @@ import type { MemberSummary } from '@writers-room/shared';
 export function MentionInput(props: {
   members: MemberSummary[];
   value: string;
+  /** The ids of those who are mentioned in it already. */
+  mentions: readonly string[];
   onChange: (value: string, mentions: string[]) => void;
   onSubmit: () => void;
+  /** What the field is for, for screen readers. */
+  label?: string;
+  /** The id of what says more about it on the page. */
+  describedBy?: string;
   placeholder?: string;
-  autoFocus?: boolean;
-  disabled?: boolean;
+  readOnly?: boolean;
+  /** It has just been opened and takes the keyboard. */
+  fresh?: boolean;
+  /** It has it now. */
+  onTaken?: () => void;
 }) {
-  const { members, value, onChange } = props;
+  const { members, value, onChange, fresh, onTaken } = props;
   const ref = useRef<HTMLTextAreaElement>(null);
   const [query, setQuery] = useState<{ at: number; text: string } | null>(null);
   const [index, setIndex] = useState(0);
-  const [picked, setPicked] = useState<Map<string, string>>(new Map()); // name → id
+  const [picked, setPicked] = useState(() => new Map(members.filter((m) => props.mentions.includes(m.id)).map((m) => [m.name, m.id]))); // name → id
   const [caret, setCaret] = useState<number | null>(null);
+
+  useLayoutEffect(() => {
+    const field = ref.current;
+    if (!fresh || !field) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    onTaken?.();
+  }, [fresh, onTaken]);
 
   useLayoutEffect(() => {
     if (caret === null || !ref.current) return;
@@ -70,6 +87,8 @@ export function MentionInput(props: {
         return;
       }
       if (e.key === 'Escape') {
+        // Only the list of names goes away.
+        e.stopPropagation();
         setQuery(null);
         return;
       }
@@ -88,12 +107,12 @@ export function MentionInput(props: {
         rows={3}
         value={value}
         placeholder={props.placeholder ?? 'Write a comment. Type @ to mention someone. ⌘/Ctrl+Enter to send.'}
-        autoFocus={props.autoFocus}
-        disabled={props.disabled}
+        readOnly={props.readOnly}
         onChange={(e) => update(e.target.value)}
         onKeyDown={onKeyDown}
         onBlur={() => setTimeout(() => setQuery(null), 150)}
-        aria-label="Comment"
+        aria-label={props.label ?? 'Comment'}
+        aria-describedby={props.describedBy}
       />
       {candidates.length > 0 && (
         <div className="mention-list" role="listbox">

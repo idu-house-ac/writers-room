@@ -7,17 +7,22 @@ import { ConfirmEmailNotice } from '../components/ConfirmEmailNotice';
 import { Dialog } from '../components/Dialog';
 import { Invitations, useInvitations } from '../components/Invitations';
 import { NewProjectDialog } from '../components/NewProjectDialog';
-import { ArchiveProject, LeaveProject, ShareProject } from '../components/ProjectActions';
+import { ArchiveProject, LeaveProject, RenameProject, ShareProject } from '../components/ProjectActions';
 import { ProjectCard } from '../components/ProjectCard';
+import { Said } from '../components/Said';
 import { NOT_IN_IT, notInIt, ownersOf } from '../components/sharing';
 import { lostScripts } from '../components/LostScript';
 import { LastBackup, ServerProblems, useServerStatus } from '../components/ServerNotes';
 import { TopBar } from '../components/TopBar';
 import { keptScripts, type KeptScript } from '../editor/browserCopy';
-import { focusAgain } from '../lib/focus';
+import { focusAgain, inView } from '../lib/focus';
 
 /** Whoever comes back to this window sees the projects as they are now, but not more often than this. */
 const AGAIN_MS = 5_000;
+
+type Format = FormatProfileId | 'all';
+const hasFormat = (format: Format, project: ProjectSummary) => format === 'all' || project.formatProfile === format;
+const isFound = (search: string, project: ProjectSummary) => project.title.toLowerCase().includes(search.trim().toLowerCase());
 
 /** The projects of which this browser may have words that the server does not have. */
 function useWaiting(): ReadonlySet<string> {
@@ -99,12 +104,17 @@ export function DashboardPage() {
   const [archived, setArchived] = useState(0);
   const lost = useLost(projects);
   const [error, setError] = useState<string | null>(null);
+  /** What came of the last thing that somebody has done here. */
+  const [done, setDone] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [format, setFormat] = useState<FormatProfileId | 'all'>('all');
+  const [format, setFormat] = useState<Format>('all');
   const [showArchived, setShowArchived] = useState(false);
+  /** The same for whoever has waited for an answer meanwhile. */
+  const withArchived = useRef(showArchived);
+  withArchived.current = showArchived;
   const [creating, setCreating] = useState(false);
   /** The project that somebody is sharing, leaving or archiving, or is not in any more, as it turned out. */
-  const [doing, setDoing] = useState<{ what: 'share' | 'leave' | 'archive' | 'gone'; project: ProjectSummary } | null>(null);
+  const [doing, setDoing] = useState<{ what: 'share' | 'rename' | 'leave' | 'archive' | 'gone'; project: ProjectSummary } | null>(null);
   const [presence, setPresence] = useState<Record<string, UserSummary[]>>({});
 
   useEffect(() => {
@@ -131,6 +141,7 @@ export function DashboardPage() {
   /** `unasked`: somebody has only come back to this window. When that does not work, the list stays as it is, without a word. */
   async function load(unasked = false) {
     const turn = ++asked.current;
+    const showArchived = withArchived.current;
     const find = async (also: boolean) => (await api<{ projects: ProjectSummary[] }>(`/projects${also ? '?archived=1' : ''}`)).projects;
     try {
       const found = await find(showArchived);
@@ -182,16 +193,37 @@ export function DashboardPage() {
     oneLess();
   }
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (projects ?? []).filter((p) => (format === 'all' || p.formatProfile === format) && (!q || p.title.toLowerCase().includes(q)));
-  }, [projects, search, format]);
+  const visible = useMemo(() => (projects ?? []).filter((p) => hasFormat(format, p) && isFound(search, p)), [projects, search, format]);
+
+  /** A project that is new, or has a new title. It is shown, whatever was being looked for. */
+  function showOne(project: ProjectSummary) {
+    // An answer that is still on its way does not know it.
+    asked.current++;
+    setProjects((list) => list && [project, ...list.filter(({ id }) => id !== project.id)]);
+    setSearch((now) => (isFound(now, project) ? now : ''));
+    setFormat((now) => (hasFormat(now, project) ? now : 'all'));
+    void load(true);
+  }
+
+  function begin(what: 'share' | 'rename' | 'leave' | 'archive', project: ProjectSummary) {
+    setDone(null);
+    setDoing({ what, project });
+  }
+
+  // The new card is right below it, however far down the one was that was copied.
+  const doneBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (done) inView(doneBox.current);
+  }, [done]);
 
   async function act(project: ProjectSummary, what: 'unarchive' | 'duplicate') {
     setError(null);
+    setDone(null);
     try {
-      await api(`/projects/${project.id}/${what}`, { method: 'POST' });
-      await load();
+      const { project: answer } = await api<{ project: ProjectSummary }>(`/projects/${project.id}/${what}`, { method: 'POST' });
+      if (what === 'unarchive') return await load();
+      showOne(answer);
+      setDone(`\u201c${answer.title}\u201d has the script as it is now. People, comments and earlier versions were not copied.`);
     } catch (err) {
       if (notInIt(err)) gone(project);
       else if (!signInEnds(err)) setError(errorMessage(err));
@@ -227,7 +259,10 @@ export function DashboardPage() {
               <button className="btn" disabled title="Importing Fountain and Final Draft files is not ready yet">
                 Import
               </button>
-              <button className="btn btn-primary" onClick={() => setCreating(true)}>
+              <button className="btn btn-primary" onClick={() => {
+                  setDone(null);
+                  setCreating(true);
+                }}>
                 New project
               </button>
             </div>
@@ -253,6 +288,10 @@ export function DashboardPage() {
         </div>
 
         {error && <p className="notice notice-error" role="alert" style={{ marginBottom: 16 }}>{error}</p>}
+
+        <div ref={doneBox} style={{ marginBottom: done ? 16 : 0 }}>
+          <Said done={done} />
+        </div>
 
         {lost.map(({ id, project }) => (
           <p className="notice" style={{ marginBottom: 16 }} key={id}>
@@ -300,9 +339,10 @@ export function DashboardPage() {
                 project={p}
                 here={presence[p.id] ?? []}
                 waiting={waiting.has(p.id)}
-                onShare={() => setDoing({ what: 'share', project: p })}
-                onLeave={() => setDoing({ what: 'leave', project: p })}
-                onArchive={() => setDoing({ what: 'archive', project: p })}
+                onShare={() => begin('share', p)}
+                onRename={() => begin('rename', p)}
+                onLeave={() => begin('leave', p)}
+                onArchive={() => begin('archive', p)}
                 onUnarchive={() => act(p, 'unarchive')}
                 onDuplicate={() => act(p, 'duplicate')}
               />
@@ -323,6 +363,7 @@ export function DashboardPage() {
           signInEnds={signInEnds}
         />
       )}
+      {doing?.what === 'rename' && <RenameProject project={doing.project} onClose={() => setDoing(null)} onRenamed={showOne} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
       {doing?.what === 'leave' && <LeaveProject project={doing.project} onClose={() => setDoing(null)} onLeft={oneLess} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
       {doing?.what === 'archive' && <ArchiveProject project={doing.project} onClose={() => setDoing(null)} onDone={oneLess} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
       {doing?.what === 'gone' && (
@@ -336,7 +377,7 @@ export function DashboardPage() {
           onClose={() => setCreating(false)}
           onCreated={(p) => {
             setCreating(false);
-            setProjects((list) => [p, ...(list ?? [])]);
+            showOne(p);
           }}
         />
       )}

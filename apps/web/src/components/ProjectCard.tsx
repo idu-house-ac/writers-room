@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 import { can, FORMAT_LABELS, onTeam, ROLE_LABELS, type ProjectSummary, type UserSummary } from '@writers-room/shared';
 import { useAuth } from '../auth';
+import { pagesText } from '../lib/pages';
 import { timeAgo } from '../lib/time';
 import { Avatar } from './Avatar';
 import { Menu } from './Menu';
@@ -11,6 +12,7 @@ export function ProjectCard({
   here = [],
   waiting = false,
   onShare,
+  onRename,
   onDuplicate,
   onLeave,
   onArchive,
@@ -22,6 +24,7 @@ export function ProjectCard({
   /** This browser may have words that never reached the server. */
   waiting?: boolean;
   onShare: () => void;
+  onRename: () => void;
   onDuplicate: () => void;
   onLeave: () => void;
   onArchive: () => void;
@@ -60,6 +63,7 @@ export function ProjectCard({
                     Open
                   </Link>
                   {item('Share…', onShare)}
+                  {can(project.myRole, 'edit') && item('Rename…', onRename)}
                   {can(project.myRole, 'duplicate') && onTeam(user?.standing) && item('Duplicate', onDuplicate)}
                   {item('Leave…', onLeave)}
                   {can(project.myRole, 'archive') && (archived ? item('Bring back', onUnarchive) : item('Archive…', onArchive, 'danger'))}
@@ -82,7 +86,7 @@ export function ProjectCard({
         {waiting && <p className="notice small">This browser may have words that are not in this script yet. Open it to send them.</p>}
         <div className="row between" style={{ alignItems: 'flex-end' }}>
           <span className="small muted">
-            {!project.pageCount ? 'No script yet' : project.pageCount === 1 ? '1 page' : `${project.pageCount} pages`}
+            {pagesText(project.pageCount ?? 0, 'No script yet')}
             <br />
             Edited {timeAgo(project.updatedAt)}
             {project.lastEditedBy ? ` by ${project.lastEditedBy.name}` : ''}

@@ -2,12 +2,13 @@ import { useMemo, useState } from 'react';
 import { getProfile, shownText, type ProjectDetail, type ScriptBlock, type SnapshotDetail, type SnapshotSummary } from '@writers-room/shared';
 import { Dialog } from '../components/Dialog';
 import { profileCss } from '../editor/pageStyles';
+import { pagesText } from '../lib/pages';
 import { diffScripts, diffSummary, type DiffBlock } from './diff';
-import { snapshotTitle } from './names';
+import { snapshotName } from './names';
 
 type Side = SnapshotDetail | 'current';
 
-const name = (s: Side) => (s === 'current' ? 'the script now' : snapshotTitle(s, true));
+const name = (s: Side) => (s === 'current' ? 'the script now' : snapshotName(s));
 
 /** A read-only rendering of blocks in the paper's own styling. */
 function Paper({ blocks, children }: { blocks?: ScriptBlock[]; children?: React.ReactNode }) {
@@ -68,7 +69,7 @@ export function VersionDialog(props: {
   b?: Side;
   currentBlocks: () => ScriptBlock[];
   canRestore: boolean;
-  onRestore: (s: SnapshotSummary) => void;
+  onRestore: (s: SnapshotSummary, byMouse: boolean) => void;
   onClose: () => void;
 }) {
   const { a, b } = props;
@@ -100,10 +101,10 @@ export function VersionDialog(props: {
             </div>
           </>
         )}
-        {props.mode === 'preview' && <span className="small muted">Read-only copy. {a !== 'current' && `${a.pageCount} ${a.pageCount === 1 ? 'page' : 'pages'}.`}</span>}
+        {props.mode === 'preview' && <span className="small muted">Read-only copy. {a !== 'current' && `${pagesText(a.pageCount, 'Nothing is written in it')}.`}</span>}
         {props.mode === 'preview' && <div className="grow" />}
         {props.canRestore && restorable && (
-          <button className="btn btn-primary btn-sm" onClick={() => props.onRestore(restorable)}>
+          <button className="btn btn-primary btn-sm" onClick={(e) => props.onRestore(restorable, e.detail > 0)}>
             Restore this version
           </button>
         )}

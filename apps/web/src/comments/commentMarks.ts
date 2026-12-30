@@ -1,7 +1,8 @@
-// Highlights the words of open comments, looked up from their anchors after every change.
+// Highlights the words of open comments, and those of the one that somebody is looking at. They are looked up from their
+// anchors after every change.
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import type { CommentThread } from '@writers-room/shared';
 import type { ScriptDoc } from '@writers-room/shared/script';
 import { hearCaret } from '../editor/steady';
@@ -21,12 +22,24 @@ export const commentMarksKey = new PluginKey<CommentMarksState>('commentMarks');
 
 const LOOK_AGAIN_MS = 50;
 
+function lookAgain(view: EditorView): void {
+  if (!commentMarksKey.getState(view.state)?.dirty) return;
+  hearCaret(view);
+  view.dispatch(view.state.tr.setMeta(commentMarksKey, { recompute: true }).setMeta('addToHistory', false));
+}
+
+/** Where the words of a thread are, also right after somebody has written. Null: they are not in the script. */
+export function wordsOf(view: EditorView, threadId: string): CommentRange | null {
+  lookAgain(view);
+  return commentMarksKey.getState(view.state)?.ranges.get(threadId) ?? null;
+}
+
 export function commentMarksPlugin(script: ScriptDoc): Plugin<CommentMarksState> {
   const build = (doc: PmNode, threads: CommentThread[], activeId: string | null): CommentMarksState => {
     const ranges = commentRanges(script, doc, threads);
     const marks = threads.flatMap(({ id, status }) => {
       const range = ranges.get(id);
-      if (!range || status !== 'open') return [];
+      if (!range || (status !== 'open' && id !== activeId)) return [];
       return [Decoration.inline(range.from, range.to, { class: `comment-mark${id === activeId ? ' comment-mark-active' : ''}`, 'data-thread': id })];
     });
     return { threads, activeId, decorations: DecorationSet.create(doc, marks), ranges, dirty: false };
@@ -51,9 +64,7 @@ export function commentMarksPlugin(script: ScriptDoc): Plugin<CommentMarksState>
           if (st?.dirty && !timer) {
             timer = setTimeout(() => {
               timer = null;
-              if (!commentMarksKey.getState(view.state)?.dirty) return;
-              hearCaret(view);
-              view.dispatch(view.state.tr.setMeta(commentMarksKey, { recompute: true }).setMeta('addToHistory', false));
+              lookAgain(view);
             }, LOOK_AGAIN_MS);
           }
         },

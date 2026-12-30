@@ -111,6 +111,20 @@ test.describe('going back to a version', () => {
     await expect(olive.page.getByRole('status').filter({ hasText: 'You went back to the copy from before a restore' })).toBeVisible();
     await keyboard.press('Escape');
     await expect(olive.page.locator('.toast')).toHaveCount(0);
+
+    // As soon as somebody has written on, it would take that back as well.
+    await historyOf(olive).locator('.version', { hasText: 'First draft' }).getByRole('button', { name: 'Restore' }).focus();
+    await keyboard.press('Enter');
+    await ben.reads(SCRIPT);
+    await keyboard.press('Tab');
+    await expect(olive.page.getByRole('button', { name: 'Take that back' })).toBeFocused();
+    await ben.click('Rain. Tomas drags');
+    await expect(olive.page.getByRole('button', { name: 'Take that back' })).toBeVisible();
+    await ben.type(' He waits.');
+    await expect(olive.page.getByRole('button', { name: 'Take that back' })).toHaveCount(0);
+    await expect(olive.page.locator('.toast')).toBeFocused();
+    await expect(olive.page.locator('.toast')).toContainText(BEFORE);
+    await olive.reads(rainWith(' He waits.'));
   });
 });
 
@@ -439,6 +453,20 @@ test.describe('the projects page', () => {
     const { projects } = (await (await api.get('/api/projects')).json()) as { projects: Project[] };
     for (const { id } of [...made, ...projects.filter(({ title }) => title.includes(mark) && title !== made[0]!.title)]) await archive(api, id);
     await api.dispose();
+  });
+
+  test('shows by itself how long a script is that somebody has just left', async ({ room }) => {
+    const { project, olive } = await room({ script: LONG });
+    const { page } = olive;
+    await expect(olive.status).toHaveText('Saved');
+    const pages = page.locator('.statusbar').getByText(/^\d+ pages$/);
+    const before = (await pages.textContent())!;
+    await olive.click('Above 1.', 'start');
+    for (const key of ['ControlOrMeta+a', 'ControlOrMeta+c', 'ArrowRight', 'ControlOrMeta+v']) await page.keyboard.press(key);
+    await expect(pages).not.toHaveText(before);
+    const now = (await pages.textContent())!;
+    await page.getByRole('link', { name: /Writers Room/ }).first().click();
+    await expect(card(page, project.title)).toContainText(now);
   });
 
   test('and all others never speak of 0 pages or 1 pages', async ({ room, arrive }) => {

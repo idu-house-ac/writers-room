@@ -20,6 +20,9 @@ import { focusAgain, inView } from '../lib/focus';
 /** Whoever comes back to this window sees the projects as they are now, but not more often than this. */
 const AGAIN_MS = 5_000;
 
+/** A script that somebody has just left is stored and its pages are counted at once, or two seconds later when others are still in it. */
+const COUNTED_MS = [1_500, 4_000];
+
 type Format = FormatProfileId | 'all';
 const hasFormat = (format: Format, project: ProjectSummary) => format === 'all' || project.formatProfile === format;
 const isFound = (search: string, project: ProjectSummary) => project.title.toLowerCase().includes(search.trim().toLowerCase());
@@ -165,9 +168,11 @@ export function DashboardPage() {
       void load(true);
     };
     void load();
+    const soon = COUNTED_MS.map((ms) => setTimeout(() => void load(true), ms));
     window.addEventListener('focus', again);
     document.addEventListener('visibilitychange', again);
     return () => {
+      soon.forEach(clearTimeout);
       window.removeEventListener('focus', again);
       document.removeEventListener('visibilitychange', again);
     };

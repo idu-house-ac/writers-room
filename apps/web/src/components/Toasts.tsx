@@ -25,12 +25,14 @@ export function useToasts() {
   const [passing, setPassing] = useState<Toast | null>(null);
   const say = useCallback((text: string) => setPassing({ id: ++count, text, seconds: PASSING }), []);
   const stay = useCallback((text: string, seconds: number, button?: ToastButton) => setStaying({ id: ++count, text, seconds, button }), []);
+  /** What the button would do is not right any more. The words stay. */
+  const withoutButton = useCallback(() => setStaying((toast) => toast && { ...toast, button: undefined }), []);
   const close = useCallback((id: number) => {
     const without = (toast: Toast | null) => (toast?.id === id ? null : toast);
     setStaying(without);
     setPassing(without);
   }, []);
-  return { toasts: [staying, passing].filter((toast) => toast !== null), say, stay, close };
+  return { toasts: [staying, passing].filter((toast) => toast !== null), say, stay, withoutButton, close };
 }
 
 /** `onLeft`: whoever has closed one with the keyboard or the mouse on it goes on somewhere else. */
@@ -58,10 +60,11 @@ function Card({ toast: { text, button, seconds }, onClose, onLeft }: { toast: To
     const timer = setTimeout(() => close.current(), seconds * 1000);
     return () => clearTimeout(timer);
   }, [stays, seconds]);
-  // What was pressed to get here can be gone. Then the next press of Tab comes to the button.
+  // What was pressed to get here can be gone. Then the next press of Tab comes to the button. That can go while the keyboard is on it.
   const hasButton = Boolean(button);
   useEffect(() => {
-    if (hasButton) focusAgain(card.current);
+    if (hasButton || held.keyboard) focusAgain(card.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasButton]);
 
   const leave = () => {

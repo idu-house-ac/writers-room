@@ -28,7 +28,7 @@ import { useUnsent } from '../comments/useUnsent';
 import { anchorsOf } from '../comments/anchors';
 import { NotificationBell } from '../components/NotificationBell';
 import { HistoryPanel } from '../history/HistoryPanel';
-import { goBackTo } from '../history/goBack';
+import { goBackTo, onceChanged } from '../history/goBack';
 import { wentBack } from '../history/names';
 import { Ended } from './Ended';
 import { Leaving } from './leaving';
@@ -116,7 +116,7 @@ export function EditorScreen(props: {
   const [commentsOpen, setCommentsOpenState] = useState(Boolean(searchParams.get('thread')));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyKey, setHistoryKey] = useState(0);
-  const { toasts, say, stay, close: closeToast } = useToasts();
+  const { toasts, say, stay, withoutButton, close: closeToast } = useToasts();
   const setCommentsOpen = (v: boolean | ((o: boolean) => boolean)) => {
     setCommentsOpenState((o) => {
       const next = typeof v === 'function' ? v(o) : v;
@@ -185,11 +185,15 @@ export function EditorScreen(props: {
   useEffect(() => {
     // "Amadin went back to Draft 2"
     let hasGoneBack = false;
+    let forget: (() => void) | undefined;
     const stop = script.onLive((message) => {
       if (message.type !== 'restore') return;
       const { before } = message;
       hasGoneBack = true;
       stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => goBackTo(project.id, before) } : undefined);
+      // Later it would take back what somebody has written since. The copy stays in History.
+      forget?.();
+      forget = before ? onceChanged(script.script, withoutButton) : undefined;
       setHistoryKey((k) => k + 1);
     });
     script.undo.onNothing = (what, none) => {
@@ -198,9 +202,10 @@ export function EditorScreen(props: {
     };
     return () => {
       stop();
+      forget?.();
       script.undo.onNothing = null;
     };
-  }, [script, project.id, say, stay]);
+  }, [script, project.id, say, stay, withoutButton]);
   useEffect(() => {
     if (!editor) return;
     script.undo.onChange = (was) => showChange(editor.view, was);

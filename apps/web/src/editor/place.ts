@@ -1,0 +1,32 @@
+// Takes the window to a place in the script: a match, a scene, the words of a comment, what Undo has changed.
+import type { EditorView } from '@tiptap/pm/view';
+
+/** Where in the window a place comes to that could not be seen before, measured from the top. */
+const HEIGHT = { third: 1 / 3, top: 1 / 10 };
+
+/**
+ * The editor only scrolls by itself while the keyboard is in the script, and it never is for somebody who only reads,
+ * or who types in the search field. This does it for everybody. What can be seen already stays where it is.
+ * `where`: a match or some words come to the upper third of the window, the beginning of a scene to its top.
+ */
+export function showPlace(view: EditorView, from: number, to = from, where: keyof typeof HEIGHT = 'third'): void {
+  const area = view.dom.closest<HTMLElement>('.paper-scroll');
+  if (!area) return;
+  const size = view.state.doc.content.size;
+  let start: { top: number; bottom: number; left: number };
+  let end: { bottom: number; right: number };
+  try {
+    start = view.coordsAtPos(Math.min(from, size), 1);
+    end = view.coordsAtPos(Math.min(to, size), -1);
+  } catch {
+    // It is not on the page yet.
+    return;
+  }
+  const box = area.getBoundingClientRect();
+  // The rows at the very edge are easily missed.
+  const edge = Math.min(2 * (start.bottom - start.top), box.height / 6);
+  const lowest = where === 'top' ? box.top + box.height / 2 : box.bottom - edge;
+  const isSeen = start.top >= box.top + (where === 'top' ? 0 : edge) && Math.min(end.bottom, start.top + box.height / 2) <= lowest;
+  if (!isSeen) area.scrollTop += start.top - box.top - box.height * HEIGHT[where];
+  if (start.left < box.left || end.right > box.right) area.scrollLeft += start.left - box.left - box.width / 4;
+}

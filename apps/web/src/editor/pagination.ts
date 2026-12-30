@@ -36,12 +36,14 @@ function pageBreakDom(page: number, more: string | null, contd: string | null, u
   gap.className = 'pb-gap';
   const bottom = document.createElement('div');
   bottom.className = 'pb-bottom';
-  // Fill the lines the previous page left unused, so every page draws at its full height.
-  bottom.style.height = `calc(var(--page-bottom) + ${unusedLines} * var(--line))`;
+  // Fill the lines the previous page left unused, so every page draws at its full height. (MORE) and the
+  // name on the next page stand in the margins.
+  bottom.style.height = `calc(var(--page-bottom) + ${unusedLines - (more ? 1 : 0)} * var(--line))`;
   const dark = document.createElement('div');
   dark.className = 'pb-dark';
   const top = document.createElement('div');
   top.className = 'pb-top';
+  if (contd) top.style.height = 'calc(var(--page-top) - var(--line))';
   const num = document.createElement('span');
   num.className = 'pb-number';
   num.textContent = `${page}.`;
@@ -72,16 +74,12 @@ function compute(state: EditorState, profile: FormatProfile, mode: ViewMode, cac
     const prevLast = prev.entries.at(-1);
     const unused = result.linesPerPage - prev.usedLines;
     const blockPos = positions[first.block]!;
-    if (first.lineFrom === 0) {
-      decos.push(
-        Decoration.widget(blockPos, () => pageBreakDom(page.number, null, null, unused), { side: -1, key: `pb-${page.number}-${unused}`, ignoreSelection: true }),
-        Decoration.node(blockPos, blockPos + nodes[first.block]!.nodeSize, { class: 'page-start' }),
-      );
-    } else {
-      const pos = blockPos + 1 + first.charFrom;
-      const more = prevLast?.more ? profile.continuation.more : null;
-      decos.push(Decoration.widget(pos, () => pageBreakDom(page.number, more, first.contdCue ?? null, unused), { side: -1, key: `pb-${page.number}-${first.charFrom}-${unused}`, ignoreSelection: true }));
-    }
+    // In front of a line, or in the middle of one. A speech can go on in both ways.
+    const pos = first.charFrom === 0 ? blockPos : blockPos + 1 + first.charFrom;
+    const more = prevLast?.more ? profile.continuation.more : null;
+    const contd = first.contdCue ?? null;
+    decos.push(Decoration.widget(pos, () => pageBreakDom(page.number, more, contd, unused), { side: -1, key: `pb-${page.number}-${first.charFrom}-${unused}-${more}-${contd}`, ignoreSelection: true }));
+    if (first.charFrom === 0) decos.push(Decoration.node(blockPos, blockPos + nodes[first.block]!.nodeSize, { class: 'page-start' }));
   }
   return { result, decorations: DecorationSet.create(state.doc, decos) };
 }

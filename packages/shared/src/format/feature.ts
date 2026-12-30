@@ -44,7 +44,7 @@ export const FEATURE_PROFILE: FormatProfile = {
       tabTo: 'character',
       keepWithNext: false,
       keepWithPrevious: false,
-      splittable: 'anywhere',
+      splittable: 'sentence',
     },
     character: {
       label: 'Character',
@@ -126,5 +126,7 @@ export const FEATURE_PROFILE: FormatProfile = {
     },
   },
   continuation: { more: '(MORE)', contd: "(CONT'D)" },
+  sceneNumbers: { leftIn: 0.75, rightIn: 8 },
   minSplitLines: 2,
+  maxGapLines: 10,
 };

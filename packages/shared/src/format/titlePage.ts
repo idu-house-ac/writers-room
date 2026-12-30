@@ -3,7 +3,7 @@
 // left, draft and date at the bottom right.
 import type { FormatProfile } from './elements';
 import { linesPerPage } from './elements';
-import { wrapText } from './wrap';
+import { cellsOf, wrapText } from './wrap';
 
 export const TITLE_PAGE_FIELDS = ['title', 'credit', 'authors', 'basedOn', 'draft', 'date', 'contact'] as const;
 export type TitlePageField = (typeof TITLE_PAGE_FIELDS)[number];
@@ -71,7 +71,7 @@ export function titlePageLines(page: TitlePage, title: string, profile: FormatPr
   const { page: paper } = profile;
   const rows = linesPerPage(profile);
   const { charsPerInch, leftIn, rightIn, widthIn } = paper;
-  const inches = (text: string) => Array.from(text).length / charsPerInch;
+  const inches = (text: string) => cellsOf(text) / charsPerInch;
   const wrapped = (text: string, chars: number) => (text.trim() ? text.split('\n').flatMap((line) => wrapText(line, chars).map((part) => part.text)) : []);
   // Centred on the paper and not between the margins.
   const chars = Math.floor((widthIn - 2 * leftIn) * charsPerInch);

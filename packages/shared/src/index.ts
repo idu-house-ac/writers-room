@@ -249,6 +249,7 @@ export * from './format/wrap';
 export * from './format/pagination';
 export * from './format/script';
 export * from './format/titlePage';
+export * from './format/sheets';
 
 // ---- Comments and notifications (M3) ----
 

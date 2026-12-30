@@ -50,7 +50,7 @@ export interface PageGeometry {
   charsPerInch: number;
   linesPerInch: number;
   fontSizePt: number;
-  /** Page number position: baseline this far from the top edge, right-aligned to the right margin. */
+  /** The middle of the line with the page number is this far from the top edge. It ends at the right margin. */
   pageNumberTopIn: number;
 }
 
@@ -60,8 +60,12 @@ export interface FormatProfile {
   page: PageGeometry;
   elements: Record<ElementType, ElementRule>;
   continuation: { more: string; contd: string };
+  /** Beside a scene heading: where the number on the left begins and the one on the right ends, inches from the left edge. */
+  sceneNumbers: { leftIn: number; rightIn: number };
   /** Smallest number of lines a split may leave on either side of a page break. */
   minSplitLines: number;
+  /** The most lines that a page may stay empty so that a long sentence is not cut. */
+  maxGapLines: number;
 }
 
 export function elementLabel(profile: FormatProfile, type: ElementType): string {

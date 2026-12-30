@@ -116,7 +116,7 @@
 .paper ::selection { background: rgba(224, 176, 74, 0.35); }
 
 .page-break { display: block; user-select: none; }
-.pb-more, .pb-contd { height: var(--line); }
+.pb-more, .pb-contd { height: var(--line); white-space: pre; }
 .pb-gap { display: block; }
 .pb-bottom { height: var(--page-bottom); background: var(--paper); }
 .pb-dark { height: 40px; background: var(--bg); margin: 0 -60px; box-shadow: inset 0 14px 14px -14px rgba(0, 0, 0, 0.6), inset 0 -14px 14px -14px rgba(0, 0, 0, 0.6); }

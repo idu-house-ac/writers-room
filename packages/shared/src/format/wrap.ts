@@ -10,14 +10,15 @@ export interface WrappedLine {
  * Greedy word wrap that mirrors how browsers wrap `white-space: pre-wrap` text in a monospaced column:
  * breaks at spaces (trailing spaces hang past the right edge) and after a hyphen between letters or
  * digits; a single word longer than the column is broken at the column width. Returns at least one line.
+ * It can begin in the middle of the text and stop after some lines.
  */
-export function wrapText(text: string, width: number): WrappedLine[] {
+export function wrapText(text: string, width: number, from = 0, most = Infinity): WrappedLine[] {
   if (width < 1) width = 1;
   const n = text.length;
   const lines: WrappedLine[] = [];
-  let lineStart = 0;
+  let lineStart = from;
 
-  while (lineStart < n) {
+  while (lineStart < n && lines.length < most) {
     let i = lineStart;
     let lastBreak = -1;
     while (i < n) {
@@ -41,6 +42,9 @@ export function wrapText(text: string, width: number): WrappedLine[] {
     lines.push({ text: text.slice(lineStart, end).replace(/ +$/, ''), start: lineStart, end });
     lineStart = end;
   }
-  if (lines.length === 0) lines.push({ text: '', start: 0, end: 0 });
+  if (lines.length === 0) lines.push({ text: '', start: from, end: from });
   return lines;
 }
+
+/** How many places of the width of one letter a text takes. */
+export const cellsOf = (text: string): number => text.length;

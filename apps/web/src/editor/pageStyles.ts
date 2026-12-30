@@ -13,13 +13,16 @@ export function profileCss(profile: FormatProfile): string {
   font-size: ${p.fontSizePt}pt; line-height: var(--line);
   width: var(--page-width); padding: var(--page-top) 0 var(--page-bottom);
 }`);
+  // (MORE) and the name at the top of the next page stand where names stand, between two lines of the script or inside one.
+  const cue = profile.elements.character;
+  lines.push(`.paper :is(.pb-more, .pb-contd) { margin-left: ${cue.leftIn}in; }`);
   for (const type of ELEMENT_TYPES) {
     const r = profile.elements[type];
     lines.push(`.paper .el-${type} { margin-left: ${r.leftIn}in; width: ${r.widthIn}in; text-align: ${r.align}; margin-top: calc(${r.blankLinesBefore} * var(--line));${r.textCase === 'upper' ? ' text-transform: uppercase;' : ''} }`);
-    // Page gaps inside a block must span the full paper width; CONT'D cues sit at the character indent.
+    // Page gaps inside a block must span the full paper width; (MORE) and the name too.
     // Capitals are shown, not stored: see shownText() in the shared package, which measures them.
     lines.push(`.paper .el-${type} .pb-gap { margin-left: ${-r.leftIn}in; width: var(--page-width); }`);
-    lines.push(`.paper .el-${type} .pb-contd { margin-left: ${profile.elements.character.leftIn - r.leftIn}in; width: ${profile.elements.character.widthIn}in; }`);
+    lines.push(`.paper .el-${type} :is(.pb-more, .pb-contd) { margin-left: ${cue.leftIn - r.leftIn}in; }`);
   }
   lines.push(`.paper .el:first-child, .paper .el.page-start { margin-top: 0; }`);
   return lines.join('\n');

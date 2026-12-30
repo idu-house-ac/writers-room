@@ -31,8 +31,11 @@ export class ScriptUndo {
   private single = false;
   /** What the editor showed before the last step. */
   private was: PmNode | null = null;
-  /** Told when a key press shows nothing, because what it was about has been changed by somebody else, or by going back to a version. */
-  onNothing: ((what: 'undo' | 'redo') => void) | null = null;
+  /**
+   * Told when a key press shows nothing, because what it was about has been changed by somebody else, or by going back to a version.
+   * `none`: there was nothing left to take back or to bring again.
+   */
+  onNothing: ((what: 'undo' | 'redo', none: boolean) => void) | null = null;
   /** Told what the editor showed before, when something has been taken back or done again. */
   onChange: ((was: PmNode) => void) | null = null;
 
@@ -134,7 +137,7 @@ export class ScriptUndo {
     });
     if (deeds.length) to.push({ deeds, before, nothing });
     if (changed) this.onChange?.(state.doc);
-    else if (!nothing) this.onNothing?.(what);
+    else this.onNothing?.(what, nothing);
   }
 }
 

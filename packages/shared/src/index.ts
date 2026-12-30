@@ -317,9 +317,24 @@ export interface SnapshotSummary {
   kind: SnapshotKind;
   name: string | null;
   pageCount: number;
+  /** Who has changed the script since the version before. */
   authors: UserSummary[];
+  /** Who has named it, or gone back to another one. Null when it was made by itself. */
   createdBy: UserSummary | null;
   createdAt: string;
+  /** There is another one with the same name from the same minute. Only the seconds tell them apart. */
+  sameMinute?: boolean;
+}
+
+/** History shows named drafts and all other versions in two lists. */
+export const SNAPSHOT_LISTS = ['named', 'others'] as const;
+export type SnapshotList = (typeof SNAPSHOT_LISTS)[number];
+
+/** The latest versions in one of the lists. */
+export interface SnapshotPage {
+  snapshots: SnapshotSummary[];
+  /** There are older ones. */
+  more: boolean;
 }
 
 export interface SnapshotDetail extends SnapshotSummary {
@@ -374,8 +389,11 @@ export type LiveMessage =
   | { type: 'ended'; reason: LiveRefusal }
   /** What this person may do, when they connect and when it changes. */
   | { type: 'role'; role: Role }
-  /** Somebody made the script read like one of its versions again. Which one is only said to those who may see versions. */
-  | { type: 'restore'; by: string; version: SnapshotSummary | null }
+  /**
+   * Somebody made the script read like one of its versions again. Which one is only said to those who may see versions.
+   * `before` is the id of the copy from before. Only whoever went back gets it, to take that back.
+   */
+  | { type: 'restore'; by: string; version: SnapshotSummary | null; before?: string }
   /** The title, the members or their roles have changed. */
   | { type: 'project' }
   | { type: 'comments' };

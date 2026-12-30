@@ -1,12 +1,23 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Editor } from '@tiptap/core';
-import { can, type ProjectDetail, type SnapshotDetail, type SnapshotSummary } from '@writers-room/shared';
+import { can, type ProjectDetail, type SnapshotDetail, type SnapshotList, type SnapshotPage, type SnapshotSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { Avatar } from '../components/Avatar';
-import { timeAgo } from '../lib/time';
+import { listOf } from '../components/sharing';
 import { docBlocks } from '../editor/blocks';
-import { snapshotLabel, snapshotTitle } from './names';
+import { pagesText } from '../lib/pages';
+import { clockOf, dayOf } from '../lib/time';
+import { goBackTo } from './goBack';
+import { snapshotLabel, snapshotName, snapshotTitle } from './names';
 import { VersionDialog } from './VersionDialog';
+
+/** So many versions are shown at first, and so many more each time. */
+const PIECE = 50;
+
+const LISTS: { list: SnapshotList; title: string }[] = [
+  { list: 'named', title: 'Named drafts' },
+  { list: 'others', title: 'Automatic' },
+];
 
 interface Props {
   project: ProjectDetail;
@@ -20,11 +31,13 @@ interface Props {
 /** A script can have thousands of versions, so the list is not drawn again with every letter that is typed. */
 export const HistoryPanel = memo(Panel, (a, b) => a.project === b.project && a.editor === b.editor && a.loaded === b.loaded && a.refreshKey === b.refreshKey);
 
+const writtenBy = ({ authors }: SnapshotSummary): string => (authors.length ? `Edited by ${listOf(authors.map(({ name }) => name))}` : 'It is not known who wrote this');
+
 function Panel(props: Props) {
   const { project, editor, loaded } = props;
   const canName = can(project.myRole, 'name_draft');
   const canRestore = can(project.myRole, 'restore_version');
-  const [snapshots, setSnapshots] = useState<SnapshotSummary[] | null>(null);
+  const [pages, setPages] = useState<Record<SnapshotList, SnapshotPage> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const [naming, setNaming] = useState(false);
@@ -32,18 +45,51 @@ function Panel(props: Props) {
   const [compareA, setCompareA] = useState<SnapshotSummary | null>(null);
   const [dialog, setDialog] = useState<{ mode: 'preview'; a: SnapshotDetail } | { mode: 'compare'; a: SnapshotDetail | 'current'; b: SnapshotDetail | 'current' } | null>(null);
 
+  /** How many of each list are shown. */
+  const shown = useRef<Record<SnapshotList, number>>({ named: PIECE, others: PIECE });
+  /** An older answer does not replace a newer one. */
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const turn = ++asked.current;
     setError(null);
+    const get = (list: SnapshotList) => api<SnapshotPage>(`/projects/${project.id}/snapshots?list=${list}&limit=${shown.current[list]}`);
     try {
-      const r = await api<{ snapshots: SnapshotSummary[] }>(`/projects/${project.id}/snapshots`);
-      setSnapshots(r.snapshots);
+      const [named, others] = await Promise.all([get('named'), get('others')]);
+      if (turn === asked.current) setPages({ named, others });
+      return true;
     } catch (err) {
-      setError(errorMessage(err));
+      if (turn === asked.current) setError(errorMessage(err));
+      return false;
     }
   }, [project.id]);
   useEffect(() => {
     void load();
   }, [load, props.refreshKey]);
+
+  const panel = useRef<HTMLElement>(null);
+  /** The last version that was there before somebody asked for older ones. */
+  const last = useRef<string | null>(null);
+  const showOlder = async (list: SnapshotList) => {
+    last.current = pages![list].snapshots.at(-1)!.id;
+    shown.current[list] += PIECE;
+    if (await load()) return;
+    shown.current[list] -= PIECE;
+    last.current = null;
+  };
+  // Whoever uses the keyboard goes on at the first of the older ones.
+  useEffect(() => {
+    if (!last.current) return;
+    const rows = [...(panel.current?.querySelectorAll('.version') ?? [])];
+    rows[rows.findIndex((row) => row.id === `version-${last.current}`) + 1]?.querySelector('button')?.focus({ preventScroll: true });
+    last.current = null;
+  }, [pages]);
+
+  // At midnight, "Today" is another day.
+  const [, setDay] = useState('');
+  useEffect(() => {
+    const timer = setInterval(() => setDay(new Date().toDateString()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const fetchDetail = (id: string) => api<{ snapshot: SnapshotDetail }>(`/projects/${project.id}/snapshots/${id}`).then((r) => r.snapshot);
 
@@ -59,40 +105,44 @@ function Panel(props: Props) {
     }
   }
 
+  const onNameKey = (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && draftName.trim() && !busy) void nameDraft();
+    if (e.key !== 'Escape') return;
+    // Only this field goes away. Find and focus mode stay as they are.
+    e.stopPropagation();
+    setNaming(false);
+  };
   const nameDraft = () =>
     run(async () => {
-      const r = await api<{ snapshots: SnapshotSummary[] }>(`/projects/${project.id}/snapshots`, { method: 'POST', body: { name: draftName } });
-      setSnapshots(r.snapshots);
+      await api(`/projects/${project.id}/snapshots?brief=1`, { method: 'POST', body: { name: draftName } });
       setDraftName('');
       setNaming(false);
+      await load();
     });
 
-  const restore = (s: SnapshotSummary) =>
+  const restore = (s: SnapshotSummary, byMouse: boolean) =>
     run(async () => {
-      if (!confirm(`Restore ${snapshotLabel(s)}? The current text is saved to history first, and everyone in the project gets the restored version.`)) return;
-      const r = await api<{ snapshots: SnapshotSummary[] }>(`/projects/${project.id}/snapshots/${s.id}/restore`, { method: 'POST' });
-      setSnapshots(r.snapshots);
+      if (!confirm(`Restore ${snapshotLabel(s)}? Everybody in the project gets this version. What is in the script now stays in History, under \u201cBefore restore\u201d.`)) return;
       setDialog(null);
+      if (byMouse) editor?.view.focus();
+      await goBackTo(project.id, s.id);
+      await load();
     });
 
   const currentBlocks = () => (editor ? docBlocks(editor.state.doc).blocks : []);
-  const named = (snapshots ?? []).filter((s) => s.kind === 'named');
-  const auto = (snapshots ?? []).filter((s) => s.kind !== 'named');
-
   const row = (s: SnapshotSummary) => (
-    <div className={`version${compareA?.id === s.id ? ' selected' : ''}`} key={s.id}>
+    <div className={`version${compareA?.id === s.id ? ' selected' : ''}`} key={s.id} id={`version-${s.id}`} role="group" aria-label={snapshotName(s)}>
       <div className="row" style={{ gap: 8 }}>
         <div className="grow">
-          <div className="truncate">
-            <b>{snapshotTitle(s)}</b>
-            <span className="faint small"> · {s.pageCount} {s.pageCount === 1 ? 'page' : 'pages'}</span>
-          </div>
+          <b className="version-name truncate" title={s.name ?? undefined}>
+            {snapshotTitle(s)}
+          </b>
           <div className="small muted">
-            {timeAgo(s.createdAt)}
-            {s.createdBy && s.kind !== 'offline' ? ` · by ${s.createdBy.name}` : ''}
+            {clockOf(s.createdAt, s.sameMinute)} · {pagesText(s.pageCount, 'nothing written')}
+            {s.createdBy && s.kind !== 'offline' ? ` · ${s.kind === 'named' ? 'named by' : 'by'} ${s.createdBy.name}` : ''}
           </div>
         </div>
-        <div className="avatar-stack" title={s.authors.length ? `Edited by ${s.authors.map((a) => a.name).join(', ')}` : 'No edits recorded'}>
+        <div className="avatar-stack" role="img" aria-label={writtenBy(s)} title={writtenBy(s)}>
           {s.authors.slice(0, 3).map((a) => (
             <Avatar key={a.id} user={a} />
           ))}
@@ -116,7 +166,7 @@ function Panel(props: Props) {
         </button>
         <div className="grow" />
         {canRestore && (
-          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => restore(s)}>
+          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={(e) => restore(s, e.detail > 0)}>
             Restore
           </button>
         )}
@@ -125,7 +175,7 @@ function Panel(props: Props) {
   );
 
   return (
-    <aside className="comments-panel history-panel" aria-label="Version history">
+    <aside className="comments-panel history-panel" aria-label="Version history" ref={panel}>
       <div className="comments-head">
         <h3>History</h3>
         <div className="grow" />
@@ -137,7 +187,7 @@ function Panel(props: Props) {
         {canName &&
           (naming ? (
             <div className="row">
-              <input className="input" placeholder="Draft 2 – table read" value={draftName} autoFocus onChange={(e) => setDraftName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && draftName.trim()) nameDraft(); if (e.key === 'Escape') setNaming(false); }} aria-label="Draft name" />
+              <input className="input" placeholder="Draft 2 – table read" value={draftName} autoFocus onChange={(e) => setDraftName(e.target.value)} onKeyDown={onNameKey} aria-label="Draft name" />
               <button className="btn btn-primary btn-sm" disabled={busy || !draftName.trim()} onClick={nameDraft}>
                 Save
               </button>
@@ -154,21 +204,39 @@ function Panel(props: Props) {
         {error && <p className="error">{error}</p>}
       </div>
       <div className="comments-list">
-        {snapshots === null && error ? (
+        {pages === null && error ? (
           <button className="btn btn-sm" onClick={load}>
             Try again
           </button>
-        ) : snapshots === null ? (
+        ) : pages === null ? (
           <div className="spinner" role="status" aria-label="Loading history" />
-        ) : snapshots.length === 0 ? (
+        ) : pages.named.snapshots.length + pages.others.snapshots.length === 0 ? (
           <p className="hint">No versions yet. Writers Room saves a copy automatically every 10 minutes of editing and whenever the last person leaves. Name a version to keep a draft.</p>
         ) : (
-          <>
-            {named.length > 0 && <h4 className="history-group">Named drafts</h4>}
-            {named.map(row)}
-            {auto.length > 0 && <h4 className="history-group">Automatic</h4>}
-            {auto.map(row)}
-          </>
+          LISTS.map(({ list, title }) => {
+            const { snapshots, more } = pages[list];
+            if (!snapshots.length) return null;
+            return (
+              <section key={list} aria-label={title}>
+                <h4 className="history-group">{title}</h4>
+                {snapshots.map((s, i) => {
+                  const day = dayOf(s.createdAt);
+                  const isNew = i === 0 || day !== dayOf(snapshots[i - 1]!.createdAt);
+                  return (
+                    <Fragment key={s.id}>
+                      {isNew && <h5 className="history-day">{day}</h5>}
+                      {row(s)}
+                    </Fragment>
+                  );
+                })}
+                {more && (
+                  <button className="btn btn-sm btn-block" onClick={() => void showOlder(list)}>
+                    Show older ones
+                  </button>
+                )}
+              </section>
+            );
+          })
         )}
       </div>
       {dialog && (
@@ -179,7 +247,7 @@ function Panel(props: Props) {
           b={dialog.mode === 'compare' ? dialog.b : undefined}
           currentBlocks={currentBlocks}
           canRestore={canRestore}
-          onRestore={(s) => restore(s)}
+          onRestore={restore}
           onClose={() => setDialog(null)}
         />
       )}

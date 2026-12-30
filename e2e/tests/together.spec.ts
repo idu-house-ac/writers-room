@@ -75,7 +75,7 @@ test('Undo says so when a colleague has already removed what it is about, and do
   await ben.page.keyboard.press('ControlOrMeta+z');
   await expect(ben.page.getByText('Nothing to undo here')).toBeVisible();
   await Promise.all([olive.reads(left), ben.reads(left)]);
-  await ben.page.getByRole('button', { name: 'Undo' }).click();
+  await ben.page.getByRole('button', { name: 'Undo', exact: true }).click();
   await Promise.all([olive.reads(SCRIPT), ben.reads(SCRIPT)]);
   await expect(ben.page.getByText('Nothing to undo here')).toBeVisible();
   await expect(ben.page.getByText('Nothing to undo here')).toBeHidden({ timeout: 10_000 });

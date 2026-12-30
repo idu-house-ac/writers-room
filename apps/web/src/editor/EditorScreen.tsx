@@ -2,14 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useSearchParams } from 'react-router';
 import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, type CommentThread, type ProjectDetail } from '@writers-room/shared';
-import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { AccountMenu } from '../components/AccountMenu';
 import { Avatar } from '../components/Avatar';
 import { ConfirmEmailNotice } from '../components/ConfirmEmailNotice';
+import { ProjectTitle } from '../components/ProjectTitle';
 import { ShareDialog } from '../components/ShareDialog';
 import { ownersOf, roleLine } from '../components/sharing';
+import { Toasts, useToasts } from '../components/Toasts';
 import { Wordmark } from '../components/Wordmark';
+import { pagesText } from '../lib/pages';
 import { applyTheme, loadTheme, type Theme } from '../lib/theme';
 import { baseExtensions } from './elements';
 import { EditorPlugins } from './extensions';
@@ -22,10 +24,12 @@ import { collaborators } from './presence';
 import { PresenceBar } from './PresenceBar';
 import { CommentsPanel } from '../comments/CommentsPanel';
 import { useComments } from '../comments/useComments';
-import { anchorsOf, type Anchors } from '../comments/anchors';
+import { useUnsent } from '../comments/useUnsent';
+import { anchorsOf } from '../comments/anchors';
 import { NotificationBell } from '../components/NotificationBell';
 import { HistoryPanel } from '../history/HistoryPanel';
-import { snapshotLabel } from '../history/names';
+import { goBackTo } from '../history/goBack';
+import { wentBack } from '../history/names';
 import { Ended } from './Ended';
 import { Leaving } from './leaving';
 import { Notices } from './Notices';
@@ -62,6 +66,8 @@ function statusText({ status, kept, editable }: ScriptState): string {
 const NOTHING_TO = {
   undo: 'Nothing to undo here: what you did has already been changed or removed.',
   redo: 'Nothing to redo here: this has been changed since.',
+  /** For those who press Undo to get back what a version has replaced. */
+  undoAfterGoingBack: 'Nothing to undo here. What was in the script before somebody went back to a version is in History, under \u201cBefore restore\u201d.',
 };
 
 const MIXED = 'The selected lines are different elements. Choose one in the list above the script.';
@@ -70,6 +76,9 @@ const KEYS_ID = 'script-keys';
 
 /** So much of the script stays in view below and above the line that is being written, in pixels. */
 const ROOM = { scrollThreshold: { top: 48, bottom: 96, left: 0, right: 0 }, scrollMargin: { top: 48, bottom: 96, left: 5, right: 5 } };
+
+/** So long everybody can read that somebody has gone back to a version, and so long whoever did it can take that back at once. */
+const WENT_BACK_S = { others: 20, mine: 60 };
 
 /** So many faces fit into the header. Share shows them all. */
 const FACES = 5;
@@ -101,16 +110,13 @@ export function EditorScreen(props: {
   const setFindOpen = useCallback((open: boolean) => setFindAsked((n) => (open ? n + 1 : 0)), []);
   const [sharing, setSharing] = useState(false);
   const [theme, setTheme] = useState<Theme>(loadTheme);
-  const [renaming, setRenaming] = useState(false);
-  const [title, setTitle] = useState(project.title);
-  const [error, setError] = useState<string | null>(null);
   const [following, setFollowing] = useState<number | null>(null);
   const stopFollowing = useCallback(() => setFollowing(null), []);
   const [searchParams, setSearchParams] = useSearchParams();
   const [commentsOpen, setCommentsOpenState] = useState(Boolean(searchParams.get('thread')));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyKey, setHistoryKey] = useState(0);
-  const [toast, setToast] = useState<string | null>(null);
+  const { toasts, say, stay, close: closeToast } = useToasts();
   const setCommentsOpen = (v: boolean | ((o: boolean) => boolean)) => {
     setCommentsOpenState((o) => {
       const next = typeof v === 'function' ? v(o) : v;
@@ -118,7 +124,7 @@ export function EditorScreen(props: {
       return next;
     });
   };
-  const [draft, setDraft] = useState<Anchors | null>(null);
+  const unsent = useUnsent(props.halfWritten);
   const canComment = can(project.myRole, 'comment') && !refusal;
   const maySeeHistory = can(project.myRole, 'read_history');
   /** A card lies over the script, and nothing behind it can be used. */
@@ -159,41 +165,42 @@ export function EditorScreen(props: {
   }, [editor, ended]);
   useEditorTick(editor);
   if (import.meta.env.DEV) (window as unknown as { __wrEditor?: unknown }).__wrEditor = editor;
-  const comments = useComments(project.id, editor, script);
+  const comments = useComments(project.id, editor, script, loaded && status !== 'connecting');
 
   // Begin where the script ends, once there is a script. Somebody who is doing something else already is left alone.
   const begun = useRef<unknown>(null);
+  /** Whoever comes for a comment is taken to its words, and not to the end. */
+  const cameForComment = useRef(Boolean(searchParams.get('thread')));
   useEffect(() => {
     if (!editor || !loaded || begun.current === editor) return;
     begun.current = editor;
     // The script goes into the editor at the end of the turn in which the editor is put on the page.
     queueMicrotask(() => {
-      if (!editor.isDestroyed && canEdit && (document.activeElement ?? document.body) === document.body) editor.commands.focus('end');
+      if (!editor.isDestroyed && canEdit && (document.activeElement ?? document.body) === document.body) editor.commands.focus('end', { scrollIntoView: !cameForComment.current });
     });
   }, [editor, loaded, canEdit]);
 
-  // Things to be told in passing.
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const say = useCallback((text: string) => {
-    setToast(text);
-    clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 8000);
-  }, []);
-  useEffect(() => () => clearTimeout(toastTimer.current), []);
   tell.current = say;
+
   useEffect(() => {
-    // "Amadin restored Draft 2"
+    // "Amadin went back to Draft 2"
+    let hasGoneBack = false;
     const stop = script.onLive((message) => {
       if (message.type !== 'restore') return;
-      say(message.version ? `${message.by} restored ${snapshotLabel(message.version)}` : `${message.by} went back to an earlier version`);
+      const { before } = message;
+      hasGoneBack = true;
+      stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => goBackTo(project.id, before) } : undefined);
       setHistoryKey((k) => k + 1);
     });
-    script.undo.onNothing = (what) => say(NOTHING_TO[what]);
+    script.undo.onNothing = (what, none) => {
+      if (what === 'undo' && hasGoneBack) say(NOTHING_TO.undoAfterGoingBack);
+      else if (!none) say(NOTHING_TO[what]);
+    };
     return () => {
       stop();
       script.undo.onNothing = null;
     };
-  }, [script, say]);
+  }, [script, project.id, say, stay]);
   useEffect(() => {
     if (!editor) return;
     script.undo.onChange = (was) => showChange(editor.view, was);
@@ -205,7 +212,7 @@ export function EditorScreen(props: {
   const thread = searchParams.get('thread');
   const threads = useRef(comments.threads);
   threads.current = comments.threads;
-  const { failed: noComments, reload: loadComments, show: showThread } = comments;
+  const { failed: noComments, reload: loadComments, show: showThread, showWordsLater } = comments;
   useEffect(() => {
     if (!thread) return;
     let current = true;
@@ -215,15 +222,17 @@ export function EditorScreen(props: {
       const there = (list: readonly CommentThread[] | null) => list?.some(({ id }) => id === thread);
       const list = there(threads.current) ? threads.current : await loadComments();
       if (!current || !list) return;
-      if (there(list)) showThread(thread);
-      else say('That comment is not there any more.');
+      if (there(list)) {
+        showThread(thread);
+        showWordsLater(thread);
+      } else say('That comment is not there any more.');
       done();
     })();
     return () => {
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thread, noComments, loadComments, showThread, say]);
+  }, [thread, noComments, loadComments, showThread, showWordsLater, say]);
 
   // Clicking a highlight in the script opens its thread.
   useEffect(() => {
@@ -235,19 +244,24 @@ export function EditorScreen(props: {
     return () => window.removeEventListener('wr:open-thread', onOpen);
   }, [showThread]);
 
+  const { begin: beginComment } = unsent;
   const startComment = useCallback(() => {
     if (!editor || !canComment) return;
     const anchors = anchorsOf(script.binding, editor.state, profile);
     if (!anchors) return;
-    setDraft(anchors);
+    beginComment(anchors);
     setCommentsOpen(true);
-  }, [editor, canComment, script, profile]);
+  }, [editor, canComment, script, profile, beginComment]);
+
+  // Whoever may not comment any more can still take along what they were writing.
+  const isStranded = unsent.text !== '' && !can(project.myRole, 'comment');
+  useEffect(() => {
+    if (isStranded) setCommentsOpen(true);
+  }, [isStranded]);
 
   // Floating "Comment" button near a non-empty selection.
   const selectionFab = (() => {
-    if (!editor || !canComment || draft) return null;
-    const active = document.activeElement;
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return null;
+    if (!editor || !canComment || document.activeElement?.closest('input, textarea, .comments-panel')) return null;
     const { from, to, empty } = editor.state.selection;
     if (empty) return null;
     try {
@@ -334,20 +348,9 @@ export function EditorScreen(props: {
   const pagination = editor ? paginationKey.getState(editor.state)?.result : undefined;
   const blocks = editor ? docBlocks(editor.state.doc).blocks : [];
   const hasText = blocks.some((b) => b.text.trim() !== '');
-  const pageCount = hasText && pagination ? pagination.pages.length : 0;
+  // Empty lines are on pages as well. Only a script that has not been begun has none.
+  const pageCount = (hasText || blocks.length > 1) && pagination ? pagination.pages.length : 0;
   const sceneCount = blocks.filter((b) => b.type === 'sceneHeading' && b.text.trim()).length;
-
-  async function saveTitle() {
-    const next = title.trim();
-    setRenaming(false);
-    if (!next || next === project.title) return;
-    try {
-      const r = await api<{ project: Omit<ProjectDetail, 'invites'> }>(`/projects/${project.id}`, { method: 'PATCH', body: { title: next } });
-      onProjectChange({ ...project, ...r.project, invites: project.invites });
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  }
 
   const openThreads = comments.threads.filter((t) => t.status === 'open').length;
   const historyShown = historyOpen && maySeeHistory;
@@ -371,34 +374,7 @@ export function EditorScreen(props: {
         <span className="faint" aria-hidden="true">
           /
         </span>
-        {renaming ? (
-          <input
-            className="input"
-            style={{ maxWidth: 360 }}
-            value={title}
-            autoFocus
-            onChange={(e) => setTitle(e.target.value)}
-            onBlur={saveTitle}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') saveTitle();
-              if (e.key === 'Escape') setRenaming(false);
-            }}
-            aria-label="Project title"
-          />
-        ) : (
-          <h1
-            className="truncate"
-            title={canRename ? 'Click to rename' : undefined}
-            style={{ cursor: canRename ? 'text' : 'default' }}
-            onClick={() => {
-              if (!canRename) return;
-              setTitle(project.title);
-              setRenaming(true);
-            }}
-          >
-            {project.title}
-          </h1>
-        )}
+        <ProjectTitle project={project} canRename={canRename} onRenamed={onProjectChange} onLeft={() => editor?.view.focus()} />
         <span className="badge badge-accent">{FORMAT_LABELS[project.formatProfile]}</span>
         <span className="badge">{ROLE_LABELS[project.myRole]}</span>
         {project.archivedAt && (
@@ -406,7 +382,6 @@ export function EditorScreen(props: {
             Archived
           </span>
         )}
-        {error && <span className="error">{error}</span>}
         <div className="grow" />
         <PresenceBar people={people} following={following} onFollow={setFollowing} />
         <div className="avatar-stack" title="In this project">
@@ -495,14 +470,10 @@ export function EditorScreen(props: {
             wanted={comments.wanted}
             onSeen={comments.seen}
             onActive={comments.setActiveId}
+            onShowWords={comments.showWords}
             onApply={comments.apply}
-            draft={draft}
-            onDraftDone={() => setDraft(null)}
-            halfWritten={props.halfWritten}
-            onClose={() => {
-              setCommentsOpen(false);
-              setDraft(null);
-            }}
+            unsent={unsent}
+            onClose={() => setCommentsOpen(false)}
           />
         )}
       </div>
@@ -515,13 +486,11 @@ export function EditorScreen(props: {
         {followed && <span>Following {followed.name} · scroll or type to stop</span>}
         {loaded && (
           <>
-            <span>
-              {pageCount} {pageCount === 1 ? 'page' : 'pages'}
-            </span>
+            <span>{pagesText(pageCount, 'Nothing written yet')}</span>
             <span>
               {sceneCount} {sceneCount === 1 ? 'scene' : 'scenes'}
             </span>
-            <span title="About one page per minute of screen time">≈ {pageCount} min (estimate)</span>
+            {pageCount > 0 && <span title="About one page per minute of screen time">≈ {pageCount} min (estimate)</span>}
           </>
         )}
         <div className="grow" />
@@ -541,11 +510,11 @@ export function EditorScreen(props: {
       )}
       {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} />}
       {sharing && !covered && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} onLeft={props.onLeft} />}
-      {toast && !covered && (
-        <div className="toast" role="status">
-          {toast}
-        </div>
-      )}
+      <Toasts
+        toasts={covered ? [] : can(project.myRole, 'restore_version') ? toasts : toasts.map((toast) => ({ ...toast, button: undefined }))}
+        onClose={closeToast}
+        onLeft={() => editor?.view.focus()}
+      />
     </div>
   );
 }

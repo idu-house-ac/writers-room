@@ -12,7 +12,7 @@ import { CommentKeeper } from './anchors';
 import type { Db } from './db';
 import { loadScript, pageCountOf, stateOf, storeScript } from './docs';
 import { HttpError } from './errors';
-import { replaceLines, takeSnapshot, withIds, type Version } from './snapshots';
+import { replaceLines, snapshotSummary, takeSnapshot, withIds, type Version } from './snapshots';
 
 export interface LiveOptions {
   /** Changes are stored when nobody has written for this long, and at the latest after `maxDebounce`. */
@@ -81,10 +81,12 @@ interface Room {
   /** How often storing has failed since it last worked. */
   failures: number;
   retry: NodeJS.Timeout | null;
-  /** This many were there at the last version. When that was, and who has written since. */
+  /** This many were there at the last automatic version. When that was, and who has written since. */
   versioned: number;
   versionAt: number;
   authors: Set<string>;
+  /** Who has written since the last version of any kind. */
+  since: Set<string>;
   readonly comments: CommentKeeper;
   /** This many were there when its comments were last looked after. */
   commented: number;
@@ -354,6 +356,7 @@ export class LiveScripts {
       versioned: 0,
       versionAt: Date.now(),
       authors: new Set(),
+      since: new Set(),
       comments: new CommentKeeper(script),
       commented: 0,
     };
@@ -367,6 +370,7 @@ export class LiveScripts {
       if (!user) return;
       room.editor = user.id;
       room.authors.add(user.id);
+      room.since.add(user.id);
     });
   }
 
@@ -502,9 +506,10 @@ export class LiveScripts {
   /** An automatic version. */
   private takeVersion(room: Room): Promise<void> {
     return this.alone(room, async () => {
-      const { document, profile, changes, authors } = room;
+      const { document, profile, changes, authors, since } = room;
       if (room.versioned === changes) return this.write(room);
       room.authors = new Set();
+      room.since = new Set();
       try {
         const { lines } = await this.storedLines(room);
         await takeSnapshot(this.db, document.name, lines, { kind: 'auto', authors: [...authors], profile, unlessSameAs: 'latest' });
@@ -512,6 +517,7 @@ export class LiveScripts {
         room.versionAt = Date.now();
       } catch (error) {
         for (const author of authors) room.authors.add(author);
+        for (const author of since) room.since.add(author);
         // That the script itself cannot be stored has been said already.
         if (!room.failures) this.opts.log(`There is no automatic version of project ${document.name} yet`, error);
       }
@@ -558,12 +564,29 @@ export class LiveScripts {
     return out;
   }
 
-  /** The same as `read`, to make a version of it. */
-  async readStored(projectId: string): ReturnType<LiveScripts['read']> {
+  /**
+   * Keep the script as it reads now under a name. It is credited to those who have written since the last version of any
+   * kind. They also stay with the next automatic one, which has their words in it as well.
+   */
+  async nameDraft(projectId: string, name: string, by: string): Promise<void> {
+    const keep = (lines: readonly ScriptLine[], profile: FormatProfileId, authors: Iterable<string>) =>
+      takeSnapshot(this.db, projectId, lines, { kind: 'named', name, createdBy: by, authors: [...authors], profile });
     const room = this.room(projectId);
-    if (!room) return this.read(projectId);
-    const { lines } = await this.alone(room, () => this.storedLines(room));
-    return { lines, profile: room.profile };
+    if (!room) {
+      const { lines, profile } = await this.read(projectId);
+      await keep(lines, profile, []);
+      return;
+    }
+    await this.alone(room, async () => {
+      const { since, profile } = room;
+      room.since = new Set();
+      try {
+        await keep((await this.storedLines(room)).lines, profile, since);
+      } catch (error) {
+        for (const author of since) room.since.add(author);
+        throw error;
+      }
+    });
   }
 
   /** A script as it reads now, whether it is open or not. */
@@ -580,7 +603,7 @@ export class LiveScripts {
    * Make a script read like one of its versions again. For everybody who is in it that is an ordinary
    * edit. How it read until then becomes a version of its own.
    */
-  async restore(projectId: string, by: UserSummary, { detail, lines }: Version): Promise<void> {
+  async restore(projectId: string, by: UserSummary, { detail: { id }, lines }: Version): Promise<void> {
     const direct = await this.server.openDirectConnection(projectId, { user: by } as Seat);
     try {
       const room = this.rooms.get(direct.document!)!;
@@ -595,13 +618,18 @@ export class LiveScripts {
       }
       const late = kept.changes === room.changes ? null : script.version();
       await direct.transact(() => new Pen(script, null, 'placed').rewrite(withIds(lines, script.lines)));
-      Object.assign(room, { versioned: room.changes, versionAt: Date.now(), authors: new Set() } satisfies Partial<Room>);
+      Object.assign(room, { versioned: room.changes, versionAt: Date.now(), authors: new Set(), since: new Set() } satisfies Partial<Room>);
       if (late) await replaceLines(this.db, before!, late, profile).catch((error: unknown) => this.opts.log(`The last words before going back in project ${projectId} are not in the history`, error));
       await this.alone(room, () => this.write(room));
       await this.lookAfterComments(room);
       document.flush();
-      const { blocks: _, ...version } = detail;
-      for (const page of document.getConnections() as Page[]) send(page, { type: 'restore', by: by.name, version: can(page.context.role, 'read_history') ? version : null });
+      // Asked for again: the copy from before can be one from the same minute.
+      const version = await snapshotSummary(this.db, id);
+      for (const page of document.getConnections() as Page[]) {
+        const { user, role } = page.context;
+        const mine = user.id === by.id && can(role, 'restore_version');
+        send(page, { type: 'restore', by: by.name, version: can(role, 'read_history') ? version : null, ...(mine && { before: before! }) });
+      }
       this.tell(projectId, { type: 'comments' });
     } finally {
       await direct.disconnect();

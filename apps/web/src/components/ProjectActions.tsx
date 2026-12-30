@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ProjectDetail, ProjectSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
@@ -6,6 +6,7 @@ import { Words } from '../editor/Notices';
 import { Dialog } from './Dialog';
 import { clearCopies, type LeftWords } from './leftCopies';
 import { Question } from './Question';
+import { rename } from './ProjectTitle';
 import { ShareDialog } from './ShareDialog';
 import { archiveQuestion, leaveQuestion, notInIt } from './sharing';
 
@@ -108,6 +109,53 @@ export function LeaveProject(props: Props & { onLeft: () => void }) {
   return (
     <Dialog title="Leave project" onClose={onClose}>
       <Question text={leaveQuestion(project.title, project.myRole, me, null)} yes="Leave" danger busy={busy} error={error} onYes={() => void leave()} onNo={onClose} />
+    </Dialog>
+  );
+}
+
+export function RenameProject({ project, onClose, onRenamed, onGone, signInEnds }: Props & { onRenamed: (project: ProjectDetail) => void }) {
+  const [was] = useState(project.title);
+  const [title, setTitle] = useState(was);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (title.trim() === was) return onClose();
+    setBusy(true);
+    setError(null);
+    try {
+      onRenamed(await rename(project.id, title.trim()));
+      onClose();
+    } catch (err) {
+      if (notInIt(err)) return onGone();
+      if (!signInEnds(err)) setError(errorMessage(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog title={`Rename ${was}`} onClose={onClose}>
+      <form className="stack" style={{ gap: 14 }} onSubmit={onSubmit}>
+        <div className="field">
+          <label htmlFor="rename-title">Title</label>
+          <input id="rename-title" className="input" required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} onFocus={(e) => e.target.select()} autoFocus />
+        </div>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={busy}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </form>
     </Dialog>
   );
 }

@@ -13,6 +13,10 @@
 .project-head > * { flex: none; }
 .project-head > .grow { flex: 1 1 0; }
 .project-head h1 { flex: 0 1 auto; min-width: 80px; font-size: 18px; }
+.title-button { display: flex; align-items: center; gap: 7px; max-width: 100%; margin-left: -6px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: text; }
+.title-button:hover { border-color: var(--border-strong); }
+.title-button svg { flex: none; color: var(--muted); }
+.title-button:is(:hover, :focus-visible) svg { color: var(--text); }
 .project-head input.input { flex: 0 1 360px; }
 .project-head .error { flex: 0 1 auto; }
 @media (max-width: 1400px) {
@@ -161,12 +165,16 @@
 .thread.active { border-color: var(--accent); }
 .thread.composing { border-color: var(--accent); cursor: default; }
 .quote { margin: 0 0 8px; padding: 2px 8px; border-left: 3px solid var(--accent); font-family: var(--font-mono); font-size: 12px; color: var(--muted); white-space: pre-wrap; max-height: 60px; overflow: hidden; }
+button.quote { display: block; width: 100%; border-width: 0 0 0 3px; border-radius: 0; background: transparent; text-align: left; cursor: pointer; }
+button.quote:hover { color: var(--text); }
+.thread.composing .quote { max-height: 120px; overflow: auto; }
+.thread.composing > p:first-child { margin-bottom: 6px; }
 .thread.loose .quote { border-left-color: var(--faint); }
 .comment { padding: 6px 0; border-top: 1px solid var(--border); }
 .comment:first-of-type { border-top: 0; }
 .comment-body { margin: 4px 0 0 36px; white-space: pre-wrap; font-size: 13.5px; }
 .comment-actions { visibility: hidden; display: inline-flex; }
-.comment:hover .comment-actions { visibility: visible; }
+.comment:hover .comment-actions, .thread:focus-within .comment-actions { visibility: visible; }
 .thread-foot { margin-top: 6px; }
 .mention { color: var(--link); font-weight: 600; }
 .mention-input { position: relative; }
@@ -177,7 +185,7 @@
 .comment-mark { background: rgba(224, 176, 74, 0.28); border-bottom: 2px solid rgba(224, 176, 74, 0.8); cursor: pointer; }
 .comment-mark-active { background: rgba(224, 176, 74, 0.5); }
 .comment-fab { position: absolute; z-index: 25; transform: translate(-50%, -100%); margin-top: -8px; }
-.comments-panel .hint { padding: 12px; color: var(--faint); font-size: 12.5px; }
+.comments-panel .hint { padding: 12px; color: var(--muted); font-size: 12.5px; }
 
 /* Notifications */
 .bell { position: relative; font-size: 15px; }
@@ -189,10 +197,13 @@
 .notification.unread { background: rgba(224, 176, 74, 0.08); }
 
 /* Version history */
-.history-group { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--faint); margin: 10px 4px 6px; }
+.history-group { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 14px 4px 4px; }
+.history-day { position: sticky; top: 0; z-index: 1; margin: 0; padding: 6px 4px; background: var(--surface); font: 600 13px var(--font-ui); }
 .version { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; background: var(--bg); }
 .version.selected { border-color: var(--accent); }
-.version-actions { margin-top: 6px; flex-wrap: wrap; gap: 4px; }
+.version-name { display: block; }
+.version-actions { margin: 6px -8px 0; flex-wrap: wrap; gap: 2px; }
+.version-actions .btn { padding: 5px 8px; }
 .version-body { max-height: 65vh; overflow: auto; background: var(--bg); padding: 16px; border-radius: 8px; }
 .preview-paper { zoom: 0.8; margin: 0 auto; }
 .preview-paper .el { min-height: var(--line); }
@@ -204,7 +215,11 @@
 .el.diff-del-block { background: rgba(224, 99, 74, 0.12); }
 .side-by-side { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .side-by-side .preview-paper { zoom: 0.6; width: var(--page-width); }
-.toast { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); z-index: 80; background: var(--surface-2); border: 1px solid var(--accent); color: var(--text); padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow); font-size: 13.5px; }
+.toasts { position: fixed; left: 0; right: 0; bottom: 48px; z-index: 80; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 0 12px; pointer-events: none; }
+.toast { display: flex; align-items: center; gap: 12px; max-width: min(600px, 100%); padding: 10px 16px; border: 1px solid var(--accent); border-radius: 10px; background: var(--surface-2); color: var(--text); box-shadow: var(--shadow); font-size: 13.5px; overflow-wrap: anywhere; pointer-events: auto; }
+.toast .btn { flex: none; }
+.toast .btn-sm { background: var(--surface-3); border-color: var(--border-strong); }
+.toast .error { margin-top: 4px; }
 .dialog.dialog-xl { max-width: min(1400px, calc(100vw - 40px)); }
 
 /* Messages that must not be missed, and the card over a script that is not connected any more */

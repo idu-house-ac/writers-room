@@ -11,6 +11,41 @@ export function timeAgo(iso: string, now = Date.now()): string {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+const DAY_MS = 86_400_000;
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+const midnight = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+
+/** "21 December", and "21 December 2025" when that is not this year. */
+function dateOf(date: Date, now: number): string {
+  const year = date.getFullYear();
+  return `${date.getDate()} ${MONTHS[date.getMonth()]}${year === new Date(now).getFullYear() ? '' : ` ${year}`}`;
+}
+
+/** The day by the clock of whoever is reading: "Today", "Yesterday" or "Monday 21 December". */
+export function dayOf(iso: string, now = Date.now()): string {
+  const date = new Date(iso);
+  // A day on which the clocks change is an hour longer or shorter.
+  const ago = Math.round((midnight(new Date(now)) - midnight(date)) / DAY_MS);
+  if (ago === 0) return 'Today';
+  if (ago === 1) return 'Yesterday';
+  return `${DAYS[date.getDay()]} ${dateOf(date, now)}`;
+}
+
+// Made once, because that takes long. History can show thousands of times.
+const clocks = { short: new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }), medium: new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }) };
+
+/** "14:05" or "2:05 PM", the way it is written in the language of the browser. */
+export const clockOf = (iso: string, seconds = false): string => clocks[seconds ? 'medium' : 'short'].format(new Date(iso));
+
+/** The day and the time in the middle of a sentence: "today, 14:05" or "21 December, 14:05". */
+export function whenOf(iso: string, seconds = false, now = Date.now()): string {
+  const day = dayOf(iso, now);
+  const isNear = day === 'Today' || day === 'Yesterday';
+  return `${isNear ? day.toLowerCase() : dateOf(new Date(iso), now)}, ${clockOf(iso, seconds)}`;
+}
+
 export function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   const first = parts[0]?.[0] ?? '?';

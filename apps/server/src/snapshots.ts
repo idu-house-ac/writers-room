@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
-import type { FormatProfileId, SnapshotDetail, SnapshotKind, SnapshotSummary, UserSummary } from '@writers-room/shared';
+import type { FormatProfileId, SnapshotDetail, SnapshotKind, SnapshotList, SnapshotSummary, UserSummary } from '@writers-room/shared';
 import { longestRising, newLineId, type ScriptLine } from '@writers-room/shared/script';
 import { linesOfOldVersion, type OldNode } from './convert';
 import type { Queryable } from './db';
@@ -37,6 +37,15 @@ interface Contents {
   pages: number;
 }
 
+/** Those who wrote the version that reads like this, for one that is made when nobody has written since. */
+async function authorsOf(db: Queryable, projectId: string, hash: string): Promise<readonly string[]> {
+  const { rows } = await db.query<{ authors: string[] }>(
+    `select authors::text[] from snapshots where project_id = $1 and content_hash = $2 and authors <> '{}' order by created_at desc limit 1`,
+    [projectId, hash],
+  );
+  return rows[0]?.authors ?? [];
+}
+
 /** Everything that is stored of the lines, worked out at once: they can be those of a script that goes on changing. */
 const contentsOf = (lines: readonly VersionLine[], profile: FormatProfileId): Contents => ({ lines: packLines(lines), hash: hashOf(lines), pages: pageCountOf(lines, profile) });
 
@@ -50,10 +59,11 @@ export async function takeSnapshot(db: Queryable, projectId: string, lines: read
     );
     if (rows.some((row) => row.content_hash === contents.hash)) return null;
   }
+  const authors = opts.authors?.length ? opts.authors : await authorsOf(db, projectId, contents.hash);
   const { rows } = await db.query<{ id: string }>(
     `insert into snapshots (project_id, lines, content_hash, page_count, name, kind, authors, created_by)
      values ($1, $2, $3, $4, $5, $6, $7::uuid[], $8) returning id`,
-    [projectId, await contents.lines, contents.hash, contents.pages, opts.name ?? null, opts.kind, opts.authors ?? [], opts.createdBy ?? null],
+    [projectId, await contents.lines, contents.hash, contents.pages, opts.name ?? null, opts.kind, authors, opts.createdBy ?? null],
   );
   return rows[0]!.id;
 }
@@ -70,6 +80,7 @@ interface Row {
   name: string | null;
   page_count: number;
   created_at: Date;
+  same_minute: boolean;
   creator: UserSummary | null;
   author_list: UserSummary[];
   lines?: Buffer | null;
@@ -79,17 +90,39 @@ interface Row {
 
 const SELECT = (withLines: boolean) => `
   select s.id, s.kind, s.name, s.page_count, s.created_at, ${withLines ? 's.lines, s.content,' : ''}
+         exists(select from snapshots o
+                 where o.project_id = s.project_id and o.id <> s.id and o.kind = s.kind and o.name is not distinct from s.name
+                   and o.created_at >= date_trunc('minute', s.created_at) and o.created_at < date_trunc('minute', s.created_at) + interval '1 minute') as same_minute,
          case when cu.id is null then null else ${userJson('cu')} end as creator,
          coalesce((select json_agg(${userJson('au')}) from users au where au.id = any(s.authors)), '[]'::json) as author_list
     from snapshots s left join users cu on cu.id = s.created_by`;
 
 function toSummary(r: Row): SnapshotSummary {
-  return { id: r.id, kind: r.kind, name: r.name, pageCount: r.page_count, authors: r.author_list, createdBy: r.creator, createdAt: r.created_at.toISOString() };
+  return {
+    id: r.id,
+    kind: r.kind,
+    name: r.name,
+    pageCount: r.page_count,
+    authors: r.author_list,
+    createdBy: r.creator,
+    createdAt: r.created_at.toISOString(),
+    ...(r.same_minute && { sameMinute: true }),
+  };
 }
 
-export async function listSnapshots(db: Queryable, projectId: string): Promise<SnapshotSummary[]> {
-  const { rows } = await db.query<Row>(`${SELECT(false)} where s.project_id = $1 order by s.created_at desc`, [projectId]);
+/** The latest first. All of them, or only so many, or only those of one of the two lists in History. */
+export async function listSnapshots(db: Queryable, projectId: string, { list, limit }: { list?: SnapshotList; limit?: number } = {}): Promise<SnapshotSummary[]> {
+  const { rows } = await db.query<Row>(`${SELECT(false)} where s.project_id = $1 and ($2::boolean is null or (s.kind = 'named') = $2) order by s.created_at desc limit $3`, [
+    projectId,
+    list ? list === 'named' : null,
+    limit ?? null,
+  ]);
   return rows.map(toSummary);
+}
+
+export async function snapshotSummary(db: Queryable, id: string): Promise<SnapshotSummary | null> {
+  const { rows } = await db.query<Row>(`${SELECT(false)} where s.id = $1`, [id]);
+  return rows[0] ? toSummary(rows[0]) : null;
 }
 
 export interface Version {

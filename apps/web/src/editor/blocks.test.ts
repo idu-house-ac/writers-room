@@ -46,6 +46,12 @@ describe('scenes', () => {
     expect(sceneMove(doc, 'gone', 'l0', 'after')).toBeNull();
     expect(sceneMove(doc, 'l2', 'gone', 'after')).toBeNull();
   });
+  it('ends a scene in front of a heading without words, which is no scene itself', () => {
+    const { doc } = make([...script.slice(0, 2), ['sceneHeading', ''], ...script.slice(3)]);
+    expect(sceneRanges(doc).map((s) => [s.number, s.heading, s.block, s.last])).toEqual([[1, 'INT. A - DAY', 0, 1], [2, 'INT. C - DAY', 5, 6]]);
+    expect(sceneMove(doc, 'l0', 'l5', 'after')).toEqual({ lines: ['l0', 'l1'], behind: 'l6' });
+    expect(sceneMove(doc, 'l0', 'l5', 'before')).toEqual({ lines: ['l0', 'l1'], behind: 'l4' });
+  });
   it('leaves what stands in front of the first scene on top', () => {
     const { doc } = make([['action', 'FADE IN'], ...script]);
     expect(sceneMove(doc, 'l3', 'l1', 'before')).toEqual({ lines: ['l3', 'l4', 'l5'], behind: 'l0' });

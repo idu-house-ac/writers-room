@@ -44,11 +44,15 @@ export interface SceneRange {
   last: number;
 }
 
+/**
+ * The scenes and their lines. A scene also ends in front of a heading that has no words yet: a colleague may be about to
+ * begin another scene there, and must not be moved along.
+ */
 export function sceneRanges(doc: PmNode): SceneRange[] {
   const { blocks, positions, nodes } = docBlocks(doc);
-  const scenes = extractScenes(blocks);
-  return scenes.map(({ number, heading, block }, i) => {
-    const last = (scenes[i + 1]?.block ?? blocks.length) - 1;
+  return extractScenes(blocks).map(({ number, heading, block }) => {
+    const next = blocks.findIndex(({ type }, row) => row > block && type === 'sceneHeading');
+    const last = (next < 0 ? blocks.length : next) - 1;
     return { id: lineId(nodes[block]!), number, heading, block, last, from: positions[block]!, to: positions[last]! + nodes[last]!.nodeSize };
   });
 }

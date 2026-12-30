@@ -18,12 +18,12 @@ export async function notify(db: Queryable, userIds: readonly string[], type: No
   );
 }
 
-/** Everybody in a project, or its Owners, apart from whoever did it. */
-export async function notifyProject(db: Queryable, projectId: string, who: 'everybody' | 'owners', type: NotificationType, payload: NotificationPayload): Promise<void> {
+/** Everybody in a project, or its Owners, apart from whoever did it, or whom it is about, and from `but`. */
+export async function notifyProject(db: Queryable, projectId: string, who: 'everybody' | 'owners', type: NotificationType, payload: NotificationPayload, but: string | null = null): Promise<void> {
   const { rows } = await db.query<{ user_id: string }>(
     `select m.user_id from project_members m join users u on u.id = m.user_id
-      where m.project_id = $1 and m.user_id <> $2 and u.closed_at is null and ($3 or m.role = 'owner')`,
-    [projectId, payload.actor.id, who === 'everybody'],
+      where m.project_id = $1 and m.user_id <> $2 and m.user_id is distinct from $4 and u.closed_at is null and ($3 or m.role = 'owner')`,
+    [projectId, payload.actor.id, who === 'everybody', but],
   );
   await notify(db, rows.map((row) => row.user_id), type, payload);
 }

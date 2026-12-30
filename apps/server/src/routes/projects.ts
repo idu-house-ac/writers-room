@@ -6,6 +6,7 @@ import { withTransaction, type Queryable } from '../db';
 import { badRequest, conflict, HttpError, notFound, parseBody } from '../errors';
 import { newScript, pageCountOf, stateOf } from '../docs';
 import { decline, holdMembers, invite, loadInvites, myInvitations, accept, requireMine, withdraw, withdrawInvites } from '../invites';
+import { canMakeLinks, loadLinks, WORKS } from '../links';
 import { oneLine } from '../mail';
 import { notify, notifyProject } from '../notify';
 import { requireUser } from '../plugins/auth';
@@ -44,6 +45,7 @@ interface ProjectRow {
   page_count: number;
   edition: string;
   members: Required<MemberSummary>[];
+  readers: string[] | null;
 }
 
 const PROJECT_SELECT = `
@@ -55,7 +57,8 @@ const PROJECT_SELECT = `
            select json_agg(${userJson('u')}::jsonb || jsonb_build_object(
                     'role', m.role, 'addedAt', m.added_at, 'closed', u.closed_at is not null, 'email', u.email, 'standing', u.standing) order by m.added_at)
              from project_members m join users u on u.id = m.user_id
-            where m.project_id = p.id), '[]'::json) as members
+            where m.project_id = p.id), '[]'::json) as members,
+         case when me.role = 'owner' then (select json_agg(l.reader order by l.created_at) from read_links l where l.project_id = p.id and ${WORKS('l')}) end as readers
     from projects p
     join project_members me on me.project_id = p.id and me.user_id = $1
     join project_docs d on d.project_id = p.id
@@ -80,6 +83,7 @@ function toSummary(row: ProjectRow): ProjectSummary {
       ...(closed && { closed }),
       ...(row.my_role === 'owner' && { email, standing }),
     })),
+    ...(row.my_role === 'owner' && { readers: row.readers ?? [] }),
   };
 }
 
@@ -87,7 +91,15 @@ async function loadProject(ctx: AppContext, projectId: string, userId: string, d
   const { rows } = await db.query<ProjectRow>(`${PROJECT_SELECT} where p.id = $2`, [userId, projectId]);
   const row = rows[0];
   if (!row) throw notFound('Project not found.');
-  return { ...toSummary(row), edition: row.edition, invites: row.my_role === 'owner' ? await loadInvites(db, projectId) : [], sendsEmail: ctx.post.on };
+  const owner = row.my_role === 'owner';
+  return {
+    ...toSummary(row),
+    edition: row.edition,
+    invites: owner ? await loadInvites(db, projectId) : [],
+    links: owner ? await loadLinks(db, ctx.config, projectId) : [],
+    canMakeLinks: canMakeLinks(ctx.config),
+    sendsEmail: ctx.post.on,
+  };
 }
 
 /**
@@ -240,7 +252,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
       }
       if (before === 'owner') {
         await assertNotLastOwner(tx, id, userId);
-        await withdrawInvites(tx, id, userId, true);
+        await withdrawInvites(tx, id, userId, true, user.id);
       }
       await tx.query('update project_members set role = $3 where project_id = $1 and user_id = $2', [id, userId, role]);
       if (userId !== user.id) await notify(tx, [userId], 'role', { projectId: id, projectTitle: title, actor, role });
@@ -261,7 +273,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
       const role = await memberRole(tx, id, userId);
       await requireAction(tx, id, user.id, leaving ? 'read' : 'manage_members');
       if (role === 'owner') await assertNotLastOwner(tx, id, userId);
-      await withdrawInvites(tx, id, userId, true);
+      await withdrawInvites(tx, id, userId, true, user.id);
       await tx.query('delete from project_members where project_id = $1 and user_id = $2', [id, userId]);
       if (leaving) return;
       const { rows } = await tx.query<{ title: string }>('select title from projects where id = $1', [id]);

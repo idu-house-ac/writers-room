@@ -1,0 +1,259 @@
+// Reading links: made in the Share window, opened by somebody without an account, and ended.
+import type { APIRequestContext, Locator, Page } from '@playwright/test';
+import { address, connect, invite, join, keep, newAddress, newProject, PASSWORD, post, type Project } from './people';
+import { expect, test as base } from './script';
+
+/** Invented, and long enough for more than ten pages. */
+const LONG = Array.from({ length: 40 }, (_, i) => [
+  { id: `h${i}`, element: 'sceneHeading', runs: [{ text: `INT. LIGHTHOUSE ROOM ${i + 1} - NIGHT` }] },
+  { id: `a${i}`, element: 'action', runs: [{ text: 'Rain on the glass. MARA, 40s, counts the stairs under her breath and stops at the one that is ' }, { text: 'missing', marks: ['bold'] }, { text: '.' }] },
+  { id: `c${i}`, element: 'character', runs: [{ text: 'MARA' }] },
+  { id: `d${i}`, element: 'dialogue', runs: [{ text: 'There were forty of them when I went up. Nobody takes a stair away in the middle of the night.' }] },
+]).flat();
+const TITLE_PAGE = { title: 'The Long Night', credit: 'Written by', authors: 'Ada Obi', basedOn: '', draft: 'Second draft', date: '', contact: 'ada@example.com' };
+
+interface Maker {
+  api: APIRequestContext;
+  page: Page;
+  project: Project;
+  /** The address of a new link. */
+  link: (choices?: object) => Promise<string>;
+  /** Opens the Share window at the reading links. */
+  share: () => Promise<Locator>;
+}
+const test = base.extend<{ ada: Maker }>({
+  // On the team, with a name that readers see.
+  ada: async ({ colleague, playwright }, use) => {
+    const { page } = await colleague('Ada Obi');
+    const api = await connect(playwright, 'Ada Obi');
+    const { project } = await post<{ project: Project }>(api, '/projects', { title: `Internal ${Date.now()}`, formatProfile: 'feature', headingSpace: 2, lines: LONG, titlePage: TITLE_PAGE });
+    await use({
+      api,
+      page: page.page,
+      project,
+      link: async (choices) => (await post<{ link: { address: string } }>(api, `/projects/${project.id}/links`, { reader: 'Dana Reed', reads: 'now', titlePage: true, watermark: null, buttons: true, lasts: 'month', ...choices })).link.address,
+      share: async () => {
+        await page.page.goto(`/projects/${project.id}`);
+        await page.page.getByRole('button', { name: 'Share' }).click();
+        const box = page.page.getByRole('dialog', { name: `Share ${project.title}` });
+        await box.getByRole('button', { name: 'Reading links' }).click();
+        return box;
+      },
+    });
+    await api.dispose();
+  },
+});
+
+test('an Owner makes a link in the Share window, and somebody without an account reads the script', async ({ ada, arrive }) => {
+  const box = await ada.share();
+  await expect(box).toContainText('No reading links yet.');
+  // With the keyboard alone, from the button that shows this view.
+  const keyboard = ada.page.keyboard;
+  await keyboard.press('Tab');
+  await expect(box.getByLabel('For whom')).toBeFocused();
+  await keyboard.type('Dana Reed');
+  await expect(box.getByText('History keeps it as the draft “Sent to Dana Reed”.')).toBeVisible();
+  await keyboard.press('Tab');
+  await expect(box.getByRole('radio', { name: 'The script as it is right now' })).toBeFocused();
+  await keyboard.press('Tab');
+  await keyboard.press('Tab');
+  await keyboard.press('Space');
+  await keyboard.press('Tab');
+  await expect(box.getByRole('textbox', { name: 'Name across every page' })).toHaveValue('Dana Reed');
+  await keyboard.press('Enter');
+  await expect(box.getByText('Send this link to Dana Reed yourself. Writers Room does not send it.')).toBeVisible();
+  const link = await box.getByLabel('Reading link for Dana Reed', { exact: true }).inputValue();
+  expect(link).toMatch(new RegExp(`^${address}/read/[0-9a-z]{58}$`));
+  await expect(box.getByLabel('Reading links').locator('.member')).toContainText('works until');
+  await expect(box.getByLabel('Reading links').locator('.member')).toContainText('not opened yet');
+
+  const { page } = await arrive();
+  const asked: string[] = [];
+  page.on('request', (request) => request.url().includes('/api/') && asked.push(`${request.method()} ${new URL(request.url()).pathname.replace(/[0-9a-z]{58}/, 'KEY')}`));
+  // A full stop from the end of the sentence.
+  await page.goto(`${link}.`);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Long Night');
+  await expect(page).toHaveTitle('The Long Night · Writers Room');
+  await expect(page.getByText('Ada Obi has sent you this to read.')).toBeVisible();
+  await expect(page.getByText(/^Second draft · .+ · \d+ pages$/)).toBeVisible();
+  await expect(page.getByRole('heading', { level: 3, name: 'INT. LIGHTHOUSE ROOM 1 - NIGHT', exact: true }).getByText('ROOM 1')).toBeVisible();
+  await expect(page.locator('.sheet-mark').first()).toHaveText('Dana Reed');
+  await expect(page.getByText('Sent to Dana Reed')).toHaveCount(0);
+  // It counts once somebody has looked at it for a while, and nothing else is asked for.
+  await expect.poll(() => asked, { timeout: 15_000 }).toEqual(['GET /api/read/KEY', 'POST /api/read/KEY/opened']);
+  expect(await page.context().cookies()).toEqual([]);
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await page.waitForTimeout(6000);
+  expect(asked.filter((what) => what.startsWith('POST'))).toHaveLength(1);
+
+  // Ada looks as well, and does not count.
+  const [seen] = await Promise.all([ada.page.waitForEvent('popup'), box.getByRole('link', { name: 'See what they see' }).click()]);
+  await Promise.all([seen.waitForResponse((response) => response.url().endsWith('/opened') && response.status() === 204, { timeout: 15_000 }), expect(seen.getByRole('heading', { level: 1 })).toHaveText('The Long Night')]);
+  await seen.close();
+  await expect((await ada.share()).getByLabel('Reading links').locator('.member')).toContainText('opened once, just now');
+});
+
+test('on a phone the letters can be read, and the page remembers how far somebody was', async ({ ada, browser }) => {
+  const link = await ada.link();
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'light' });
+  const page = await context.newPage();
+  await page.goto(link);
+  await page.locator('.sheet').first().waitFor();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  // Nobody has to push the page from side to side, and may still enlarge it with two fingers.
+  expect(await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth])).toEqual([390, 390]);
+  expect(await page.locator('meta[name=viewport]').getAttribute('content')).not.toMatch(/maximum-scale|user-scalable/);
+  const cell = async () => {
+    const box = (await page.locator('.sheet[data-page="1"] h3 .row-of-text').first().boundingBox())!;
+    return { left: box.x, perLetter: box.width / 'INT. LIGHTHOUSE ROOM 1 - NIGHT'.length };
+  };
+  await page.getByLabel('Go to page').fill('1');
+  await page.getByLabel('Go to page').press('Enter');
+  // 10.3 px high letters are 0.6 times as wide.
+  expect((await cell()).perLetter).toBeGreaterThan(6);
+  expect((await cell()).left).toBeGreaterThan(4);
+
+  await page.getByLabel('Go to page').fill('7');
+  await page.getByLabel('Go to page').press('Enter');
+  const seventh = page.getByRole('region', { name: 'Page 7', exact: true });
+  await expect(seventh).toBeInViewport();
+  await expect(seventh).toBeFocused();
+  await page.mouse.wheel(0, 150);
+  const where = async () => Math.round((await seventh.boundingBox())!.y);
+  await expect.poll(where).toBeLessThan(0);
+  await page.waitForTimeout(500);
+  const before = await where();
+  await page.reload();
+  await expect.poll(async () => Math.abs((await where()) - before)).toBeLessThan(3);
+  await expect(page.getByLabel('Go to page')).toHaveValue('7');
+  // Larger letters, and still the same place.
+  await page.getByRole('button', { name: 'Larger' }).click();
+  await expect(seventh).toBeInViewport();
+  await expect.poll(async () => (await cell()).perLetter).toBeGreaterThan(7);
+  await page.reload();
+  await expect.poll(async () => (await cell()).perLetter).toBeGreaterThan(7);
+  // Turned round, everything fits as it is.
+  await page.getByRole('button', { name: 'Smaller' }).click();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(seventh).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(844);
+  await context.close();
+});
+
+test('the PDF opens, printing gives the sheets, and without the buttons only a sentence', async ({ ada, arrive }) => {
+  const [full, bare] = [await ada.link(), await ada.link({ reader: 'Kite Films', buttons: false, titlePage: false })];
+  const { page } = await arrive();
+  const printed = async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeprint')));
+    const sheets = await page.locator('.print-sheets .sheet').allTextContents();
+    await page.evaluate(() => window.dispatchEvent(new Event('afterprint')));
+    return sheets;
+  };
+  await page.goto(full);
+  const href = await page.getByRole('link', { name: 'Download PDF' }).getAttribute('href');
+  const pdf = await page.request.get(href!);
+  expect([pdf.status(), pdf.headers()['content-type'], pdf.headers()['content-disposition']]).toEqual([200, 'application/pdf', expect.stringContaining('inline; filename="The Long Night')]);
+  await expect(page.getByRole('button', { name: 'Print' })).toBeVisible();
+  const sheets = await page.locator('.reading-paper .sheet').count();
+  expect(await printed()).toHaveLength(sheets);
+
+  await page.goto(bare);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Long Night');
+  await expect(page.getByText('ada@example.com')).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Download PDF' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Print' })).toHaveCount(0);
+  const [only, ...more] = await printed();
+  expect([only!.replace(/\s+/g, ' '), more]).toEqual(['This script is only for reading on the screen. Ask Ada Obi for a copy that can be printed.', []]);
+  await page.goto(`${bare.replace('/read/', '/api/read/')}/pdf`);
+  await expect(page.getByText('Whoever sent you the script has not added a PDF to it. Ask them for one.')).toBeVisible();
+  await page.getByRole('link', { name: 'Back to the script' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('The Long Night');
+});
+
+test('a link that opens nothing says why, and one that cannot be reached can be tried again', async ({ ada, arrive }) => {
+  const box = await ada.share();
+  const link = await ada.link({ reads: 'newest' });
+  const { page } = await arrive();
+  for (const wrong of ['/read', '/read/', '/read/abc/def', `${link.slice(0, -1)}`]) {
+    await page.goto(wrong);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('This link leads to no script');
+    await expect(page.getByRole('alert')).toContainText('Perhaps a part of it got lost on the way.');
+  }
+  await page.route('**/api/read/*', (route) => route.abort('internetdisconnected'));
+  await page.goto(link);
+  await expect(page.getByRole('alert')).toHaveText('Look whether you are online.');
+  await page.unroute('**/api/read/*');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText('Last changed just now. Load the page again to see the newest.')).toBeVisible();
+
+  // Made somewhere else, so the window has to look first.
+  await ada.page.keyboard.press('Escape');
+  await ada.share();
+  await box.getByRole('button', { name: 'Stop the link for Dana Reed' }).click();
+  const question = box.getByRole('group', { name: 'Question' });
+  await expect(question).toContainText('Stop the link for Dana Reed? It opens nothing any more. A PDF that they have downloaded stays with them.');
+  await ada.page.keyboard.press('Escape');
+  await expect(question).toHaveCount(0);
+  await expect(box.getByRole('button', { name: 'Stop the link for Dana Reed' })).toBeFocused();
+  await ada.page.keyboard.press('Enter');
+  await question.getByRole('button', { name: 'Stop it' }).click();
+  await expect(box.getByLabel('Ended')).toContainText('stopped by Ada Obi');
+  await expect(box.getByRole('heading', { name: 'Reading links' })).toBeFocused();
+  await page.reload();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('This link has ended');
+  await expect(page.getByRole('alert')).toHaveText('Whoever sent it to you has stopped it, or its time is over. Ask them for a new one.');
+});
+
+test('a script in which nothing is written yet says so', async ({ ada, arrive }) => {
+  const project = await newProject(ada.api, 'Nothing yet');
+  const { link } = await post<{ link: { address: string } }>(ada.api, `/projects/${project.id}/links`, { reader: 'Dana', reads: 'newest', titlePage: true, watermark: null, buttons: true, lasts: 'week' });
+  const { page } = await arrive();
+  await page.goto(link.address);
+  await expect(page.getByText('Nothing is written in it yet.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Download PDF' })).toHaveCount(0);
+});
+
+test('links end with the Owner who has made them, who is named before, and the other Owners hear of it', async ({ ada, arrive, playwright }) => {
+  const join1 = async (name: string) => {
+    const api = await connect(playwright);
+    const { user } = await join(api, await invite(ada.api, ada.project.id, newAddress(name), 'writer'), { name, password: PASSWORD });
+    await keep(api, name);
+    return { api, id: user.id };
+  };
+  const [ben, cleo] = [await join1('Ben Ito'), await join1('Cleo')];
+  const olive = await connect(playwright, 'olive');
+  for (const { id } of [ben, cleo]) {
+    expect(await olive.patch(`/api/people/${id}`, { data: { standing: 'team' } })).toBeOK();
+    expect(await ada.api.patch(`/api/projects/${ada.project.id}/members/${id}`, { data: { role: 'owner' } })).toBeOK();
+  }
+  const { link } = await post<{ link: { address: string } }>(ben.api, `/projects/${ada.project.id}/links`, { reader: 'Kite Films', reads: 'newest', titlePage: true, watermark: null, buttons: true, lasts: 'always' });
+
+  const box = await ada.share();
+  const theirs = box.getByLabel('Reading links').locator('.member', { hasText: 'Kite Films' });
+  await expect(theirs).toContainText('made by Ben Ito');
+  await expect(theirs.getByRole('button')).toHaveText(['Stop']);
+  await box.getByRole('button', { name: 'People' }).click();
+  await box.getByRole('button', { name: 'Remove Ben Ito' }).click();
+  await expect(box.getByRole('group', { name: 'Question' })).toContainText('Their reading link for Kite Films stops too.');
+  await box.getByRole('group', { name: 'Question' }).getByRole('button', { name: 'Remove Ben Ito' }).click();
+  await expect(box.getByRole('button', { name: 'Remove Ben Ito' })).toHaveCount(0);
+  await box.getByRole('button', { name: 'Reading links' }).click();
+  await expect(box.getByLabel('Ended')).toContainText('because Ben Ito was no longer an Owner');
+
+  const { page } = await arrive('Cleo');
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Notifications/ }).click();
+  await expect(page.getByRole('dialog', { name: 'Notifications' })).toContainText(`The reading link for Kite Films has ended, because Ben Ito is no longer an Owner of ${ada.project.title}. You can make a new one`);
+  const reader = await arrive();
+  await reader.page.goto(link.address);
+  await expect(reader.page.getByRole('heading', { level: 1 })).toHaveText('This link has ended');
+
+  // Writers learn whom they can ask, and nothing about the links that there are.
+  expect(await ada.api.patch(`/api/projects/${ada.project.id}/members/${cleo.id}`, { data: { role: 'writer' } })).toBeOK();
+  await page.goto(`/projects/${ada.project.id}`);
+  await page.getByRole('button', { name: 'Share' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Reading links' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Only Owners can make reading links: Ada Obi. You can also download a PDF and send that yourself: File, then Download.');
+  await Promise.all([ben.api.dispose(), cleo.api.dispose(), olive.dispose()]);
+});

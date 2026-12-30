@@ -9,6 +9,17 @@ export function loadTheme(): Theme {
   }
 }
 
+/** Somebody who only reads a script has never chosen one here. For them it is the one that their computer or phone has. */
+export function showReadersTheme(): void {
+  let chosen: string | null = null;
+  try {
+    chosen = localStorage.getItem(KEY);
+  } catch {
+    /* private mode */
+  }
+  document.documentElement.dataset.theme = chosen ?? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+}
+
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
   try {

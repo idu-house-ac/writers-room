@@ -10,7 +10,7 @@ import { NewProjectDialog } from '../components/NewProjectDialog';
 import { ArchiveProject, LeaveProject, RenameProject, ShareProject } from '../components/ProjectActions';
 import { ProjectCard } from '../components/ProjectCard';
 import { Said } from '../components/Said';
-import { NOT_IN_IT, notInIt, ownersOf } from '../components/sharing';
+import { listOf, NOT_IN_IT, notInIt, ownersOf } from '../components/sharing';
 import { lostScripts } from '../components/LostScript';
 import { LastBackup, ServerProblems, useServerStatus } from '../components/ServerNotes';
 import { TopBar } from '../components/TopBar';
@@ -231,7 +231,10 @@ export function DashboardPage() {
     setDone(null);
     try {
       const { project: answer } = await api<{ project: ProjectSummary }>(`/projects/${project.id}/${what}`, { method: 'POST' });
-      if (what === 'unarchive') return await load();
+      if (what === 'unarchive') {
+        if (answer.readers?.length) setDone(`\u201c${answer.title}\u201d is back. The reading ${answer.readers.length === 1 ? 'link' : 'links'} for ${listOf(answer.readers)} ${answer.readers.length === 1 ? 'works' : 'work'} again.`);
+        return await load();
+      }
       showOne(answer);
       setDone(`\u201c${answer.title}\u201d has the script as it is now. People, comments and earlier versions were not copied.`);
     } catch (err) {

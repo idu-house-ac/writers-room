@@ -180,7 +180,7 @@ export function ArchiveProject({ project, onClose, onDone, onGone, signInEnds }:
 
   return (
     <Dialog title={`Archive ${project.title}?`} onClose={onClose}>
-      <Question text={archiveQuestion(project.members.filter((m) => !m.closed).length)} yes="Archive" busy={busy} error={error} onYes={() => void archive()} onNo={onClose} />
+      <Question text={archiveQuestion(project.members.filter((m) => !m.closed).length, project.readers)} yes="Archive" busy={busy} error={error} onYes={() => void archive()} onNo={onClose} />
     </Dialog>
   );
 }

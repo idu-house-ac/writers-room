@@ -1,0 +1,24 @@
+/* The page of a reading link. Every measure of the paper comes from the format profile, see Reading.tsx and sheets.css. */
+.reading { width: max-content; min-width: 100%; min-height: 100%; }
+.reading-head, .reading-bar { position: sticky; left: 0; width: var(--window); padding-inline: max(16px, (var(--window) - 816px) / 2); }
+.reading-head { padding-block: 22px 14px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 20px; }
+.reading-title { flex: 1 1 280px; min-width: 0; display: grid; gap: 3px; }
+.reading-title h1 { overflow-wrap: anywhere; line-height: 1.2; margin-bottom: 2px; }
+.reading-bar { z-index: 1; top: 0; display: flex; align-items: center; gap: 8px; padding-block: 8px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.reading-bar .btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
+.go-to-page { flex: 1; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+/* A phone enlarges the whole page for a field with smaller letters, and leaves it like that. */
+.go-to-page .input { width: auto; padding: 3px 7px; font-size: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* What is cut off the sheets must not make the page wider. */
+.reading-paper { width: max-content; overflow: clip; margin: 0 auto; padding-block: 16px 40px; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.reading-paper .sheets { zoom: var(--zoom); gap: calc(var(--gap) / var(--zoom)); }
+/* Without its margins in a narrow window: they are still there, but nobody sees them and they take no room. */
+.reading-paper .sheet { content-visibility: auto; clip-path: inset(var(--trim-top) var(--trim-right) var(--trim-bottom) var(--trim-left)); margin: calc(-1 * var(--trim-top)) calc(-1 * var(--trim-right)) calc(-1 * var(--trim-bottom)) calc(-1 * var(--trim-left)); }
+.reading-paper .sheet:focus { outline: none; border-radius: 0; }
+
+.reading-empty { padding: 40px 16px; text-align: center; color: var(--muted); }
+.reading-message { max-width: 420px; margin: 0 auto; padding: 18vh 24px 24px; }
+.reading-message h1 { font-size: 22px; }
+.reading-message .spinner { margin: 0 auto; }
+.reading-message[role='status'] { text-align: center; }

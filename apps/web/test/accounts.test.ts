@@ -102,7 +102,7 @@ describe('words that are behind when somebody signs out', () => {
 describe('what an administrator reads before a change', () => {
   it('names the projects that would have no Owner', () => {
     expect(standingChange(person({ standing: 'team', onlyOwnerOf: 2 }), 'guest', false)).toBe(
-      'Ben then only sees the projects they are invited to. Where they are an Owner, they become a Writer, and the open invitations from them end. 2 projects then have no Owner, and you can take that over on this page.',
+      'Ben then only sees the projects they are invited to. Where they are an Owner, they become a Writer, and the open invitations and reading links from them end. 2 projects then have no Owner, and you can take that over on this page.',
     );
     expect(closing(person({ onlyOwnerOf: 1 }))).toContain('One project then has no Owner. You can take that over on this page.');
     expect(closing(person({})).join(' ')).not.toContain('no Owner');

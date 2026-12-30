@@ -70,7 +70,7 @@ test('whoever withdraws an invitation too late is told who has joined with it', 
     await expect(box.getByRole('button', { name: `Withdraw the invitation to ${email}` })).toBeVisible();
   }
   // Nothing tells this window, because no script is open.
-  await box.getByRole('button', { name: `Copy link for ${eve}` }).click();
+  await box.getByRole('button', { name: `Copy invitation link for ${eve}` }).click();
   const link = await box.getByLabel(`Invitation link for ${eve}`).inputValue();
   const person = await connect(playwright);
   await join(person, link, { name: 'Eve Stranger', password: PASSWORD });

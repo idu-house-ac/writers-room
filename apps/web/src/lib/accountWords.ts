@@ -49,7 +49,7 @@ export function standingChange({ name, standing, onlyOwnerOf }: Pick<Person, 'na
       return standing === 'admin' ? `${who} ${self ? 'stay' : 'stays'} on the team.${noLonger}` : `${name} can then start projects, be an Owner and invite people.`;
     case 'guest':
       return (
-        `${who} then only ${self ? 'see' : 'sees'} the projects ${self ? 'you' : 'they'} are invited to.${noLonger} Where ${self ? 'you' : 'they'} are an Owner, ${self ? 'you' : 'they'} become a Writer, and the open invitations from ${self ? 'you' : 'them'} end.` +
+        `${who} then only ${self ? 'see' : 'sees'} the projects ${self ? 'you' : 'they'} are invited to.${noLonger} Where ${self ? 'you' : 'they'} are an Owner, ${self ? 'you' : 'they'} become a Writer, and the open invitations and reading links from ${self ? 'you' : 'them'} end.` +
         (onlyOwnerOf ? ` ${theirProjects(onlyOwnerOf)}${self ? '' : ', and you can take that over on this page'}.` : '')
       );
   }
@@ -60,9 +60,9 @@ export function closing({ name, onlyOwnerOf }: Pick<Person, 'name' | 'onlyOwnerO
   return [
     `${name} is signed out everywhere at once, also from scripts that are open, and cannot sign in any more.`,
     'Everything they wrote stays where it is, and so do their projects.',
-    'Open invitations from them and to them end.',
+    'Open invitations from them and to them end, and so do their reading links.',
     ...(onlyOwnerOf ? [`${theirProjects(onlyOwnerOf)}. You can take that over on this page.`] : []),
-    'You can open the account again at any time. It then is as it was, apart from the invitations.',
+    'You can open the account again at any time. It then is as it was, apart from the invitations and reading links.',
   ];
 }
 

@@ -557,7 +557,7 @@ export function EditorScreen(props: {
         <span>{mode === 'page' ? 'Page view' : 'Draft view'}</span>
       </footer>
 
-      {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} />}
+      {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} comment={unsent.text} />}
       {sharing && !covered && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} onLeft={props.onLeft} />}
       <Toasts
         toasts={covered ? [] : can(project.myRole, 'restore_version') ? toasts : toasts.map((toast) => ({ ...toast, button: undefined }))}

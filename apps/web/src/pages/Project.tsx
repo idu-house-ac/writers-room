@@ -13,7 +13,7 @@ import { listOf, ownersOf } from '../components/sharing';
 import { TopBar } from '../components/TopBar';
 import { OpenScript, type Notice } from '../editor/collab';
 import { EditorScreen } from '../editor/EditorScreen';
-import { Words } from '../editor/Notices';
+import { COMMENT_LEFT, Words } from '../editor/Notices';
 import { typeface } from '../editor/typeface';
 import { LEAVING } from '../lib/signOut';
 
@@ -161,8 +161,6 @@ function NoWayIn({ id }: { id: string }) {
     </section>
   );
 }
-
-const COMMENT_LEFT = 'You were writing a comment. Copy it if you want to keep it.';
 
 const roleText = (role: Role) =>
   `Your role in this project is now ${ROLE_LABELS[role]}. ${can(role, 'edit') ? 'You can edit the script.' : can(role, 'comment') ? 'You can read and comment, but not edit.' : 'You can read the script and its comments, but not change anything.'}`;

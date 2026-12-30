@@ -4,10 +4,10 @@ import { SIGNED_OUT } from '../api';
 import { OTHER_PERSON, STILL_HERE, useAuth } from '../auth';
 import { SignInForm } from '../components/SignInForm';
 import type { OpenScript } from './collab';
-import { Words } from './Notices';
+import { COMMENT_LEFT, Words } from './Notices';
 
-/** Over the script when this page is not connected any more: why, and how to go on. */
-export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclude<LiveRefusal, 'not-converted'> }) {
+/** Over the script when this page is not connected any more: why, and how to go on. `comment`: what is half-written in the comments. */
+export function Ended({ script, refusal, comment }: { script: OpenScript; refusal: Exclude<LiveRefusal, 'not-converted'>; comment: string }) {
   const { user } = useAuth();
   const { unsaved } = script;
   const { kept } = script.getState();
@@ -38,6 +38,18 @@ export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclud
     <button className="btn btn-primary" onClick={() => location.reload()}>
       Reload the page
     </button>
+  );
+  /** Nothing else has the comment. It is not shown to somebody else who has signed in here. */
+  const copyAndReload = (
+    <>
+      {comment && (
+        <div>
+          <p>{COMMENT_LEFT}</p>
+          <Words text={comment} />
+        </div>
+      )}
+      {reload}
+    </>
   );
   /** `covered`: whoever looks at this screen now is perhaps not the one who had the script open. */
   const card = (title: string, text: string, more: ReactNode, words: boolean, covered = false) => (
@@ -80,11 +92,11 @@ export function Ended({ script, refusal }: { script: OpenScript; refusal: Exclud
       return card(
         'Writers Room was updated',
         !unsaved ? 'Reload the page to go on.' : kept ? 'Reload the page to go on. Your last words are kept in this browser and go into the script after that.' : 'Copy your last words first, they are not saved. Then reload the page to go on.',
-        reload,
+        copyAndReload,
         unsaved && !kept,
       );
     case 'other-edition':
-      return card('This script was put back from a backup', unsaved && !kept ? 'Your last words could not be saved. Copy them, then reload the page.' : 'One moment, it is being opened again.', unsaved && !kept ? reload : null, unsaved && !kept);
+      return card('This script was put back from a backup', unsaved && !kept ? 'Your last words could not be saved. Copy them, then reload the page.' : 'One moment, it is being opened again.', unsaved && !kept ? copyAndReload : null, unsaved && !kept);
     // The page around the script says these in place of it.
     case 'no-access':
     case 'account-closed':

@@ -25,6 +25,8 @@ export function Words({ text, onCopied }: { text: string; onCopied?: () => void 
   );
 }
 
+export const COMMENT_LEFT = 'You were writing a comment. Copy it if you want to keep it.';
+
 /** Things the writer must not miss. Each stays until it is closed. `onHistory` is null for whoever may not see versions. */
 export function Notices({ notices, onHistory, onClose }: { notices: readonly Notice[]; onHistory: (() => void) | null; onClose: (notice: Notice) => void }) {
   return notices.map((notice, i) => (

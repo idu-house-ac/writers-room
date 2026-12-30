@@ -1,5 +1,5 @@
 // Comments: they belong to their words, and what somebody has written of one is never lost, sent twice or out of sight.
-import type { Locator, Route } from '@playwright/test';
+import type { Locator, Route, WebSocketRoute } from '@playwright/test';
 import { BEN, OLIVE, archive, changePerson, connect, invite, newProject } from './people';
 import { SCRIPT, expect, test, withLines, type ScriptPage } from './script';
 
@@ -239,6 +239,39 @@ test('nobody loses half a comment without a question', async ({ room, newcomer }
   await menu('Sign out');
   await question.getByRole('button', { name: 'Sign out anyway' }).click();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+});
+
+test('half a comment can be copied when Writers Room was updated meanwhile', async ({ room }) => {
+  let isUpdated = false;
+  const connections: WebSocketRoute[] = [];
+  const { ben } = await room({
+    prepare: async ({ page }, person) => {
+      if (person !== BEN) return;
+      await page.routeWebSocket(/\/collab/, (connection) => {
+        connections.push(connection);
+        const server = connection.connectToServer();
+        // The page says which version it is from when it connects.
+        connection.onMessage((message) => server.send(isUpdated ? Buffer.from(message.toString('latin1').replace(/"v":\d/, '"v":0'), 'latin1') : message));
+      });
+    },
+  });
+  await begin(ben, 'Unpacked', 'half of a thought');
+  isUpdated = true;
+  for (const connection of connections) await connection.close();
+  const card = ben.page.getByRole('alertdialog', { name: 'Writers Room was updated' });
+  await expect(card).toBeVisible();
+  await expect(card).toContainText('You were writing a comment.');
+  await expect(card.getByRole('textbox')).toHaveValue('half of a thought');
+  const asked: string[] = [];
+  ben.page.on('dialog', (dialog) => {
+    asked.push(dialog.type());
+    void dialog.accept();
+  });
+  isUpdated = false;
+  await card.getByRole('button', { name: 'Reload the page' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(ben.status).toHaveText('Saved');
+  expect(asked).toEqual(['beforeunload']);
 });
 
 test('nobody loses half a comment by joining another project', async ({ room, newcomer, playwright }) => {

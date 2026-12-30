@@ -21,12 +21,13 @@
 .project-head { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
 .project-head > * { flex: none; }
 .project-head > .grow { flex: 1 1 0; }
-.project-head h1 { flex: 0 1 auto; min-width: 80px; font-size: 18px; }
+.project-head h1 { flex: 0 1000 auto; min-width: 80px; font-size: 18px; }
+.project-head .presence { flex: 0 1 auto; min-width: 0; }
 .title-button { display: flex; align-items: center; gap: 7px; max-width: calc(100% + 6px); margin-left: -6px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: text; }
 .title-button:hover { border-color: var(--border-strong); }
 .title-button svg { flex: none; color: var(--muted); }
 .title-button:is(:hover, :focus-visible) svg { color: var(--text); }
-.project-head input.input { flex: 0 1 360px; }
+.project-head input.input { flex: 0 1 360px; padding-block: 6px; }
 .project-head .error { flex: 0 1 auto; }
 @media (max-width: 1400px) {
   .project-head .presence-name { display: none; }
@@ -38,7 +39,7 @@
 }
 @media (max-width: 1080px) {
   .project-head { flex-wrap: wrap; row-gap: 6px; }
-  .project-head h1 { flex: 1 1 200px; }
+  .project-head :is(h1, input.input) { flex: 1 1 200px; }
   .project-head > :is(.grow, .badge-accent, .only-you) { display: none; }
 }
 
@@ -147,6 +148,10 @@
 
 .findbar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--surface-2); flex-wrap: wrap; }
 .findbar .input { width: 220px; padding: 6px 10px; }
+/* What it says has room beside them, so that the page below does not jump. */
+@media (max-width: 1280px) {
+  .findbar .input { width: 150px; }
+}
 .findbar .sep { width: 1px; height: 22px; background: var(--border-strong); }
 .findbar .count { color: var(--muted); font-size: 12.5px; }
 .findbar .btn[aria-pressed='true'] { background: var(--text); color: var(--bg); }
@@ -156,7 +161,8 @@
 
 /* Presence and collaborator carets */
 .presence { display: flex; gap: 6px; align-items: center; }
-.presence-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 2px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); cursor: pointer; font-size: 12.5px; }
+.presence-chip { min-width: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 2px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text); cursor: pointer; font-size: 12.5px; }
+.presence-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .presence-chip:hover { border-color: var(--c); }
 .presence-chip.following { border-color: var(--c); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 35%, transparent); }
 .presence-chip .avatar { width: 22px; height: 22px; font-size: 10px; border: 0; }

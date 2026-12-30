@@ -132,6 +132,8 @@ export class ScriptBinding {
   private lost: (Point & Pick<SavedChoice, 'atEnd'>) | null = null;
   /** The caret, or what is selected, went up to the end of the line, and since then only colleagues have written behind it. */
   private atEnd = false;
+  /** What is selected began in front of the first letter of a line, and since then only colleagues have written in front of it. */
+  private atStart = false;
   /** This person used the mouse last, and not the keyboard. */
   private clicked = false;
   /** How far everybody had written until each of the last changes by others came into the editor. */
@@ -428,13 +430,14 @@ export class ScriptBinding {
     this.synced = state.doc;
     if (own) {
       this.stay(state, this.clicked && !edited);
-      // Typing goes on in front of what a colleague has added there.
-      this.atEnd ||= atEnd && edited && restOf(state) === restOf(previous);
+      // Typing goes on in front of what a colleague has added there, and more can be selected from there upwards.
+      this.atEnd ||= atEnd && (state.selection.empty || state.selection.$to.parentOffset > 0) && restOf(state) === restOf(previous);
     }
     if (edited) {
       this.lastTyped = this.now();
       this.outgoing(sync, state, previous, atEnd);
     }
+    if (own) this.atStart = !state.selection.empty && (state.selection.$from.parentOffset === 0 || (this.atStart && !edited && state.selection.from === previous.selection.from));
     // What has not been put into the editor yet was not there when this was selected.
     if (own) this.chosen = state.selection.empty ? null : { ...this.selected(state), at: this.drawn ?? this.written(), backward: state.selection.head < state.selection.anchor };
     else if (incoming && this.chosen && !state.selection.empty) this.chosen = this.stillChosen(this.chosen, state);
@@ -448,14 +451,32 @@ export class ScriptBinding {
   }
 
   /**
-   * Call this before several lines are cut that were selected from beginning to end. What a colleague has written on
-   * behind the last one since goes along, or the line would be torn apart in the middle of a sentence.
+   * Call this before several lines are cut that were selected from beginning to end. What colleagues have written on
+   * behind the last one and in front of the first one since goes along, or a line would be torn apart in the middle of a
+   * sentence. A single line is taken for words (see clipboard.ts), so of that only what is selected goes.
    */
   toEnd(view: Pick<Host, 'state' | 'dispatch'>): void {
     const { state } = view;
     const { $from, $to, anchor, head } = state.selection;
-    if ($from.index(0) === $to.index(0) || $from.parentOffset > 0 || isAtEnd($to) || !this.wasAtEnd(state)) return;
-    view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, anchor < head ? anchor : $to.end(), anchor < head ? $to.end() : head)));
+    if ($from.index(0) === $to.index(0) || !this.isAllOf(state)) return;
+    const [from, to] = [$from.start(), $to.parentOffset ? $to.end() : $to.pos];
+    if (from === $from.pos && to === $to.pos) return;
+    view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, anchor < head ? from : to, anchor < head ? to : from)));
+  }
+
+  /** Whether whole lines were selected, although colleagues can have written in front of the first and behind the last one since. */
+  isAllOf(state: EditorState): boolean {
+    const { $from, $to } = state.selection;
+    if (!$from.depth || !$to.depth) return false;
+    return ($from.parentOffset === 0 || this.wasAtStart($from)) && ($to.parentOffset === 0 || isAtEnd($to) || this.wasAtEnd(state));
+  }
+
+  private wasAtStart($from: ResolvedPos): boolean {
+    const { id } = $from.parent.attrs;
+    const line = this.atStart && this.shown.get(id as string);
+    const first = line && idAt(line.ids, $from.parentOffset);
+    // What stands in front of it because it has been joined to the line above is not a part of it.
+    return Boolean(first) && this.script.segmentOf(first as CharId)?.id === id;
   }
 
   /** Call this when somebody cuts or copies what is selected, or drops it somewhere else. */
@@ -573,6 +594,12 @@ export class ScriptBinding {
     return { left: leftOf(line, $pos.parentOffset), right: idAt(line.ids, $pos.parentOffset) };
   }
 
+  /** The number that the letter here had at first. It is the same one after Undo has brought the letter back. */
+  letterAt(doc: PmNode, pos: number): string | null {
+    const { right } = this.point(doc, pos);
+    return right && idAt(this.script.copies().first([[...right, 1]]), 0)!.join(':');
+  }
+
   saveSelection({ doc, selection: { anchor, head } }: EditorState): SavedSelection {
     // Everything, selected with Ctrl+A, begins and ends outside the lines.
     const inside = (pos: number) => Math.min(Math.max(pos, 1), doc.content.size - 1);
@@ -589,11 +616,12 @@ export class ScriptBinding {
   }
 
   /** This person has put the caret where it is now, perhaps where it was waiting already. So it does not go back any more. */
-  stay({ selection: { $to, empty } }: Pick<EditorState, 'selection'>, click = false): void {
+  stay(state: Pick<EditorState, 'selection'>, click = false, shift = false): void {
+    const { $to, empty } = state.selection;
     this.home = this.lost = null;
     this.clicked = click;
-    // A selection up to the beginning of a line has nothing of that line in it.
-    this.atEnd = (empty || $to.parentOffset > 0) && (isAtEnd($to) || (click && this.wasEndJustNow($to)));
+    // Shift selects from here on. A selection up to the beginning of a line has nothing of that line in it.
+    this.atEnd = (shift && this.wasAtEnd(state)) || ((empty || $to.parentOffset > 0) && (isAtEnd($to) || (click && this.wasEndJustNow($to))));
   }
 
   private recent(): typeof this.latest {
@@ -615,7 +643,7 @@ export class ScriptBinding {
    * Whether the caret is only in the middle of its line because a colleague has written on behind it. Enter does the
    * same then as at the end. It must not tear apart the sentence that the colleague may still be writing.
    */
-  wasAtEnd({ selection: { $to } }: EditorState): boolean {
+  wasAtEnd({ selection: { $to } }: Pick<EditorState, 'selection'>): boolean {
     const line = this.atEnd && this.shown.get($to.parent.attrs.id as string);
     const segment = line && this.script.segmentOf(leftOf(line, $to.parentOffset));
     if (!segment) return false;
@@ -863,8 +891,8 @@ export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
           return false;
         },
         // The editor says nothing about a click, or a key, that leaves the caret where it is.
-        mousedown: ({ state }) => (binding.stay(state, true), false),
-        keydown: ({ state }, { key }) => (/^(Arrow|Home$|End$|Page)/.test(key) && binding.stay(state), false),
+        mousedown: ({ state }, { shiftKey }) => (binding.stay(state, true, shiftKey), false),
+        keydown: ({ state }, { key, shiftKey }) => (/^(Arrow|Home$|End$|Page)/.test(key) && binding.stay(state, false, shiftKey), false),
       },
     },
     view(view) {

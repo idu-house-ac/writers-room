@@ -110,6 +110,47 @@ test.describe('a comment that is on its way', () => {
     await ben.reads(SCRIPT);
   });
 
+  test('keeps its words and its place when it could not be sent, also for the one that is written after that', async ({ room }) => {
+    const { ben } = await room();
+    const line = await slowLine(ben);
+    await begin(ben, 'Unpacked', 'How many boxes?');
+    await ben.page.keyboard.press('ControlOrMeta+Enter');
+    await line.fails();
+    await expect(commentsOf(ben).locator('.composing').getByRole('alert')).toBeVisible();
+    await begin(ben, 'Rain', 'Is it cold?', 'Rain. Tomas drags');
+    const fields = commentsOf(ben).getByRole('textbox');
+    await expect(fields).toHaveCount(2);
+    for (const [text, about] of [['How many boxes?', 'Unpacked'], ['Is it cold?', 'Rain']] as const) await expect(fields.and(commentsOf(ben).getByRole('textbox', { description: about }))).toHaveValue(text);
+    await ben.reads(SCRIPT);
+  });
+
+  test('does not keep anybody who leaves, once it has arrived', async ({ room, newcomer }) => {
+    const { project, olive } = await room();
+    const dana = await newcomer('Dana', project);
+    const { page } = dana;
+    const line = await slowLine(dana);
+    const question = page.getByRole('dialog', { name: 'Your comment has not been sent' });
+    await begin(dana, 'Unpacked', 'How many boxes?');
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await page.getByRole('link', { name: 'Writers Room home' }).click();
+    await expect(question).toBeVisible();
+    await line.arrives();
+    await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
+    await expect(question).toHaveCount(0);
+    await openComments(olive);
+    await expect(threadsOf(olive)).toHaveText(['How many boxes?']);
+
+    await page.getByRole('link', { name: `Open ${project.title}` }).click();
+    await expect(dana.status).toHaveText('Saved');
+    await begin(dana, 'Rain', 'Is it cold?', 'Rain. Tomas drags');
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await page.getByRole('button', { name: 'Account menu' }).click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await line.arrives();
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    await expect(threadsOf(olive)).toHaveText(['Is it cold?', 'How many boxes?']);
+  });
+
   test('is a second one when the next has been written before the first has arrived, and each keeps its own words', async ({ room }) => {
     const { ben, olive } = await room();
     const line = await slowLine(ben);
@@ -241,6 +282,40 @@ test('nobody loses half a comment without a question', async ({ room, newcomer }
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 });
 
+test('the question before leaving is a window of its own, and shows nothing once somebody is signed out', async ({ room, newcomer }) => {
+  const { project } = await room();
+  const dana = await newcomer('Dana', project);
+  const { page } = dana;
+  const question = page.getByRole('dialog', { name: 'Your comment has not been sent' });
+  const share = page.getByRole('dialog', { name: /^Share/ });
+  const back = () => page.evaluate(() => history.back());
+  await page.goto('/');
+  await page.getByRole('link', { name: `Open ${project.title}` }).click();
+  await expect(dana.status).toHaveText('Saved');
+  await begin(dana, 'Unpacked', 'half of a thought');
+  await page.getByRole('button', { name: 'Share', exact: true }).click();
+  await back();
+  await expect(question.getByRole('textbox')).toHaveValue('half of a thought');
+  await page.keyboard.press('Escape');
+  await expect(question).toHaveCount(0);
+  await expect(share).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(share).toHaveCount(0);
+
+  const other = await page.context().newPage();
+  await other.goto('/');
+  await other.getByRole('button', { name: 'Account menu' }).click();
+  await other.getByRole('menuitem', { name: 'Sign out' }).click();
+  await expect(page.getByRole('alertdialog', { name: 'You are signed out' })).toBeVisible();
+  // Whoever sits there now is perhaps somebody else.
+  await back();
+  await expect(question).toBeVisible();
+  await expect(question).not.toContainText('half of a thought');
+  await expect(question.getByRole('textbox')).toHaveCount(0);
+  await question.getByRole('button', { name: 'Stay here' }).click();
+  await expect(page.getByRole('alertdialog', { name: 'You are signed out' })).toBeVisible();
+});
+
 test('half a comment can be copied when Writers Room was updated meanwhile', async ({ room }) => {
   let isUpdated = false;
   const connections: WebSocketRoute[] = [];
@@ -347,6 +422,22 @@ test('whoever has sent a comment writes on behind its words, and the words stay'
   await button('Cancel').click();
   await expect(ben.paper).toBeFocused();
   await expect.poll(() => page.evaluate(() => getSelection()!.toString())).toBe('Unpacked');
+
+  // Enter twice on a button, or held down there, does nothing in the script.
+  for (const [name, then] of [['Cancel', 'Enter'], ['Cancel', 'hold'], ['Comment', 'Enter']] as const) {
+    await begin(ben, 'machines', 'Hm?', 'Twelve');
+    await button(name).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(150);
+    if (then === 'Enter') await page.keyboard.press('Enter');
+    else {
+      for (let i = 0; i < 3; i++) await page.keyboard.down('Enter');
+      await page.keyboard.up('Enter');
+    }
+    await page.waitForTimeout(500);
+    await ben.reads(all);
+  }
+  await expect(threadsOf(ben).filter({ hasText: 'Hm?' })).toHaveCount(1);
 
   // After a reply or a change the keyboard is in the thread that it was about.
   const first = commentsOf(ben).locator('.thread', { hasText: 'Which one?' });

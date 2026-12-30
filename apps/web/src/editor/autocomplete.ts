@@ -182,6 +182,7 @@ export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo
             if (accept(view)) return true;
             const { last } = undo;
             const isDone = (event.key === 'Tab' ? tabCommand(profile) : enterAfterSuggestion(profile))(view.state, view.dispatch);
+            undo.pause();
             cameByItself(view, undo, undo.last === last ? 1 : 2);
             return isDone;
         }

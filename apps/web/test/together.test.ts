@@ -986,6 +986,117 @@ describe('lines that are selected to the end while a colleague goes on writing t
     room.settle();
     expect(room.text).toBe('sings. / claps. Loud / INT. HALL / It rains.');
   });
+
+  it('and only what was selected goes when that is all of a single line', () => {
+    const { room, ann, ben } = start();
+    ann.goTo(4, 0, 4, 9);
+    ben.goTo(4, 9);
+    ben.type(' Har');
+    room.settle();
+    ann.cutSelected();
+    room.settle();
+    ben.type('d.');
+    room.settle();
+    expect(room.text).toBe('INT. BAR / Ann sings. / Ben claps. Loud / INT. HALL /  Hard.');
+  });
+
+  it.each([
+    ['the mouse', true],
+    ['the keys', false],
+  ])('also when they are selected from there upwards, with %s', (_what, click) => {
+    const { room, ann, ben } = start();
+    ann.goTo(2, 15, 2, 15, click);
+    ben.type('er');
+    room.settle();
+    ann.clock += 4000;
+    for (const row of click ? [0] : [1, 0]) {
+      ann.goTo(2, 15, row, 0, click);
+      ben.type(row ? ' and' : ' lou');
+      room.settle();
+    }
+    const copied = ann.cutSelected();
+    ann.goTo(ann.lines.length - 1, 9);
+    ann.insert(copied);
+    ben.type(click ? 'd.' : 'der.');
+    room.settle();
+    expect(room.text).toBe(`INT. HALL / It rains. / INT. BAR / Ann sings. / Ben claps. Louder${click ? ' loud.' : ' and louder.'}`);
+    expect(ben.lines).toEqual(ann.lines);
+  });
+
+  it('but nothing goes from an empty line that somebody has begun to select at', () => {
+    const { room, ann, ben } = start();
+    ben.goTo(4, 9);
+    ben.enter();
+    room.settle();
+    ann.goTo(5, 0);
+    ben.type('It pours');
+    room.settle();
+    ann.goTo(5, 0, 3, 0);
+    ann.cutSelected();
+    room.settle();
+    ben.type('.');
+    room.settle();
+    expect(room.text).toBe('INT. BAR / Ann sings. / Ben claps. Loud / It pours.');
+  });
+
+  it('with what a colleague writes in front of the first one', () => {
+    const { room, ann, ben } = start();
+    ann.goTo(0, 0, 2, 15);
+    ben.goTo(0, 0);
+    ben.type('OLD ');
+    room.settle();
+    const copied = ann.cutSelected();
+    ann.goTo(ann.lines.length - 1, 9);
+    ann.insert(copied);
+    room.settle();
+    ben.type('AND NEW ');
+    room.settle();
+    expect(room.text).toBe('INT. HALL / It rains. / OLD AND NEW INT. BAR / Ann sings. / Ben claps. Loud');
+    expect(ann.lines[2]!.element).toBe('sceneHeading');
+  });
+
+  it('but not with the line above that a colleague has joined the first one to', () => {
+    const { room, ann, ben } = start();
+    ann.goTo(1, 0, 2, 15);
+    ben.goTo(1, 0);
+    ben.backspace();
+    room.settle();
+    expect(room.text).toBe('INT. BARAnn sings. / Ben claps. Loud / INT. HALL / It rains.');
+    ann.cutSelected();
+    room.settle();
+    expect(room.text).toBe('INT. BAR / INT. HALL / It rains.');
+  });
+});
+
+it('Enter begins a new line below, also after something was selected from the end upwards and Shift has gone back again', () => {
+  const { room, ann, ben } = two(['1', 'Ann sings.'], ['2', 'Ben claps.'], ['3', 'It rains.']);
+  ann.goTo(1, 10);
+  ben.goTo(1, 10);
+  ben.type(' Loud');
+  room.settle();
+  ann.goTo(1, 10, 0, 4);
+  ann.goTo(1, 10, 1, 10, false, true);
+  ann.enter();
+  ben.type('ly.');
+  room.settle();
+  expect(room.text).toBe('Ann sings. / Ben claps. Loudly. /  / It rains.');
+});
+
+it('the whole script that is cut and pasted back is as it was, also with an empty last line, unless somebody has written there', () => {
+  const room = new Room([L('1', 'INT. BAR', 'sceneHeading'), L('2', 'Ann sings.'), L('3', '', 'character')]);
+  const ann = room.join('Ann', 5);
+  const cutAll = () => {
+    ann.view.dispatch(ann.state.tr.setSelection(new AllSelection(ann.state.doc)));
+    return ann.cutSelected();
+  };
+  const reads = () => ann.lines.map(({ element, text }) => `${element} ${text}`);
+  ann.insert(cutAll());
+  expect(reads()).toEqual(['sceneHeading INT. BAR', 'action Ann sings.', 'character ']);
+  expect(ann.picture).toBe('INT. BAR / Ann sings. / |');
+  const copied = cutAll();
+  ann.type('New.');
+  ann.insert(copied);
+  expect(reads()).toEqual(['action New.', 'sceneHeading INT. BAR', 'action Ann sings.']);
 });
 
 it('a version that this person goes back to themselves also takes out the line that they typed a moment ago', () => {
@@ -1008,9 +1119,19 @@ it('a version that this person goes back to themselves also takes out the line t
 
 it('a place that somebody has ticked stays the same place when a colleague writes the name in front of it', () => {
   const { room, ann, ben } = two(['1', 'TOM', 'character'], ['2', 'Then Tom sits, and Tom waits.']);
-  const letterAt: LetterAt = (doc, pos) => ann.binding.point(doc, pos).right?.join(':') ?? null;
+  const letterAt: LetterAt = (doc, pos) => ann.binding.letterAt(doc, pos);
   const places = () => usesOf(ann.state.doc, 'TOM', FEATURE_PROFILE, letterAt).mentions.map(({ id, before }) => [before, id]);
   const [first, second] = places().map(([, id]) => id);
+  // Also when the colleague erases it and takes that back.
+  ben.goTo(1, 0, 1, 12);
+  ben.view.dispatch(ben.state.tr.deleteSelection());
+  room.settle();
+  ben.undo.undo(ben.state);
+  room.settle();
+  expect(places()).toEqual([
+    ['Then ', first],
+    ['Then Tom sits, and ', second],
+  ]);
   ben.goTo(1, 0);
   ben.type('Tom! ');
   room.settle();

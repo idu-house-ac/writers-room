@@ -4,6 +4,7 @@ import { can, ROLE_LABELS, type ProjectDetail, type Role } from '@writers-room/s
 import { api, ApiError, errorMessage } from '../api';
 import { OTHER_PERSON, useAuth, useSignInEnds } from '../auth';
 import { AskBeforeLeaving } from '../comments/AskBeforeLeaving';
+import type { HalfWritten } from '../comments/useUnsent';
 import { copyText } from '../components/copy';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { Invitations } from '../components/Invitations';
@@ -180,7 +181,7 @@ function OpenProject(props: {
   const reopen = useRef(props.onReopen);
   reopen.current = props.onReopen;
   const tell = useCallback((notice: Notice) => onNotices((list) => [...list, notice]), [onNotices]);
-  const halfWritten = useRef('');
+  const halfWritten: HalfWritten = useRef('');
   const openAnew = useCallback(() => {
     if (halfWritten.current) tell({ text: COMMENT_LEFT, words: halfWritten.current });
     reopen.current();
@@ -302,7 +303,7 @@ function OpenProject(props: {
     );
   }
   return (
-    <AskBeforeLeaving halfWritten={halfWritten}>
+    <AskBeforeLeaving halfWritten={halfWritten} covered={refusal === 'signed-out' || refusal === 'other-person'}>
       <ErrorBoundary text="Something on this page stopped working. The script itself is not affected.">
         <EditorScreen
           project={project}

@@ -67,7 +67,7 @@ export const archive = (api: APIRequestContext, id: string) => post(api, `/proje
 
 let addresses = 0;
 /** One that nobody has had yet, in this run or an earlier one. */
-export const newAddress = (name: string) => `${name.toLowerCase()}-${Date.now().toString(36)}-${process.pid}-${++addresses}@example.com`;
+export const newAddress = (name: string) => `${name.toLowerCase().replaceAll(' ', '.')}-${Date.now().toString(36)}-${process.pid}-${++addresses}@example.com`;
 
 /** Returns the link that goes to the person who is invited. */
 export const invite = async (api: APIRequestContext, project: string, email: string, role: Role) =>

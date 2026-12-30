@@ -174,8 +174,9 @@ interface Writing {
   /** The line with the caret. */
   line: string | null;
   /**
-   * The lines that this person has begun since they last put the caret anywhere. What stands below them has nothing to
-   * do with them: it was there before. A line that is only emptied while it is corrected is not one of these.
+   * The lines that this person has begun since they last put the caret anywhere, and the names, headings and parentheticals
+   * from before that nothing was written behind yet. What stands below them has nothing to do with them: it was there
+   * before. A line that is only emptied while it is corrected is not one of these.
    */
   begun: ReadonlySet<string | null>;
   /** They have changed the words of the line since the caret came into it. */
@@ -184,20 +185,33 @@ interface Writing {
 
 const writingKey = new PluginKey<Writing>('writing');
 
+/** Behind these, Enter goes on in what stands below already. */
+const GOES_ON_BELOW: readonly ElementType[] = ['sceneHeading', 'character', 'parenthetical'];
+
+/** The line below the one with the caret. */
+export const idBelow = ({ doc, selection: { $to } }: EditorState) => ($to.depth ? ((doc.nodeAt($to.after(1))?.attrs.id ?? null) as string | null) : null);
+
 /** What somebody adds to a speech belongs to it. */
 const isSpeech = (line: PmNode) => elementOf(line) === 'dialogue' || elementOf(line) === 'parenthetical';
 
 /** Knows whether a line is being written for the first time, or corrected. */
 export function writingPlugin(): Plugin<Writing> {
   const lineOf = ({ selection: { $head } }: EditorState) => ($head.depth ? $head.parent : null);
-  const arrive = (line: PmNode | null): Writing => {
+  const arrive = (state: EditorState, was?: Writing): Writing => {
+    const line = lineOf(state);
     const id = (line?.attrs.id ?? null) as string | null;
-    return { line: id, begun: new Set(line && !line.content.size ? [id] : []), isChanged: false };
+    const begun = new Set(line && !line.content.size ? [id] : []);
+    if (was?.begun.size)
+      state.doc.forEach((each, _pos, i) => {
+        const [one, next] = [each.attrs.id as string | null, state.doc.maybeChild(i + 1)?.attrs.id as string | null];
+        if (one && GOES_ON_BELOW.includes(elementOf(each)) && was.begun.has(one) && !was.begun.has(next)) begun.add(one);
+      });
+    return { line: id, begun, isChanged: false };
   };
   return new Plugin<Writing>({
     key: writingKey,
     state: {
-      init: (_config, state) => arrive(lineOf(state)),
+      init: (_config, state) => arrive(state),
       apply(tr, was, old, state) {
         if (!tr.docChanged && !tr.selectionSet) return was;
         const line = lineOf(state);
@@ -205,12 +219,16 @@ export function writingPlugin(): Plugin<Writing> {
         const isSame = id === was.line;
         // Undo goes back to lines that were begun just now, and a colleague only moves the caret to another line when this one goes.
         if (tr.getMeta(FROM_SCRIPT)) return isSame ? was : { ...was, line: id, isChanged: false };
-        if (!tr.docChanged) return isSame ? was : arrive(line);
+        if (!tr.docChanged) return isSame ? was : arrive(state, was);
         // A new line gets its id in a second step.
         if (was.line === null && !isSame) return { ...was, line: id, begun: new Set([...was.begun].map((each) => each ?? id)) };
         const before = lineOf(old);
         const isAnother = !isSame || (line && before && elementOf(line) !== elementOf(before));
-        const isBegun = line && isAnother && (isSpeech(line) ? was.begun.has(was.line) : !line.content.size);
+        // An older line that a heading is typed over begins a new scene.
+        const isTypedOver = isSame && line && elementOf(line) === 'sceneHeading' && tr.getMeta('inputRule');
+        // A parenthetical that is put in front of a speech belongs to it, however new the two are.
+        const isInFront = !isSame && was.line !== null && idBelow(state) === was.line;
+        const isBegun = line && isAnother && (isSpeech(line) ? was.begun.has(was.line) && !isInFront : !line.content.size || isTypedOver);
         // Every new line has no id at first, so what is known about the last one says nothing about this one.
         const others = isSame ? was.begun : new Set([...was.begun].filter((each) => each !== null));
         return { line: id, begun: isBegun ? new Set([...others, id]) : others, isChanged: isSame && (was.isChanged || line?.textContent !== before?.textContent) };
@@ -234,7 +252,9 @@ export function enterAfterSuggestion(profile: FormatProfile): Command {
     const below = block?.atEnd && isOlder(state) ? state.doc.nodeAt(block.after) : null;
     const isNext = below && (elementOf(below) === profile.elements[block!.type].enterTo || (block!.type === 'character' && isSpeech(below)));
     if (!isNext) return enterCommand(profile)(state, dispatch, view);
-    dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, block!.after + (elementOf(below) === 'parenthetical' ? 2 : 1))).scrollIntoView());
+    // Behind the words of a parenthetical, so that the next Enter goes on to the speech.
+    const words = elementOf(below) === 'parenthetical' ? below.textContent.replace(/\)$/, '').length : 0;
+    dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, block!.after + 1 + words)).scrollIntoView());
     return true;
   };
 }
@@ -256,9 +276,10 @@ function closeBrackets(tr: Transaction, block: BlockInfo): BlockInfo {
   const { type, node, before } = block;
   const text = node.textContent;
   const words = text.trim();
-  if (type !== 'parenthetical' || !words || (words.startsWith('(') && words.endsWith(')'))) return block;
   const count = (bracket: string) => words.split(bracket).length - 1;
   const more = count('(') - count(')');
+  // "(beat) again" is left as it was typed.
+  if (type !== 'parenthetical' || !words || (words.startsWith('(') && (more === 0 || words.endsWith(')')))) return block;
   const start = before + 1 + text.indexOf(words);
   if (more >= 0) tr.insertText(')', start + words.length);
   if (more <= 0) tr.insertText('(', start);
@@ -289,12 +310,17 @@ export function enterCommand(profile: FormatProfile): Command {
       const closed = closeBrackets(tr, block);
       if (below !== null) tr.setSelection(TextSelection.create(tr.doc, closed.after + 1));
       else moveOn(state, tr, closed, profile.elements[block.type].enterTo);
-    } else if (block.offset === 0) {
-      // The line with the text goes on being the same one (see sync/ids.ts).
-      tr.split(tr.selection.from).setNodeAttribute(block.before, 'element', LINE_ABOVE[block.type] ?? block.type);
+    } else if (block.offset === 0 || (block.type === 'parenthetical' && block.node.textBetween(0, block.offset) === '(')) {
+      // The line with the text goes on being the same one (see sync/ids.ts), also with the caret right behind its bracket.
+      tr.split(block.before + 1).setNodeAttribute(block.before, 'element', LINE_ABOVE[block.type] ?? block.type);
     } else {
       tr.split(tr.selection.from);
       const { $from } = tr.selection;
+      if (block.type === 'parenthetical') {
+        // Each half has its own brackets.
+        closeBrackets(tr, blockAt($from)!);
+        closeBrackets(tr, blockAt(tr.doc.resolve(block.before + 1))!);
+      }
       if (block.type === 'sceneHeading' || block.type === 'transition') tr.setNodeAttribute($from.before(1), 'element', SCENE_PREFIX.test($from.parent.textContent) ? 'sceneHeading' : 'action');
     }
     dispatch?.(tr.scrollIntoView());
@@ -345,7 +371,7 @@ export function sameElementCommand(profile: FormatProfile): Command {
     const { tr, block } = withoutSelected(state);
     if (!block) return false;
     if (!block.empty && !atLogicalEnd(block) && !wasAtEnd(state)) return enterCommand(profile)(state, dispatch, view);
-    dispatch?.(insertLine(tr, block.after, block.type).scrollIntoView());
+    dispatch?.(insertLine(tr, closeBrackets(tr, block).after, block.type).scrollIntoView());
     return true;
   };
 }

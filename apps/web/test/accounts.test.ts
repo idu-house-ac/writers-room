@@ -90,6 +90,13 @@ describe('words that are behind when somebody signs out', () => {
     expect(look).toHaveBeenCalledTimes(1);
     expect(await whatIsBehind(looks({ ...nothing, comment: '' }), { online: () => true, wait })).toBeNull();
   });
+  it('give a comment that has been sent the same moment to arrive', async () => {
+    const sent = { ...nothing, comment: 'How many boxes?', sending: true };
+    expect(await whatIsBehind(looks(sent, sent, { ...nothing, comment: '', sending: true }), { online: () => true, wait })).toBeNull();
+    expect(await whatIsBehind(looks(sent), { online: () => true, wait })).toEqual(sent);
+    const failed = { ...sent, sending: false };
+    expect(await whatIsBehind(looks(sent, failed), { online: () => true, wait })).toEqual(failed);
+  });
 });
 
 describe('what an administrator reads before a change', () => {

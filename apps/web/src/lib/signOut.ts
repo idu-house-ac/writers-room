@@ -18,6 +18,8 @@ export interface PageBehind {
   inPage: boolean;
   /** What is half-written in its comments. It is lost as well, and nobody but its writer can send it. */
   comment?: string;
+  /** That is on its way to the server. */
+  sending?: boolean;
 }
 
 /**
@@ -38,7 +40,7 @@ export async function whatIsBehind(look: () => Promise<Behind>, { online = () =>
   for (let left = ON_THEIR_WAY_MS; ; left -= LOOK_AGAIN_MS) {
     const behind = await look();
     // Waiting does not help a comment that nobody has sent.
-    if (!behind.titles.length && !behind.inPage) return behind.comment ? behind : null;
+    if (!behind.titles.length && !behind.inPage && !(behind.comment && behind.sending)) return behind.comment ? behind : null;
     if (left <= 0 || !online()) return behind;
     await wait(LOOK_AGAIN_MS);
   }

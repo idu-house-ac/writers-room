@@ -29,7 +29,7 @@ export function RenameCharacter(props: {
   const field = useId();
 
   const { doc } = editor.state;
-  const letterAt = useCallback<LetterAt>((of, pos) => bindingOf(editor.state)?.point(of, pos).right?.join(':') ?? null, [editor]);
+  const letterAt = useCallback<LetterAt>((of, pos) => bindingOf(editor.state)?.letterAt(of, pos) ?? null, [editor]);
   const { cues, mentions } = useMemo(() => usesOf(doc, name, profile, letterAt), [doc, name, profile, letterAt]);
   const isTicked = ({ id, ticked }: Mention) => picks.places.get(id) ?? (!picks.none && ticked);
   const onTick = useCallback((id: string, ticked: boolean) => setPicks((p) => ({ ...p, places: new Map(p.places).set(id, ticked) })), []);

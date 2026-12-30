@@ -35,14 +35,21 @@ export const NOTHING: Written = { text: '', mentions: [] };
 
 export const isUnsent = ({ text, was }: Written): boolean => text.trim() !== '' && text !== was;
 
+/** The same for whoever has to close the script. */
+export interface HalfWritten {
+  current: string;
+  /** All of it is on its way to the server. */
+  sending?: boolean;
+}
+
 /** Everything in these fields that has not been sent. */
 export const unsentIn = (fields: Fields): string => [...fields.values()].filter(isUnsent).map(({ text }) => text).join('\n\n');
 
 /** An empty field, or a comment that has not been changed, goes away again. A new comment keeps the words that it is about. */
 export const worthKeeping = (fields: Fields): Fields => new Map([...fields].filter(([field, written]) => isNew(field) || isUnsent(written)));
 
-/** The new comment that somebody goes on with when they press Comment. What is on its way is finished. */
-export const newOne = (fields: Fields): Field | undefined => [...fields].reverse().find(([field, { sending }]) => isNew(field) && !sending)?.[0];
+/** The new comment that somebody goes on with when they press Comment. What is on its way is finished, also when it could not be sent then. */
+export const newOne = (fields: Fields): Field | undefined => [...fields].reverse().find(([field, { sending, error }]) => isNew(field) && !sending && !error)?.[0];
 
 /** Another place for a new comment. What has been written of it stays. */
 export function placeAt(next: Anchors, written: Written): Place {
@@ -62,7 +69,7 @@ export function orphans(fields: Fields, threads: readonly CommentThread[]): Fiel
  * history does not lose it. The same goes for whether it is on its way, and for why it could not be sent. `halfWritten`
  * always holds the same words, for whoever has to close the script.
  */
-export function useUnsent(halfWritten: { current: string }) {
+export function useUnsent(halfWritten: HalfWritten) {
   const [fields, setFields] = useState<Fields>(new Map());
   /** The field that somebody has just opened. It takes the keyboard. */
   const [fresh, setFresh] = useState<Field | null>(null);
@@ -99,7 +106,8 @@ export function useUnsent(halfWritten: { current: string }) {
   const taken = useCallback(() => setFresh(null), []);
 
   const text = useMemo(() => unsentIn(fields), [fields]);
-  useEffect(() => void (halfWritten.current = text), [halfWritten, text]);
+  const sending = [...fields.values()].filter(isUnsent).every((written) => written.sending);
+  useEffect(() => void Object.assign(halfWritten, { current: text, sending }), [halfWritten, text, sending]);
   return { fields, fresh, text, write, open, drop, closed, begin, taken };
 }
 

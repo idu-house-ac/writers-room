@@ -40,21 +40,23 @@ export function Toolbar(props: {
     // A click that comes from a key has no number.
     onClick: (e: MouseEvent) => void (isOff || work(e.detail > 0)),
   });
+  /** Whoever is writing in Find or in a panel goes on there. */
+  const goIntoScript = () => void (document.activeElement?.matches('input, textarea') || editor?.view.focus());
   const back = (work: 'undo' | 'redo') => (byMouse: boolean) => {
     if (!editor) return;
     undo[work](editor.state);
-    if (byMouse) editor.view.focus();
+    if (byMouse) goIntoScript();
   };
   const type = editor ? selectedElement(editor.state) : null;
   const label = type ? profile.elements[type].label : 'Several';
-  const choose = (to: ElementType) => editor?.chain().focus().setElement(to).run();
+  const choose = (to: ElementType) => (goIntoScript(), editor?.commands.setElement(to));
   const marks = [
     ['bold', 'B', 'Bold'],
     ['italic', 'I', 'Italic'],
     ['underline', 'U', 'Underline'],
   ] as const;
   const setMark = (mark: 'bold' | 'italic' | 'underline') => (byMouse: boolean) => {
-    if (byMouse) editor?.view.focus();
+    if (byMouse) goIntoScript();
     editor?.commands.toggleMark(mark);
   };
   return (

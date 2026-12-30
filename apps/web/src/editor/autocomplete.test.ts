@@ -176,7 +176,7 @@ describe('picking', () => {
     const t = typing('character', 'mart');
     expect(t.key('Enter')).toBe(true);
     expect(t.lines()).toEqual([['character', 'MARTA'], ['dialogue', '']]);
-    expect(t.step).toHaveBeenCalledTimes(2);
+    expect(t.step).toHaveBeenCalledTimes(3);
   });
 
   it('leaves what was typed when it is a name, or when that is what was picked', () => {

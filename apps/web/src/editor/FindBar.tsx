@@ -41,7 +41,7 @@ interface Replaced {
 }
 
 const SAME = 'Nothing to change.';
-const CAPITALS = 'Nothing changed: capitals stay, unless Match case is on.';
+const CAPITALS = 'Capitals stay unless Match case is on.';
 
 export function FindBar(props: {
   editor: Editor | null;

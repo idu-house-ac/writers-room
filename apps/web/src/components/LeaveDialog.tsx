@@ -3,7 +3,13 @@ import type { Behind } from '../lib/signOut';
 import { Dialog } from './Dialog';
 
 /** Asked before somebody signs out while the server does not have all their words, or goes to another page over a half-written comment. */
-export function LeaveDialog({ behind: { titles, inPage, comment }, signsOut = true, onAnswer }: { behind: Behind; signsOut?: boolean; onAnswer: (leave: boolean) => void }) {
+export function LeaveDialog({ behind: { titles, inPage, comment }, signsOut = true, covered = false, onAnswer }: {
+  behind: Behind;
+  signsOut?: boolean;
+  /** Whoever looks at this screen now is perhaps not the one who has written the comment. */
+  covered?: boolean;
+  onAnswer: (leave: boolean) => void;
+}) {
   const inScript = titles.length > 0 || inPage;
   return (
     <Dialog title={inScript ? 'Some words have not reached the server yet' : 'Your comment has not been sent'} onClose={() => onAnswer(false)}>
@@ -31,7 +37,7 @@ export function LeaveDialog({ behind: { titles, inPage, comment }, signsOut = tr
             <p>
               {inScript ? 'You are also still writing a comment. It' : 'What you have written'} is lost if you {signsOut ? 'sign out' : 'leave this page'} now.
             </p>
-            <Words text={comment} />
+            {!covered && <Words text={comment} />}
           </div>
         )}
         <div className="row wrap" style={{ justifyContent: 'flex-end' }}>

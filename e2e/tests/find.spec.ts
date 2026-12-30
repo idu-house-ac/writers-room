@@ -239,7 +239,15 @@ test('Find begins with what is selected, and selects it when it is asked for aga
     await keyboard.type(word);
     await expect(box(olive)).toHaveValue(word);
   }
-  // Also with words that are selected in the script by then.
+  // Also with words that are selected in the script by then, on a slow computer. They are not typed over.
+  const computer = await page.context().newCDPSession(page);
+  await computer.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  await olive.select('machines', 'Twelve');
+  await keyboard.press('ControlOrMeta+f');
+  await keyboard.type('mug');
+  await expect(box(olive)).toHaveValue('mug');
+  await computer.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  await olive.reads(SCRIPT);
   await olive.select('drags', 'Rain.');
   await keyboard.press('ControlOrMeta+f');
   await expect(box(olive)).toHaveValue('drags');
@@ -459,9 +467,14 @@ test('Replace can take capitals off, and says how many places have changed', asy
   await ben.reads(['action: THOMAS enters. THOMAS sits. Thomas waits.', 'action: One.']);
   await box(olive).fill('thomas');
   await all.click();
-  await expect(count(olive)).toHaveText('Nothing changed: capitals stay, unless Match case is on. 1 of 3');
+  const height = () => page.getByRole('search').evaluate((bar) => bar.getBoundingClientRect().height);
+  await expect(count(olive)).toHaveText('Capitals stay unless Match case is on. 1 of 3');
+  // What the bar says does not make it higher, so the page below it stays where it is.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const high = await height();
   await second.press('Enter');
-  await expect(count(olive)).toHaveText('Nothing changed: capitals stay, unless Match case is on. 2 of 3');
+  await expect(count(olive)).toHaveText('Capitals stay unless Match case is on. 2 of 3');
+  expect([high, await height()]).toEqual([48, 48]);
   await page.waitForTimeout(300);
   await ben.reads(['action: THOMAS enters. THOMAS sits. Thomas waits.', 'action: One.']);
 });

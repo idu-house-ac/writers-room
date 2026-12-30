@@ -467,3 +467,61 @@ test('a scene that is cut while a colleague goes on writing at its end comes bac
   const expected = [...SCRIPT.slice(0, 6), ...SCRIPT.slice(10), ...scene.slice(0, 3), scene[3]! + more];
   await Promise.all([olive.reads(expected), ben.reads(expected)]);
 });
+
+test('the same when it is selected from its end upwards, with the mouse or with the keys', async ({ room }) => {
+  const { olive, ben } = await room();
+  const { keyboard } = olive.page;
+  const more = ' Or a family has a moment when it becomes a business, and nobody can say which is worse.';
+  let lines = SCRIPT;
+  for (const how of ['mouse', 'keys']) {
+    await ben.click('Every business');
+    const typing = ben.type(more);
+    await olive.shows(more.slice(0, 5));
+    await olive.click('Every business');
+    if (how === 'mouse') {
+      await olive.page.waitForTimeout(1700);
+      await keyboard.down('Shift');
+      await olive.click('EXT. LAUNDROMAT', 'start');
+      await keyboard.up('Shift');
+    } else {
+      // Over the rows of the speech, the name and the action to the heading.
+      for (let i = 0; i < 9 && !(await olive.page.evaluate(() => /Rain\. Tomas/.test(getSelection()!.toString()))); i++) await keyboard.press('Shift+ArrowUp', { delay: 60 });
+      await keyboard.press('Shift+Home');
+    }
+    await keyboard.press('ControlOrMeta+x');
+    await expect(olive.scenes).toHaveCount(2);
+    await olive.click('You will have to read');
+    await keyboard.press('ControlOrMeta+v');
+    await typing;
+    const scene = lines.slice(6, 10);
+    lines = [...lines.slice(0, 6), ...lines.slice(10), ...scene.slice(0, 3), scene[3]! + more];
+    await Promise.all([olive.reads(lines), ben.reads(lines)]);
+    // Back, for the other way.
+    for (let i = 0; i < 2; i++) await keyboard.press('ControlOrMeta+z');
+    lines = SCRIPT.map((line) => (line === SCRIPT[9] ? line + more : line));
+    await Promise.all([olive.reads(lines), ben.reads(lines)]);
+    for (let i = 0; i < 20 && (await ben.read())[9] !== SCRIPT[9]; i++) await ben.page.keyboard.press('ControlOrMeta+z');
+    lines = SCRIPT;
+    await Promise.all([olive.reads(lines), ben.reads(lines)]);
+  }
+});
+
+test('words can be selected with the mouse from where the caret of a colleague stands', async ({ room }) => {
+  const { olive, ben } = await room();
+  const { mouse } = olive.page;
+  await ben.click('Rain. Tomas drags');
+  await expect(olive.page.locator('.remote-caret')).toHaveCount(1);
+  const chosen = () => olive.page.evaluate(() => getSelection()!.toString().trim());
+  for (const [word, line] of [['chair', 'Rain. Tomas drags'], ['TOMAS', 'TOMAS (V.O.)']] as const) {
+    // Words that are selected already would be dragged along.
+    await olive.click('Twelve machines');
+    const end = await olive.placeOf('awning.', 'Rain. Tomas drags');
+    const to = await olive.placeOf(word, line);
+    await mouse.move(end.right + 4, end.y);
+    await mouse.down();
+    await mouse.move(end.right - 6, end.y, { steps: 4 });
+    await mouse.move(line.startsWith('TOMAS') ? to.right + 1 : to.left + 2, to.y, { steps: 12 });
+    await mouse.up();
+    await expect.poll(chosen).toMatch(word === 'chair' ? /^chair under the awning\.$/ : /^TOMAS/i);
+  }
+});

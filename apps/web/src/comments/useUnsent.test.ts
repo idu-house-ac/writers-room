@@ -39,13 +39,13 @@ describe('a new comment that is begun on other words', () => {
     expect(placeAt(on('a', 'boxes'), boxes('How many?')).moved).toBe(false);
     expect(placeAt(on('b', 'rain'), words('')).moved).toBe(false);
   });
-  it('is the one that is open, unless that is on its way', () => {
+  it('is the one that is open, unless that has been sent, whether or not it has arrived', () => {
     const sending = { ...boxes('How many?'), sending: true };
     expect(newOne(new Map<Field, Written>([['reply:t', words('Seven')]]))).toBeUndefined();
     expect(newOne(new Map<Field, Written>([['new:1', sending]]))).toBeUndefined();
     expect(newOne(new Map<Field, Written>([['new:1', sending], ['new:2', boxes('')], ['reply:t', words('Seven')]]))).toBe('new:2');
-    // The first one has come back because it could not be sent.
-    expect(newOne(new Map<Field, Written>([['new:1', { ...boxes('How many?'), error: 'No connection' }], ['new:2', sending]]))).toBe('new:1');
+    // One that could not be sent waits there about its own words.
+    expect(newOne(new Map<Field, Written>([['new:1', { ...boxes('How many?'), error: 'No connection' }], ['new:2', sending]]))).toBeUndefined();
   });
 });
 

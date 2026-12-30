@@ -212,6 +212,120 @@ describe('what is written between lines that are there already', () => {
   });
 });
 
+describe('a line that was left for a moment before it was finished', () => {
+  it('still has nothing to do with the older ones below it', async () => {
+    const p = await page(...SCENE);
+    p.goTo(6, 'You never call.'.length);
+    p.press('Enter');
+    p.press('Tab');
+    p.type('to');
+    p.goTo(1, 3);
+    p.goTo(7, 2);
+    p.type('m');
+    p.press('Enter');
+    expect(p.reads.slice(6)).toEqual(['dialogue You never call.', 'character TOMAS', 'dialogue |', 'dialogue Not once in thirty years.']);
+    const q = await page(...SCENE);
+    q.goTo(1, 'A tap drips.'.length);
+    q.press('Enter');
+    q.type('int. barn - ');
+    q.goTo(0, 3);
+    q.goTo(2, 'int. barn - '.length);
+    q.type('n');
+    q.press('Enter');
+    expect(q.reads.slice(1, 5)).toEqual(['action A tap drips.', 'sceneHeading int. barn - NIGHT', 'action |', 'action The door opens.']);
+  });
+
+  it('but a new name goes to the speech that was written behind it', async () => {
+    const p = await page(...SCENE.slice(0, 2));
+    p.press('Enter');
+    p.press('Tab');
+    p.type('ann');
+    p.press('Enter');
+    p.type('Yes.');
+    p.goTo(2, 3);
+    p.type('a');
+    p.press('Enter');
+    expect(p.reads.slice(2)).toEqual(['character anna', 'dialogue |Yes.']);
+  });
+
+  it('and neither has a heading that is typed over an older line', async () => {
+    const p = await page(...SCENE);
+    p.goTo(1, 'A tap drips.'.length);
+    p.erase('A tap drips.'.length);
+    p.type('int. barn - n');
+    p.press('Enter');
+    expect(p.reads.slice(1, 4)).toEqual(['sceneHeading int. barn - NIGHT', 'action |', 'action The door opens.']);
+  });
+});
+
+describe('a parenthetical that is put into a speech written a moment ago', () => {
+  it('leads back into it, in front of it and in the middle', async () => {
+    for (const [offset, speech] of [[0, []], ['I did! '.length, ['dialogue I did! ']]] as const) {
+      const p = await page(...SCENE);
+      p.press('Enter');
+      p.press('Tab');
+      p.type('tomas');
+      p.press('Enter');
+      p.type('I did! But no.');
+      p.goTo(9, offset);
+      if (offset) p.press('Enter');
+      p.type('(angrily)');
+      p.press('Enter');
+      expect(p.reads.slice(8)).toEqual(['character tomas', ...speech, 'parenthetical (angrily)', `dialogue |${offset ? '' : 'I did! '}But no.`]);
+    }
+  });
+});
+
+describe('Backspace right after Enter has gone to a line that was there already', () => {
+  const LOW: [ElementType, string][] = [['character', 'ANN'], ['parenthetical', '(low)'], ['dialogue', 'Yes.']];
+  it('goes back out of it, and the two lines stay apart', async () => {
+    const p = await page(...SCENE);
+    p.goTo(5, 3);
+    p.erase(3);
+    p.type('tomas');
+    p.press('Enter');
+    // A colleague writes in both of them meanwhile.
+    p.colleague(6, 'You never, ever call.');
+    p.colleague(4, 'Hello there.');
+    p.press('Backspace');
+    expect(p.reads.slice(4, 7)).toEqual(['dialogue Hello there.', 'character tomas|', 'dialogue You never, ever call.']);
+    const q = await page(...LOW);
+    q.goTo(1, 5);
+    q.press('Enter');
+    q.press('Backspace');
+    expect(q.reads).toEqual(['character ANN', 'parenthetical (low)|', 'dialogue Yes.']);
+  });
+  it('also takes away the bracket that Enter has put in', async () => {
+    const p = await page(...LOW);
+    p.goTo(1, 5);
+    p.erase(1);
+    p.press('Enter');
+    expect(p.reads).toEqual(['character ANN', 'parenthetical (low)', 'dialogue |Yes.']);
+    p.press('Backspace');
+    expect(p.reads).toEqual(['character ANN', 'parenthetical (low|', 'dialogue Yes.']);
+  });
+  it('but joins the lines once something was typed there, as ever', async () => {
+    const p = await page(...LOW);
+    p.goTo(1, 5);
+    p.press('Enter');
+    p.type('x');
+    p.erase(1);
+    p.press('Backspace');
+    expect(p.reads[1]).toBe('parenthetical (low)|Yes.');
+  });
+});
+
+it('Undo takes back what was typed behind a name from the list, and not the new line with it', async () => {
+  const p = await page(...SCENE);
+  p.press('Enter');
+  p.press('Tab');
+  p.type('to');
+  p.press('Enter');
+  p.type('Hel');
+  p.undo();
+  expect(p.reads.slice(8)).toEqual(['character TOMAS', 'dialogue |']);
+});
+
 describe('Enter behind an older name', () => {
   it('that was just corrected goes to the speech, also when the new one was typed in full', async () => {
     const p = await page(...SCENE);
@@ -225,7 +339,9 @@ describe('Enter behind an older name', () => {
     q.goTo(0, 3);
     q.type('A');
     q.press('Enter');
-    expect(q.reads).toEqual(['character ANNA', 'parenthetical (|softly)', 'dialogue Yes.']);
+    expect(q.reads).toEqual(['character ANNA', 'parenthetical (softly|)', 'dialogue Yes.']);
+    q.press('Enter');
+    expect(q.reads).toEqual(['character ANNA', 'parenthetical (softly)', 'dialogue |Yes.']);
   });
   it('that nobody has changed begins a new line, and so does one that is gone', async () => {
     const p = await page(...SCENE);
@@ -265,11 +381,27 @@ describe('the brackets of a parenthetical', () => {
     }
   });
   it('stay as they were typed when there are more of them', async () => {
-    for (const [text, then] of [['(softly) and (then)', '(softly) and (then)'], ['softly (then)', '(softly (then))']] as const) {
+    for (const [text, then] of [['(softly) and (then)', '(softly) and (then)'], ['softly (then)', '(softly (then))'], ['(beat) I did!', '(beat) I did!'], ['(low', '(low)']] as const) {
       const p = await page(['parenthetical', text]);
       p.press('Enter');
       expect(p.reads).toEqual([`parenthetical ${then}`, 'dialogue |']);
     }
+  });
+  it('are around both halves when Enter splits it, in one step for Undo', async () => {
+    const p = await page(['parenthetical', '(calm, to Tom)'], ['dialogue', 'Yes.']);
+    p.goTo(0, '(calm, '.length);
+    p.press('Enter');
+    expect(p.reads).toEqual(['parenthetical (calm,) ', 'parenthetical (|to Tom)', 'dialogue Yes.']);
+    p.undo();
+    expect(p.reads).toEqual(['parenthetical (calm, |to Tom)', 'dialogue Yes.']);
+    p.goTo(0, 1);
+    p.press('Enter');
+    expect(p.reads).toEqual(['dialogue ', 'parenthetical (|calm, to Tom)', 'dialogue Yes.']);
+  });
+  it('are also closed with Shift+Enter', async () => {
+    const p = await page(['parenthetical', 'softly)']);
+    p.press('Enter', { shiftKey: true });
+    expect(p.reads[0]).toBe('parenthetical (softly)');
   });
   it.each([{ shiftKey: true }, { ctrlKey: true }, { altKey: true }])('go together with Backspace and %o', async (more) => {
     const p = await page(['dialogue', '']);

@@ -14,6 +14,9 @@ import { commentMarksKey } from './commentMarks';
 import { MentionInput } from './MentionInput';
 import { isNew, isUnsent, NOTHING, orphans, type Field, type Unsent } from './useUnsent';
 
+/** An Enter that comes so soon after another one is still meant for the same button. */
+const TWICE_MS = 500;
+
 type Filter = 'open' | 'resolved' | 'mine';
 
 const MOVED = 'What you have written is now about these words';
@@ -139,19 +142,24 @@ export function CommentsPanel(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fields]);
 
+  /** Holding down Enter on a button, or pressing it twice, does not mean the script, where the keyboard is by then. */
+  const hold = (twiceMs: number) => {
+    const until = Date.now() + twiceMs;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.repeat && !(e.key === 'Enter' && Date.now() < until && editor?.view.hasFocus())) return window.removeEventListener('keydown', onKey, true);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', onKey, true);
+  };
+
   /** Whoever has written a comment goes on in the script at once, and behind the words that are selected there: the next letters must not replace them. */
   const writeOn = () => {
     if (!editor?.isEditable) return;
     const { state, view } = editor;
+    hold(document.activeElement instanceof HTMLButtonElement ? TWICE_MS : 0);
     view.dispatch(state.tr.setSelection(Selection.near(state.selection.$to, -1)));
     view.focus();
-    // Whoever is still holding down Enter does not mean the script.
-    const hold = (e: KeyboardEvent) => {
-      if (!e.repeat) return window.removeEventListener('keydown', hold, true);
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    };
-    window.addEventListener('keydown', hold, true);
   };
 
   /** This panel can be closed, and opened again, before the answer comes. So everything about it is kept with the words. */
@@ -225,7 +233,7 @@ export function CommentsPanel(props: {
           </p>
         )}
         <div className="row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
-          <button className="btn btn-ghost btn-sm" disabled={sending} onClick={() => unsent.drop(field)}>
+          <button className="btn btn-ghost btn-sm" disabled={sending} onClick={(e) => (hold(e.detail ? 0 : TWICE_MS), unsent.drop(field))}>
             Cancel
           </button>
           <button className="btn btn-primary btn-sm" disabled={sending || !text.trim()} onClick={onSend}>

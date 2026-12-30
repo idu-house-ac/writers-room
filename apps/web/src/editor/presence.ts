@@ -95,7 +95,7 @@ function draw(doc: PmNode, people: readonly Collaborator[]): DecorationSet {
   for (const person of people) {
     const { pos, anchor, behind, clientId, name, color } = person;
     if (pos === null) continue;
-    decorations.push(Decoration.widget(pos - behind, () => caretDom(person), { side: -1, key: `caret-${clientId}-${color}-${name}-${behind}`, ignoreSelection: true }));
+    decorations.push(Decoration.widget(pos - behind, () => caretDom(person), { side: -1, relaxedSide: true, key: `caret-${clientId}-${color}-${name}-${behind}`, ignoreSelection: true }));
     if (anchor !== null && anchor !== pos) decorations.push(Decoration.inline(Math.min(anchor, pos), Math.max(anchor, pos), { class: 'remote-selection', style: `--c: ${color}` }));
   }
   return DecorationSet.create(doc, decorations);

@@ -6,7 +6,7 @@ import { Plugin, PluginKey, Selection, TextSelection, type EditorState, type Tra
 import type { EditorView } from '@tiptap/pm/view';
 import { shownText, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
-import { wasAtEnd } from './sync/binding';
+import { bindingOf, wasAtEnd } from './sync/binding';
 
 function linesOf(fragment: Fragment): PmNode[] {
   const lines: PmNode[] = [];
@@ -165,6 +165,8 @@ interface LastCut {
   gap: number | null;
   /** An empty line is still there where they were. */
   leaves: boolean;
+  /** It was the whole script. Then there is no place between two lines to go back to, and anything can be written there first. */
+  all?: boolean;
 }
 
 const cutKey = new PluginKey<LastCut | null>('cut');
@@ -177,7 +179,7 @@ const isBeside = ($caret: ResolvedPos, gap: number) => $caret.depth === 1 && (($
 export function putIn(page: Page, slice: Slice, profile: FormatProfile, whole: boolean, select: boolean): void {
   const { from, empty, $from } = page.state.selection;
   const cut = cutKey.getState(page.state);
-  const isBack = empty && cut?.pos === from && cut.lines === idsOf(slice) && (cut.gap === null || isBeside($from, cut.gap));
+  const isBack = empty && cut?.pos === from && cut.lines === idsOf(slice) && (cut.all ? page.state.doc.content.size === 2 : cut.gap === null || isBeside($from, cut.gap));
   const tr = pasteLines(page.state, slice, profile, whole, isBack ? cut : null);
   if (select) {
     // Whole lines have gone below the one with the caret at its end.
@@ -224,14 +226,13 @@ export function clipboardPlugin(profile: FormatProfile, step: () => void): Plugi
       if (!cut?.leaves || state.selection.$from.parent.content.size) return null;
       const { tr } = state;
       const gap = closeGap(tr);
-      // When the whole script was cut, there is no place between two lines to go back to. Anything can be written there first.
-      return tr.setMeta(cutKey, gap === null ? null : { ...cut, gap, pos: tr.selection.from, leaves: false });
+      return tr.setMeta(cutKey, { ...cut, gap, pos: tr.selection.from, leaves: false, all: gap === null });
     },
     props: {
       transformCopied(slice, { state }) {
         const { selection } = state;
         // Also when a colleague is writing on behind the last line. What is cut takes that along (see `toEnd` in binding.ts).
-        whole = isWhole(slice, selection) || (selection.$from.parentOffset === 0 && wasAtEnd(state));
+        whole = isWhole(slice, selection) || Boolean(bindingOf(state)?.isAllOf(state));
         return slice;
       },
       clipboardTextSerializer: (slice) => plainText(slice, profile),

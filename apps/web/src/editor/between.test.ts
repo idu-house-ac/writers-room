@@ -28,6 +28,8 @@ const OLD: [ElementType, string][] = [
   ['action', 'The end.'],
 ];
 const WORDS = ['tom', 'TOMAS', 'tomas ', 'ann', 'int. ', 'ext bar', 'int. kit', 'int. barn', ' - ', 'n', 'day', 'same', 'She waits.', 'Hello', '(', '(beat)', 'softly', ' (v', 'Cut to:', 'Fade out.', 'CUT TO:', ' '];
+/** They look something up in an older line, and come back. */
+const AWAY = 'Away';
 /** What people do one after the other. */
 const PIECES = [
   ['int. kit', 'Enter', 'n', 'Enter'],
@@ -37,8 +39,10 @@ const PIECES = [
   ['Tab', 'tomas', 'Enter', '(beat)', 'Enter', 'Hello', 'Enter'],
   ['Tab', 'tom', 'Tab', 'softly', 'Enter'],
   ['Tab', 'to', 'Enter', 'Backspace', 'Enter'],
+  ['Tab', 'to', AWAY, 'Enter', 'Hello', 'Enter'],
+  ['int. barn - ', AWAY, 'n', 'Enter', 'She waits.', 'Tab'],
 ];
-const KEYS = ['Enter', 'Enter', 'Enter', 'Tab', 'Tab', 'Shift+Enter', 'ArrowDown', 'Escape', 'Backspace'];
+const KEYS = ['Enter', 'Enter', 'Enter', 'Tab', 'Tab', 'Shift+Enter', 'ArrowDown', 'Escape', 'Backspace', AWAY];
 
 const SESSIONS = Number(process.env.BETWEEN_SESSIONS ?? 40);
 const FROM = Number(process.env.BETWEEN_FROM ?? 1);
@@ -54,6 +58,13 @@ async function write(row: number, steps: readonly string[]): Promise<string[]> {
     if (step === 'Backspace') {
       // Not into what was there before.
       if (line() > 0 || !p.reads[row + 1]!.includes(' |')) p.erase(1);
+    } else if (step === AWAY) {
+      const { $head } = p.view.state.selection;
+      // Whoever comes back to a speech adds to it, and goes on in the speech below, also when that is an older one.
+      if ($head.parent.attrs.element === 'dialogue') continue;
+      const back = [$head.index(0), $head.parentOffset] as const;
+      p.goTo(0, 3);
+      p.goTo(...back);
     } else if (KEYS.includes(step)) p.press(step.replace('Shift+', ''), { shiftKey: step.startsWith('Shift') });
     else p.type(step);
   }

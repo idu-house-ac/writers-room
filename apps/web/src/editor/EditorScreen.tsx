@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useSearchParams } from 'react-router';
@@ -25,7 +25,7 @@ import { collaborators } from './presence';
 import { PresenceBar } from './PresenceBar';
 import { CommentsPanel } from '../comments/CommentsPanel';
 import { useComments } from '../comments/useComments';
-import { useUnsent } from '../comments/useUnsent';
+import { useUnsent, type HalfWritten } from '../comments/useUnsent';
 import { anchorsOf } from '../comments/anchors';
 import { NotificationBell } from '../components/NotificationBell';
 import { HistoryPanel } from '../history/HistoryPanel';
@@ -92,7 +92,7 @@ export function EditorScreen(props: {
   onProjectChange: (p: ProjectDetail) => void;
   /** This person has left the project. */
   onLeft: () => void;
-  halfWritten: { current: string };
+  halfWritten: HalfWritten;
   notices: readonly Notice[];
   onNoticeClose: (notice: Notice) => void;
 }) {
@@ -269,7 +269,15 @@ export function EditorScreen(props: {
     if (isStranded) setCommentsOpen(true);
   }, [isStranded]);
 
-  // Floating "Comment" button near a non-empty selection.
+  // Floating "Comment" button near a non-empty selection. Where the words are is only known once the page has its new layout.
+  const [, measureAgain] = useReducer((n: number) => n + 1, 0);
+  const isBesidePanel = commentsOpen || (historyOpen && maySeeHistory);
+  useLayoutEffect(() => {
+    measureAgain();
+    const onResize = () => measureAgain();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [zoom, focus, isBesidePanel]);
   const selectionFab = (() => {
     if (!editor || !canComment || document.activeElement?.closest('input, textarea, .comments-panel')) return null;
     const { from, to, empty } = editor.state.selection;
@@ -406,10 +414,14 @@ export function EditorScreen(props: {
     setHistoryKey((k) => k + 1);
   };
 
-  /** A click on a button around the script leaves the keyboard in it, so one can go on writing. */
+  /**
+   * A click on a button around the script leaves the keyboard in it, so one can go on writing. A click on a tool also leaves
+   * it in Find, a comment or the name of a draft. The title is saved when one leaves its field, so that does not count.
+   */
   const keepWriting = (e: MouseEvent) => {
     const target = e.target as Element;
-    if (editor?.view.hasFocus() && target.closest('button, a, summary') && !target.closest('[role=dialog], [draggable=true]')) e.preventDefault();
+    const isInField = document.activeElement?.matches(':is(.findbar, .comments-panel) :is(input, textarea)') && target.closest('.toolbar, .leave-focus');
+    if ((editor?.view.hasFocus() || isInField) && target.closest('button, a, summary') && !target.closest('[role=dialog], [draggable=true]')) e.preventDefault();
   };
 
   return (

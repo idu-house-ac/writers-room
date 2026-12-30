@@ -2,6 +2,9 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { UNSAFE_NavigationContext as Navigation, useLocation, type Navigator } from 'react-router';
 import { LeaveDialog } from '../components/LeaveDialog';
 import { LEAVING, type PageBehind } from '../lib/signOut';
+import type { HalfWritten } from './useUnsent';
+
+const LOOK_AGAIN_MS = 200;
 
 /** For the buttons Back and Forward of the browser. This listens from the start, because it has to hear of them before the router does. */
 let onStep: ((event: Event) => void) | null = null;
@@ -12,7 +15,7 @@ window.addEventListener('popstate', (event) => onStep?.(event), true);
  * or loads this one again without being asked. The router has a question of its own (useBlocker), but only for apps that
  * give all their pages to it as a list. So the links in here get a navigator that asks first.
  */
-export function AskBeforeLeaving({ halfWritten, children }: { halfWritten: { readonly current: string }; children: ReactNode }) {
+export function AskBeforeLeaving({ halfWritten, covered, children }: { halfWritten: Readonly<HalfWritten>; covered: boolean; children: ReactNode }) {
   const navigation = useContext(Navigation);
   const here = useLocation();
   const [asking, setAsking] = useState<{ comment: string; go: () => void } | null>(null);
@@ -47,7 +50,7 @@ export function AskBeforeLeaving({ halfWritten, children }: { halfWritten: { rea
       setAsking({ comment: halfWritten.current, go });
     };
     const onUnload = (event: Event) => halfWritten.current && event.preventDefault();
-    const onSignOut = (event: Event) => void ((event as CustomEvent<PageBehind>).detail.comment = halfWritten.current);
+    const onSignOut = (event: Event) => void Object.assign((event as CustomEvent<PageBehind>).detail, { comment: halfWritten.current, sending: halfWritten.sending });
     window.addEventListener('beforeunload', onUnload);
     window.addEventListener(LEAVING, onSignOut);
     return () => {
@@ -57,6 +60,17 @@ export function AskBeforeLeaving({ halfWritten, children }: { halfWritten: { rea
     };
   }, [here.pathname, halfWritten]);
 
+  // It was on its way, and has arrived in the meantime.
+  useEffect(() => {
+    if (!asking) return;
+    const timer = setInterval(() => {
+      if (halfWritten.current) return;
+      setAsking(null);
+      asking.go();
+    }, LOOK_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [asking, halfWritten]);
+
   const answer = (leave: boolean) => {
     setAsking(null);
     if (leave) asking?.go();
@@ -64,7 +78,7 @@ export function AskBeforeLeaving({ halfWritten, children }: { halfWritten: { rea
   return (
     <>
       <Navigation.Provider value={asksFirst}>{children}</Navigation.Provider>
-      {asking && <LeaveDialog behind={{ titles: [], inPage: false, comment: asking.comment }} signsOut={false} onAnswer={answer} />}
+      {asking && <LeaveDialog behind={{ titles: [], inPage: false, comment: asking.comment }} signsOut={false} covered={covered} onAnswer={answer} />}
     </>
   );
 }

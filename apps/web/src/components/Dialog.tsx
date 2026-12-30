@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { focusAgain } from '../lib/focus';
 
 /** What Tab stops at. */
@@ -6,10 +6,12 @@ const STOPS = ['a[href]', 'button', 'input', 'select', 'textarea', '[tabindex="0
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean | 'xl' }) {
   const box = useRef<HTMLDivElement>(null);
+  const heading = useId();
   const [before] = useState(() => document.activeElement);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // Another window can lie over this one: the question before leaving.
+      if (e.key === 'Escape' && [...document.querySelectorAll('.dialog')].at(-1) === box.current) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -41,13 +43,13 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
         className={`card dialog${wide === 'xl' ? ' dialog-xl' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="dialog-title"
+        aria-labelledby={heading}
         ref={box}
         tabIndex={-1}
         style={wide === true ? { maxWidth: 680 } : undefined}
       >
         <div className="dialog-head">
-          <h2 id="dialog-title">{title}</h2>
+          <h2 id={heading}>{title}</h2>
           <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close">
             ✕
           </button>

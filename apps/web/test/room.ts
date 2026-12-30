@@ -133,15 +133,16 @@ export class Person {
     return this.lines.map((l, i) => (i === row ? `${l.text.slice(0, offset)}|${l.text.slice(offset)}` : l.text)).join(' / ');
   }
 
-  /** Put the caret somewhere, or select something. */
-  goTo(row: number, offset: number, toRow = row, toOffset = offset, click = false): void {
+  /** Put the caret somewhere, or select something. Whoever goes on selecting from the same place holds Shift. */
+  goTo(row: number, offset: number, toRow = row, toOffset = offset, click = false, shift?: boolean): void {
     const at = (r: number, o: number) => this.lines[r]!.pos + 1 + o;
     this.view.focused = true;
     const plugin = this.state.plugins.find(({ props }) => props.handleDOMEvents?.mousedown)!;
     const { mousedown, keydown } = plugin.props.handleDOMEvents!;
     const view = this.view as unknown as EditorView;
-    if (click) mousedown!.call(plugin, view, {} as MouseEvent);
-    else keydown!.call(plugin, view, { key: 'ArrowLeft' } as KeyboardEvent);
+    const shiftKey = shift ?? (at(row, offset) === this.state.selection.anchor && at(row, offset) !== at(toRow, toOffset));
+    if (click) mousedown!.call(plugin, view, { shiftKey } as MouseEvent);
+    else keydown!.call(plugin, view, { key: 'ArrowLeft', shiftKey } as KeyboardEvent);
     this.view.dispatch(this.state.tr.setSelection(TextSelection.create(this.state.doc, at(row, offset), at(toRow, toOffset))));
   }
 
@@ -193,7 +194,7 @@ export class Person {
     this.binding.clip(this.state);
     const { selection } = this.state;
     const slice = selection.content();
-    return { slice, whole: isWhole(slice, selection) || (selection.$from.parentOffset === 0 && this.binding.wasAtEnd(this.state)) };
+    return { slice, whole: isWhole(slice, selection) || this.binding.isAllOf(this.state) };
   }
 
   /** Put copied text in place of what is selected. */

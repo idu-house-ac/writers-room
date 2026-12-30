@@ -41,13 +41,13 @@ const underTheWayOut = (page: Page) =>
 test('nothing in the header is pushed out of the window by a long title and many people', async ({ room, newcomer }) => {
   const { project, olive } = await room();
   const { page } = olive;
-  await Promise.all(['Christopher', 'Maximiliana', 'Bartholomew'].map((name) => newcomer(name, project)));
+  await Promise.all(['Christopher Moore', 'Maximiliana Alder', 'Bartholomew Okonkwo', 'Sofia Lindqvist'].map((name) => newcomer(name, project)));
   await page.getByRole('heading', { level: 1 }).click();
   await page.getByLabel('Project title').fill('The extraordinarily long and winding title of a feature film about a laundromat');
   await page.keyboard.press('Enter');
-  await expect(page.locator('.presence-chip')).toHaveCount(4);
+  await expect(page.locator('.presence-chip')).toHaveCount(5);
   expect(await cutOff(page)).toBeGreaterThan(0);
-  for (const width of [1440, 1100, 900, 700, 390]) {
+  for (const width of [1680, 1512, 1440, 1401, 1100, 900, 700, 390]) {
     await page.setViewportSize({ width, height: 800 });
     await expect
       .poll(() =>
@@ -60,6 +60,88 @@ test('nothing in the header is pushed out of the window by a long title and many
       .toEqual({ outside: [], isWide: false, some: true });
   }
   await expect(page.getByRole('button', { name: 'Share' })).toBeVisible();
+});
+
+test('nothing moves when the title becomes a field', async ({ room }) => {
+  const { olive } = await room();
+  const { page } = olive;
+  const height = () => page.locator('.project-head').evaluate((head) => head.getBoundingClientRect().height);
+  for (const width of [1360, 1024, 900]) {
+    await page.setViewportSize({ width, height: 800 });
+    const before = await height();
+    await page.getByRole('heading', { level: 1 }).click();
+    await expect(page.getByLabel('Project title')).toBeFocused();
+    expect(await height(), String(width)).toBe(before);
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('a click on a tool leaves the keyboard in Find, in a comment and in the name of a draft', async ({ room }) => {
+  const { olive } = await room();
+  const { page } = olive;
+  const { keyboard } = page;
+  const comment = page.locator('.comments-panel textarea');
+  await olive.select('mug', 'Unpacked boxes');
+  await keyboard.press('ControlOrMeta+Alt+m');
+  await expect(comment).toBeFocused();
+  await keyboard.type('Is ');
+  await button(page, 'Focus').click();
+  await keyboard.type('it ');
+  await button(page, 'Leave focus mode').click();
+  await keyboard.type('a ');
+  await button(page, 'Zoom in').click();
+  await keyboard.type('cup ');
+  await button(page, 'Bold').click();
+  await keyboard.type('of ');
+  await olive.setElement('Dialogue');
+  await keyboard.type('tea?');
+  await expect(comment).toHaveValue('Is it a cup of tea?');
+  const changed = SCRIPT.map((line) => line.replace('action: Unpacked', 'dialogue: Unpacked'));
+  await olive.reads(changed);
+  await keyboard.press('ControlOrMeta+Enter');
+
+  await keyboard.press('ControlOrMeta+f');
+  await keyboard.type('tomas');
+  await keyboard.press('Enter');
+  for (const name of ['Focus', 'Leave focus mode', 'Italic']) {
+    await button(page, name).click();
+    await expect(page.getByLabel('Find', { exact: true })).toBeFocused();
+    await keyboard.press('Enter');
+  }
+  await olive.reads(changed);
+  await keyboard.press('Escape');
+
+  await olive.select('chair', 'Rain. Tomas');
+  await button(page, 'History').click();
+  await button(page, 'Name the current version').click();
+  await keyboard.type('Draft ');
+  await button(page, 'Focus').click();
+  await keyboard.type('two');
+  await expect(page.getByLabel('Draft name')).toHaveValue('Draft two');
+  await olive.reads(changed);
+});
+
+test('the button Comment stays above the selected words when the page around them changes', async ({ room }) => {
+  const { olive } = await room({ script: LONG });
+  const { page } = olive;
+  await olive.select('ballerina', 'Number 3:');
+  const beside = () =>
+    page.evaluate(() => {
+      const [button, words] = [document.querySelector('.comment-fab')!.getBoundingClientRect(), getSelection()!.getRangeAt(0).getBoundingClientRect()];
+      return Math.abs(button.left + button.right - words.left - words.right) < 8 && button.bottom <= words.top && words.top - button.bottom < 20;
+    });
+  await expect.poll(beside).toBe(true);
+  const steps: [string, () => Promise<void>][] = [
+    ['zoom', () => button(page, 'Zoom in').click()],
+    ['focus mode', () => button(page, 'Focus').click()],
+    ['out of it', () => page.keyboard.press('Escape')],
+    ['comments', () => button(page, 'Comments').click()],
+    ['a narrower window', () => page.setViewportSize({ width: 1200, height: 800 })],
+  ];
+  for (const [what, step] of steps) {
+    await step();
+    await expect.poll(beside, what).toBe(true);
+  }
 });
 
 test('a title that has room is shown whole', async ({ room }) => {

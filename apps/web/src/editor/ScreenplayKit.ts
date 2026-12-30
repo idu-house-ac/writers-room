@@ -2,7 +2,7 @@ import { Extension } from '@tiptap/core';
 import { Plugin, type Command, type Transaction } from '@tiptap/pm/state';
 import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { cameByItself, takeBack } from './byItself';
-import { backspaceAtTop, backspaceInBrackets, enterAfterSuggestion, enterCommand, hasCorrectedName, sameElementCommand, readsLikeTransition, setElement, tabCommand, tabWayPlugin, transitionAbove } from './commands';
+import { backspaceAtTop, backspaceInBrackets, enterAfterSuggestion, enterCommand, hasCorrectedName, idBelow, sameElementCommand, readsLikeTransition, setElement, tabCommand, tabWayPlugin, transitionAbove } from './commands';
 import { Leaving } from './leaving';
 import type { ScriptUndo } from './sync/undo';
 
@@ -56,8 +56,12 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
     /** "Cut to:" becomes a transition when it is finished. Undo takes back only that, and not the new line. */
     const enter = () => {
       const line = readsLikeTransition(editor.state);
+      const below = idBelow(editor.state);
+      const { last } = undo;
       const isDone = run((hasCorrectedName(editor.state) ? enterAfterSuggestion : enterCommand)(profile))();
       if (line && run(transitionAbove(line))()) cameByItself(editor.view, undo);
+      // Backspace goes back out of a line that was there already, and does not join the two.
+      if (below && editor.state.selection.$head.parent.attrs.id === below) cameByItself(editor.view, undo, undo.last === last ? 0 : 1);
       return isDone;
     };
     const backspace = () => takeBack(editor.view, undo) || run(backspaceInBrackets())() || run(backspaceAtTop())();

@@ -435,7 +435,7 @@ export function EditorScreen(props: {
           canComment={canComment}
           onComment={can(project.myRole, 'comment') ? startComment : null}
         />
-        {findOpen && <FindBar editor={editor} undo={script.undo} canEdit={canEdit} asked={findAsked} onClose={() => setFindOpen(false)} onGo={stopFollowing} />}
+        {findOpen && <FindBar editor={editor} undo={script.undo} profile={profile} canEdit={canEdit} asked={findAsked} onClose={() => setFindOpen(false)} onGo={stopFollowing} />}
         <ConfirmEmailNotice />
         <Notices notices={props.notices} onHistory={maySeeHistory ? openHistory : null} onClose={props.onNoticeClose} />
       </div>

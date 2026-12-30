@@ -3,7 +3,7 @@ import type { Node as PmNode } from '@tiptap/pm/model';
 import type { EditorState, Transaction } from '@tiptap/pm/state';
 import { characterName, shownText, type FormatProfile, type ScriptBlock } from '@writers-room/shared';
 import { docBlocks, lineId } from './blocks';
-import { inCapitals, isWhole, placesIn, putInstead, small } from './words';
+import { inCapitals, isWhole, placesIn, plain, putInstead } from './words';
 
 export interface NameInCue {
   from: number;
@@ -41,9 +41,6 @@ const ORDINARY = new Set(
 
 /** So much of the line is shown on each side of a name. */
 const AROUND = 45;
-
-/** Small letters, and one kind of apostrophe, each in its old place. */
-const plain = (text: string) => small(text).replaceAll('’', "'");
 
 /** Whether a piece of a cue is a name of its own there: TOM in TOM & ANN, but not in YOUNG TOM. */
 const standsAlone = (cue: string, from: number, to: number) => /(^|[&/,+]|\sand\s)\s*$/i.test(cue.slice(0, from)) && /^\s*($|[&/,+(]|and\s)/i.test(cue.slice(to));

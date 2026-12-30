@@ -120,6 +120,110 @@ test('Esc puts everything back when nobody has gone on to a match, and belongs t
   await expect(page.getByRole('search')).toBeVisible();
 });
 
+test('Esc gives the keyboard back to whoever was typing when Find was asked for', async ({ room }) => {
+  const { olive, ben } = await room({ script: LONG });
+  const { page } = olive;
+  const { keyboard } = page;
+  const comments = page.getByRole('complementary', { name: 'Comments' });
+  const field = comments.getByRole('textbox');
+  const send = async () => {
+    await comments.locator('.btn-primary').click();
+    await expect(field).toHaveCount(0);
+  };
+  await olive.select('chair', 'Rain.');
+  await keyboard.press('ControlOrMeta+Alt+m');
+  await olive.type('Is this ');
+  // Nobody goes on to a match, somebody does, and somebody asks for Find with the mouse.
+  await keyboard.press('ControlOrMeta+f');
+  await box(olive).fill('Number 5');
+  await expect(match(olive)).toBeInViewport();
+  await keyboard.press('Escape');
+  await olive.type('the ');
+  await keyboard.press('ControlOrMeta+f');
+  await box(olive).fill('Number');
+  await keyboard.press('Enter');
+  await keyboard.press('Escape');
+  await expect(page.getByRole('search')).toHaveCount(0);
+  await olive.type('same chair ');
+  await page.getByRole('button', { name: 'Find', exact: true }).click();
+  await box(olive).fill('Twelve');
+  await keyboard.press('Escape');
+  await olive.type('as before?');
+  await expect(field).toHaveValue('Is this the same chair as before?');
+  await send();
+
+  // The same goes for a reply, and for a comment that is changed.
+  await olive.click('Unpacked boxes.');
+  await comments.getByRole('button', { name: 'Reply' }).click();
+  await olive.type('I think ');
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('mug');
+  await keyboard.press('Escape');
+  await olive.type('so.');
+  await expect(field).toHaveValue('I think so.');
+  await send();
+  await comments.getByRole('button', { name: 'Edit' }).last().click();
+  await keyboard.press('ControlOrMeta+f');
+  await keyboard.press('Escape');
+  await olive.type(' Yes.');
+  await expect(field).toHaveValue('I think so. Yes.');
+  await send();
+
+  // The name of a draft.
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Name the current version' }).click();
+  await olive.type('Draft ');
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('sock');
+  await keyboard.press('Escape');
+  await olive.type('2');
+  const draft = page.getByRole('textbox', { name: 'Draft name' });
+  await expect(draft).toHaveValue('Draft 2');
+  // A field that has gone meanwhile gets nothing.
+  await keyboard.press('ControlOrMeta+f');
+  await page.getByRole('button', { name: 'Close history' }).click();
+  await box(olive).focus();
+  await keyboard.press('Escape');
+  await expect(olive.paper).toBeFocused();
+
+  // The title is saved as soon as one leaves its field, and then there is only the button.
+  await olive.select('chair', 'Rain.');
+  const title = page.locator('.title-button');
+  await title.click();
+  await olive.type('Laundr');
+  await keyboard.press('ControlOrMeta+f');
+  await expect(title).toHaveText('Laundr');
+  await olive.type('sock');
+  await keyboard.press('Escape');
+  await expect(title).toBeFocused();
+  await olive.type('omat');
+
+  // Whoever has typed in the script since goes on there.
+  await olive.click('Number 6');
+  await keyboard.press('ControlOrMeta+f');
+  await keyboard.press('Escape');
+  await olive.type(' Twice.');
+  await ben.reads([...LONG.slice(0, -1), `${LONG.at(-1)} Twice.`]);
+
+  // Those who only comment have no keyboard in the script, but they can go there with the mouse and see what is selected.
+  await makeReader(olive, ben, 'commenter');
+  await ben.select('sock', 'The door chimes.');
+  await ben.page.keyboard.press('ControlOrMeta+Alt+m');
+  await ben.type('Whose ');
+  await ben.page.keyboard.press('ControlOrMeta+f');
+  await box(ben).fill('mug');
+  await ben.page.keyboard.press('Enter');
+  await ben.page.keyboard.press('Escape');
+  await ben.type('is it?');
+  await expect(ben.page.getByRole('complementary', { name: 'Comments' }).getByRole('textbox')).toHaveValue('Whose is it?');
+  await ben.select('awning', 'Rain.');
+  await ben.page.keyboard.press('ControlOrMeta+f');
+  await box(ben).fill('family');
+  await ben.page.keyboard.press('Enter');
+  await ben.page.keyboard.press('Escape');
+  await expect.poll(() => selected(ben)).toBe('family');
+});
+
 test('Find begins with what is selected, and selects it when it is asked for again', async ({ room }) => {
   const { olive } = await room();
   const { page } = olive;
@@ -147,6 +251,22 @@ test('Find begins with what is selected, and selects it when it is asked for aga
   await keyboard.up('Shift');
   await keyboard.press('ControlOrMeta+f');
   await expect(box(olive)).toHaveValue('');
+});
+
+test('Find takes the selected words as the page shows them', async ({ room }) => {
+  const { olive } = await room({ script: ['sceneHeading: int. laundromat - night', 'dialogue: You will see.', 'character: will', 'dialogue: You will see. WILL is here.'] });
+  const { page } = olive;
+  await page.keyboard.press('ControlOrMeta+f');
+  await page.getByRole('button', { name: 'Match case' }).click();
+  await page.keyboard.press('Escape');
+  for (const [word, line, shown, at] of [['will', 'will', 'WILL', '1 of 2'], ['laundromat', 'int.', 'LAUNDROMAT', '1 of 1'], ['here', 'You will see. WILL', 'here', '1 of 1']] as const) {
+    await olive.select(word, line);
+    await page.keyboard.press('ControlOrMeta+f');
+    await expect(box(olive)).toHaveValue(shown);
+    await expect(count(olive)).toHaveText(at);
+    expect(await match(olive).evaluate((dom) => dom.closest('[data-element]')!.textContent)).toContain(line);
+    await page.keyboard.press('Escape');
+  }
 });
 
 test('Replace can go by whole words and capitals, says what it has done, and can be taken back at once', async ({ room }) => {
@@ -208,6 +328,271 @@ test('Replace can go by whole words and capitals, says what it has done, and can
   await second.fill('Tim');
   await page.getByRole('button', { name: 'Replace all' }).click();
   await ben.reads(['action: Tim, 60s, waits for Tomas.', 'character: Tim', script[2]!]);
+});
+
+test('Undo in the bar takes back what Replace has changed, and nothing that was written before', async ({ room }) => {
+  const names = 'action: nadia sits. Nadia stands. nadia leaves. Nadia returns.';
+  const { olive, ben } = await room({ script: ['action: One.', names, 'action: Two.'] });
+  const { page } = olive;
+  const { keyboard } = page;
+  const second = page.getByLabel('Replace with');
+  await olive.click('One.');
+  await olive.type(' My own sentence.');
+  await page.waitForTimeout(700);
+  await keyboard.press('ControlOrMeta+Home');
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('nadia');
+  await second.fill('Nadia');
+  const reads = (line: string) => ben.reads(['action: One. My own sentence.', line, 'action: Two.']);
+  /** Nothing comes of it at Ben's either. */
+  const stays = async (line: string) => {
+    await page.waitForTimeout(300);
+    await reads(line);
+  };
+
+  // Two of the four read like that already.
+  const all = 'action: Nadia sits. Nadia stands. Nadia leaves. Nadia returns.';
+  for (const said of ['Replaced. 2 of 4', 'Nothing to change. 3 of 4', 'Replaced. 4 of 4', 'Nothing to change. 1 of 4']) {
+    await keyboard.press('Enter');
+    await expect(count(olive)).toHaveText(said);
+  }
+  await reads(all);
+  await keyboard.press('ControlOrMeta+z');
+  await reads('action: Nadia sits. Nadia stands. nadia leaves. Nadia returns.');
+  await keyboard.press('ControlOrMeta+z');
+  await reads(names);
+  for (let i = 0; i < 3; i++) await keyboard.press('ControlOrMeta+z');
+  await expect(count(olive)).toHaveText('Nothing more to take back. 1 of 4');
+  await stays(names);
+  for (let i = 0; i < 2; i++) await keyboard.press('ControlOrMeta+Shift+z');
+  await reads(all);
+  await keyboard.press('ControlOrMeta+Shift+z');
+  await expect(count(olive)).toHaveText(/^Nothing more to replace again\./);
+
+  // When nothing has changed at all, there is nothing to take back, and the new words stay in the field.
+  await keyboard.press('Escape');
+  await keyboard.press('ControlOrMeta+Home');
+  await keyboard.press('ControlOrMeta+f');
+  await box(olive).fill('nadia');
+  await second.fill('Nadia');
+  await page.getByRole('button', { name: 'Replace all' }).click();
+  await expect(count(olive)).toHaveText('Nothing to change. 1 of 4');
+  for (let i = 0; i < 2; i++) await keyboard.press('ControlOrMeta+z');
+  await expect(second).toHaveValue('Nadia');
+  await stays(all);
+
+  // Somebody who has gone on writing in the script meanwhile, with the mouse in the bar.
+  await second.fill('Nora');
+  await olive.click('Two.');
+  await page.getByRole('button', { name: 'Replace all' }).click();
+  await expect(count(olive)).toHaveText('Replaced 4. No more matches');
+  await expect(olive.paper).toBeFocused();
+  await olive.type(' Three.');
+  await second.click();
+  await keyboard.press('ControlOrMeta+z');
+  await page.waitForTimeout(300);
+  await ben.reads(['action: One. My own sentence.', all.replaceAll('Nadia', 'Nora'), 'action: Two. Three.']);
+});
+
+test('Undo in the bar leaves alone what a colleague has made of a line since', async ({ room }) => {
+  const { olive, ben } = await room({ script: ['action: One.', 'action: a red door', 'action: the red door', 'action: that red door'] });
+  const { page } = olive;
+  const { keyboard } = page;
+  await olive.click('One.');
+  await olive.type(' My own sentence.');
+  await page.waitForTimeout(700);
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('red ');
+  // Nothing is put in for it.
+  await page.getByLabel('Replace with').focus();
+  for (let i = 0; i < 3; i++) await keyboard.press('Enter');
+  const mine = 'action: One. My own sentence.';
+  await ben.reads([mine, 'action: a door', 'action: the door', 'action: that door']);
+  await ben.select('door', 'that door');
+  await ben.type('gate');
+  await ben.click('a door');
+  await ben.page.keyboard.down('Shift');
+  await ben.click('the door');
+  await ben.page.keyboard.up('Shift');
+  await ben.page.keyboard.press('Backspace');
+  await olive.reads([mine, 'action: a door', 'action: that gate']);
+  const press = async (key: string, times: number) => {
+    for (let i = 0; i < times; i++) {
+      await keyboard.press(`ControlOrMeta+${key}`);
+      await page.waitForTimeout(100);
+    }
+  };
+  // One line has gone, so there is nothing to put back into it.
+  const [back, again] = [[mine, 'action: a red door', 'action: that red gate'], [mine, 'action: a door', 'action: that gate']];
+  await press('z', 3);
+  await ben.reads(back);
+  await press('Shift+z', 5);
+  await ben.reads(again);
+  await press('z', 5);
+  await expect(count(olive)).toHaveText(/^Nothing more to take back\./);
+  await ben.reads(back);
+});
+
+test('Replace can take capitals off, and says how many places have changed', async ({ room }) => {
+  const { olive, ben } = await room({ script: ['action: TOMAS enters. TOMAS sits. Tomas waits.', 'action: One.'] });
+  const { page } = olive;
+  const { keyboard } = page;
+  const [second, all] = [page.getByLabel('Replace with'), page.getByRole('button', { name: 'Replace all' })];
+  await olive.click('TOMAS enters', 'start');
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('TOMAS');
+  await second.fill('Tomas');
+  await all.click();
+  await expect(count(olive)).toHaveText('Replaced 2. 1 of 3');
+  await ben.reads(['action: Tomas enters. Tomas sits. Tomas waits.', 'action: One.']);
+  await keyboard.press('ControlOrMeta+z');
+  await ben.reads(['action: TOMAS enters. TOMAS sits. Tomas waits.', 'action: One.']);
+
+  // A name in capitals stays in capitals when it was not looked for like that.
+  await box(olive).fill('tomas');
+  await second.fill('Thomas');
+  await all.click();
+  await expect(count(olive)).toHaveText('Replaced 3. No more matches');
+  await ben.reads(['action: THOMAS enters. THOMAS sits. Thomas waits.', 'action: One.']);
+  await box(olive).fill('thomas');
+  await all.click();
+  await expect(count(olive)).toHaveText('Nothing changed: capitals stay, unless Match case is on. 1 of 3');
+  await second.press('Enter');
+  await expect(count(olive)).toHaveText('Nothing changed: capitals stay, unless Match case is on. 2 of 3');
+  await page.waitForTimeout(300);
+  await ben.reads(['action: THOMAS enters. THOMAS sits. Thomas waits.', 'action: One.']);
+});
+
+test('Replace only changes what can be seen, and goes on from the caret', async ({ room }) => {
+  const { olive, ben } = await room({ script: LONG });
+  const { page } = olive;
+  const { keyboard } = page;
+  const one = page.getByRole('button', { name: 'Replace', exact: true });
+  const second = page.getByLabel('Replace with');
+  /** The numbers of the lines in which it has been replaced. */
+  const replaced = async () => (await olive.read()).flatMap((line) => /Number (\d): a dancer/.exec(line)?.[1] ?? []).join('');
+  const isAt = async (n: number) => {
+    await expect(match(olive)).toBeInViewport({ ratio: 1 });
+    expect(await match(olive).evaluate((dom) => dom.parentElement!.textContent)).toContain(`Number ${n}`);
+  };
+  await olive.click('Twelve machines', 'start');
+  await keyboard.press('ControlOrMeta+f');
+  await olive.type('ballerina');
+  await second.fill('dancer');
+  // What is in the window is changed at once.
+  await isAt(1);
+  await keyboard.press('Enter');
+  await expect(count(olive)).toHaveText('Replaced. 1 of 5');
+  expect(await replaced()).toBe('1');
+  await isAt(2);
+  // The wheel has taken it out of the window: first it is shown.
+  const area = page.locator('.paper-scroll');
+  await area.evaluate((dom) => dom.scrollTo(0, dom.scrollHeight));
+  await expect(match(olive)).not.toBeInViewport();
+  await keyboard.press('Enter');
+  await expect(count(olive)).toHaveText('Press again to replace it. 1 of 5');
+  expect(await replaced()).toBe('1');
+  await isAt(2);
+  await keyboard.press('Enter');
+  await expect(count(olive)).toHaveText('Replaced. 1 of 4');
+  expect(await replaced()).toBe('12');
+  // A click in the script: it goes on from there, like Enter and the arrows.
+  await olive.click('Number 5', 'start');
+  await one.click();
+  await expect(count(olive)).toHaveText('Press again to replace it. 3 of 4');
+  expect(await replaced()).toBe('12');
+  await isAt(5);
+  await one.click();
+  await expect(count(olive)).toHaveText('Replaced. 3 of 3');
+  expect(await replaced()).toBe('125');
+  await isAt(6);
+  // A click on the match itself means this one.
+  const { x, y, width, height: tall } = (await match(olive).boundingBox())!;
+  await page.mouse.click(x + width / 2, y + tall / 2);
+  await page.waitForTimeout(100);
+  await one.click();
+  await expect(count(olive)).toHaveText('Replaced. 1 of 2');
+  expect(await replaced()).toBe('1256');
+  // A word that is selected in the script is the one that is meant.
+  await olive.select('ballerina', 'Number 4');
+  await one.click();
+  await expect(count(olive)).toHaveText('Press again to replace it. 2 of 2');
+  await one.click();
+  await expect.poll(replaced).toBe('12456');
+  await ben.shows('Number 4: a dancer');
+});
+
+test('a match that is larger than the window can be replaced, at the edges of the script too', async ({ room }) => {
+  const long = `Beginning ${'and so on and on '.repeat(24)}end.`;
+  const { olive, ben } = await room({ script: ['action: Sock.', ...SCRIPT, `action: ${long}`, ...SCRIPT, 'action: Last sock.'] });
+  const { page } = olive;
+  await page.setViewportSize({ width: 700, height: 420 });
+  await olive.click('Sock.', 'start');
+  for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.keyboard.press('ControlOrMeta+f');
+  const second = page.getByLabel('Replace with');
+  const area = page.locator('.paper-scroll');
+  await box(olive).fill(long);
+  await second.fill('Short.');
+  // It does not fit in.
+  const [window, words] = [(await area.boundingBox())!, await match(olive).evaluate((dom) => { const { width, height } = dom.getBoundingClientRect(); return { width, height }; })];
+  expect(words.width).toBeGreaterThan(window.width);
+  expect(words.height).toBeGreaterThan(window.height);
+  await page.keyboard.press('Enter');
+  await ben.shows('Short.');
+  await page.keyboard.press('ControlOrMeta+z');
+  await ben.shows(long);
+  // Out of the window: shown first, then replaced.
+  await area.evaluate((dom) => dom.scrollTo(0, 0));
+  await page.keyboard.press('Enter');
+  await expect(count(olive)).toHaveText('Press again to replace it. 1 of 1');
+  await page.keyboard.press('Enter');
+  await ben.shows('Short.');
+  // The very first and the very last words of the script.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+Home');
+  await page.keyboard.press('ControlOrMeta+f');
+  await box(olive).fill('sock.');
+  await second.fill('Shoe.');
+  for (let i = 3; i >= 0; i--) {
+    await page.keyboard.press('Enter');
+    await expect(count(olive)).toHaveText(i ? `Replaced. 1 of ${i}` : 'Replaced. No more matches');
+  }
+  await ben.shows('Last Shoe.');
+  expect((await ben.read())[0]).toBe('action: Shoe.');
+});
+
+test('a match that goes over the end of a row is in the window with its beginning', async ({ room }) => {
+  const { olive } = await room({ script: withLines(SCRIPT, 'action: Rain.', 'action: Somebody sits on a folding chair.') });
+  const { page } = olive;
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await olive.click('Somebody sits', 'start');
+  await page.getByRole('button', { name: /^Comments/ }).click();
+  for (let i = 0; i < 9 && !(await page.getByRole('toolbar').innerText()).includes('150%'); i++) await page.getByRole('button', { name: 'Zoom in' }).click();
+  await page.keyboard.press('ControlOrMeta+f');
+  /** From where to where in the window each piece of the match is. */
+  const pieces = () =>
+    match(olive).evaluateAll((all) => {
+      const area = document.querySelector('.paper-scroll')!;
+      const { left } = area.getBoundingClientRect();
+      return all.flatMap((dom) => [...dom.getClientRects()]).map((piece) => [piece.left - left, piece.right - left, area.clientWidth]);
+    });
+  await olive.type('sits on a folding');
+  await expect(count(olive)).toHaveText('2 of 2');
+  expect(await pieces()).toHaveLength(1);
+  await page.keyboard.press('Enter');
+  await expect(count(olive)).toHaveText('1 of 2');
+  const [first, rest] = await pieces();
+  expect(rest).toBeTruthy();
+  expect(first![0]).toBeGreaterThanOrEqual(0);
+  expect(first![1]).toBeLessThanOrEqual(first![2]!);
+  // The same when the words come into the box in one go.
+  await box(olive).fill('TOMAS, 60s');
+  await box(olive).fill('sits on a folding');
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.press('Shift+Enter');
+  expect((await pieces())[0]![0]).toBeGreaterThanOrEqual(0);
+  expect((await pieces())[0]![0]).toBeLessThan(first![2]!);
 });
 
 test('Find stays with its match while a colleague writes, and the window stays where it is', async ({ room }) => {

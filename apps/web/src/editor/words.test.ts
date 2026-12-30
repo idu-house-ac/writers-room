@@ -3,7 +3,7 @@ import { getSchema } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { baseExtensions } from './elements';
-import { inCapitals, placesIn, putInstead } from './words';
+import { inCapitals, placesIn, plain, putInstead } from './words';
 
 const schema = getSchema(baseExtensions);
 const [b, i] = [schema.marks.bold!.create(), schema.marks.italic!.create()];
@@ -27,6 +27,9 @@ describe('words', () => {
   it('can begin or end with something else than a letter', () => {
     expect(placesIn('(beat) (beat)s', '(beat)', true)).toEqual([0, 7]);
     expect(placesIn('john jr.x', 'john jr.', true)).toEqual([0]);
+  });
+  it('read the same with every kind of apostrophe and quotation mark, each letter in its old place', () => {
+    expect(['Don’t', "DON'T", '“Hi,” ‘he’ İs', '"HI," \'HE\' is'].map(plain)).toEqual(["don't", "don't", '"hi," \'he\' is', '"hi," \'he\' is']);
   });
   it('are in capitals from two letters on', () => {
     expect(['TOMAS', 'O’BRIEN 2', 'ÉL', 'A', 'I 2', 'Tom', 'שלום', '12', ''].map(inCapitals)).toEqual([true, true, true, false, false, false, false, false, false]);

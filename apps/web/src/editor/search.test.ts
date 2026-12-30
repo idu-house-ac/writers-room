@@ -207,7 +207,61 @@ describe('find', () => {
   });
 });
 
+describe('find', () => {
+  it('takes straight and curly apostrophes and quotation marks for the same', () => {
+    const typed = ['Don’t stop. Don\'t go.', '“Hello,” she says. "Hello" again. ‘Hello’'];
+    let state = start(...typed);
+    for (const matchCase of [false, true]) {
+      const count = (query: string) => {
+        state = does(state, setSearch(state.tr, query, { matchCase, wholeWords: false }));
+        return found(state).matches.length;
+      };
+      expect(["Don't", 'Don’t', '"Hello', '“Hello', 'Hello”', "'Hello'"].map(count)).toEqual([2, 2, 2, 2, 1, 1]);
+    }
+    expect(lines(state)).toEqual(typed);
+    state = does(state, setSearch(state.tr, "don't", { matchCase: false, wholeWords: true }));
+    expect(lines(does(state, replaceAll(state, 'Never')))[0]).toBe('Never stop. Never go.');
+  });
+});
+
 describe('replace', () => {
+  it('takes capitals off when that is all that is asked for', () => {
+    const typed = ['TOMAS enters. Tomas sits. O’BRIEN waits.', 'NADIA, nadia, Nadia'];
+    let state = start(...typed);
+    const all = (query: string, replacement: string, matchCase = false) => {
+      state = does(state, setSearch(state.tr, query, { matchCase, wholeWords: false }));
+      return lines(does(state, replaceAll(state, replacement)));
+    };
+    expect(all('TOMAS', 'Tomas')).toEqual(['Tomas enters. Tomas sits. O’BRIEN waits.', typed[1]]);
+    expect(all("O'BRIEN", 'O’Brien')).toEqual(['TOMAS enters. Tomas sits. O’Brien waits.', typed[1]]);
+    // Otherwise the names in capitals would go too, where somebody only wants a capital letter at the beginning.
+    expect(all('nadia', 'Nadia')).toEqual([typed[0], 'NADIA, Nadia, Nadia']);
+    expect(all('nadia', 'Nadia', true)).toEqual([typed[0], 'NADIA, Nadia, Nadia']);
+    expect(all('TOMAS', 'Thomas')).toEqual(['THOMAS enters. Thomas sits. O’BRIEN waits.', typed[1]]);
+    state = does(state, setSearch(state.tr, 'TOMAS', { matchCase: false, wholeWords: false }));
+    expect(lines(does(state, replaceCurrent(state, 'Tomas')))).toEqual([typed[0]!.replace('TOMAS', 'Tomas'), typed[1]]);
+  });
+
+  it('leaves alone what reads like that already, and counts only what changes', () => {
+    let state = start('Nadia sits.', 'nadia, NADIA');
+    const bold = schema.marks.bold!.create();
+    state = does(state, state.tr.addMark(2, 4, bold));
+    state = does(state, setSearch(state.tr, 'nadia'));
+    const all = replaceAll(state, 'Nadia')!;
+    expect([all.steps.length, lines(does(state, all))]).toEqual([1, ['Nadia sits.', 'Nadia, NADIA']]);
+    // Not even what is bold in it.
+    expect(all.doc.child(0)).toBe(state.doc.child(0));
+    expect(replaceAll(state, 'NADIA')!.steps.length).toBe(2);
+    // One after the other it goes on all the same.
+    const changed: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      const tr = replaceCurrent(state, 'Nadia')!;
+      changed.push(tr.steps.length);
+      state = does(state, tr);
+    }
+    expect([changed, found(state).current]).toEqual([[0, 1, 0, 0], 1]);
+  });
+
   it('leaves capitals in capitals, unless capitals matter', () => {
     let state = start('TOMAS, 60s, waits for Tomas.');
     state = does(state, setSearch(state.tr, 'tomas'));
@@ -235,6 +289,13 @@ describe('replace', () => {
     expect(found(state).current).toBe(2);
     state = does(caret(state, selection.from, selection.to), aimSearch(caret(state, selection.from, selection.to)));
     expect(found(state).current).toBe(1);
+  });
+
+  it('is about the match that the caret has been put into', () => {
+    let state = start('Ann', 'Ann', 'Ann');
+    state = does(state, setSearch(state.tr, 'ann'));
+    const aimed = [6, 7, 9].map((pos) => found(does(caret(state, pos), aimSearch(caret(state, pos)))).current);
+    expect(aimed).toEqual([1, 1, 2]);
   });
 
   it('replaces one after the other', () => {

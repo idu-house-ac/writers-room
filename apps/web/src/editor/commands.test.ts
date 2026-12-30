@@ -1,12 +1,12 @@
 // Every Enter/Tab transition from the table in BRIEF.md, run on ProseMirror state without a DOM.
 // Text is kept as it was typed; capitals are only shown (see shownText in the shared package).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getSchema } from '@tiptap/core';
 import { AllSelection, EditorState, TextSelection, type Command } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
 import { baseExtensions } from './elements';
-import { backspaceAtTop, enterCommand, setElement, tabCommand, shiftTabCommand, skipClosingParen } from './commands';
+import { backspaceAtTop, backspaceInBrackets, enterCommand, sameElementCommand, selectedElement, setElement, tabCommand, tabWayPlugin, typedBracket } from './commands';
 
 const schema = getSchema(baseExtensions);
 const P = FEATURE_PROFILE;
@@ -15,13 +15,12 @@ const P = FEATURE_PROFILE;
 const TABLE: [ElementType, enter: ElementType, enterWhenEmpty: ElementType, tab: ElementType, tabWhenEmpty: ElementType][] = [
   ['sceneHeading', 'action', 'action', 'action', 'action'],
   ['action', 'action', 'action', 'character', 'character'],
-  ['character', 'dialogue', 'action', 'parenthetical', 'parenthetical'],
+  ['character', 'dialogue', 'action', 'parenthetical', 'action'],
   ['parenthetical', 'dialogue', 'dialogue', 'dialogue', 'dialogue'],
-  // Tab on an empty line goes through all elements, one after the other, instead of only there and back.
-  ['dialogue', 'action', 'action', 'parenthetical', 'transition'],
-  ['transition', 'sceneHeading', 'action', 'sceneHeading', 'shot'],
-  ['shot', 'action', 'action', 'action', 'centered'],
-  ['centered', 'action', 'action', 'action', 'sceneHeading'],
+  ['dialogue', 'action', 'action', 'parenthetical', 'parenthetical'],
+  ['transition', 'sceneHeading', 'action', 'sceneHeading', 'sceneHeading'],
+  ['shot', 'action', 'action', 'action', 'action'],
+  ['centered', 'action', 'action', 'action', 'action'],
 ];
 
 function docOf(blocks: [ElementType, string][]): PmNode {
@@ -37,7 +36,7 @@ function stateAt(blocks: [ElementType, string][], index = blocks.length - 1, off
   let pos = 0;
   for (let i = 0; i < index; i++) pos += doc.child(i).nodeSize;
   const inner = pos + 1 + (offset ?? doc.child(index).content.size);
-  return EditorState.create({ doc, selection: TextSelection.create(doc, inner) });
+  return EditorState.create({ doc, selection: TextSelection.create(doc, inner), plugins: [tabWayPlugin()] });
 }
 
 function run(state: EditorState, command: Command) {
@@ -114,50 +113,128 @@ describe('Enter inside a block splits it and keeps the element', () => {
   });
 });
 
-describe('Tab on an empty line cycles through every element', () => {
+/** What Tab (or Shift+Tab, as -1) makes of a line, pressed again and again. */
+function tabs(state: EditorState, ...steps: (1 | -1)[]) {
+  let s = state;
+  const seen = steps.map((step) => {
+    s = run(s, tabCommand(P, step)).state;
+    return elementAt(s);
+  });
+  return { seen, state: s };
+}
+const EIGHT: 1[] = [1, 1, 1, 1, 1, 1, 1, 1];
+
+describe('Tab on an empty line goes where the table says, and then to all the others', () => {
   for (const [type, , , , target] of TABLE) {
     it(`${type} → ${target}`, () => {
-      const r = run(stateAt([[type, '']]), tabCommand(P));
+      const r = run(stateAt([[type, type === 'parenthetical' ? '()' : '']], 0, type === 'parenthetical' ? 1 : 0), tabCommand(P));
       expect(r.ok).toBe(true);
       expect(r.blocks).toEqual([[target, target === 'parenthetical' ? '()' : '']]);
       expect(r.cursorOffset).toBe(target === 'parenthetical' ? 1 : 0);
     });
+    it(`${type} is reached again after all eight`, () => {
+      const { seen, state } = tabs(stateAt([[type, '']]), ...EIGHT);
+      expect([...seen].sort()).toEqual(TABLE.map(([each]) => each).sort());
+      expect(seen[7]).toBe(type);
+      expect(state.doc.firstChild!.textContent).toBe(type === 'parenthetical' ? '()' : '');
+    });
   }
-  it('visits all eight elements and comes back round', () => {
-    let s = stateAt([['action', '']]);
-    const seen: string[] = [];
-    for (let i = 0; i < 8; i++) {
-      s = run(s, tabCommand(P)).state;
-      seen.push(elementAt(s));
-    }
-    expect(seen).toEqual(['character', 'parenthetical', 'dialogue', 'transition', 'shot', 'centered', 'sceneHeading', 'action']);
-    expect(s.doc.firstChild!.textContent).toBe('');
+  it('in this order after an action and after a speech', () => {
+    expect(tabs(stateAt([['action', '']]), ...EIGHT, 1).seen).toEqual(['character', 'parenthetical', 'dialogue', 'transition', 'shot', 'centered', 'sceneHeading', 'action', 'character']);
+    expect(tabs(stateAt([['dialogue', '']]), ...EIGHT).seen).toEqual(['parenthetical', 'transition', 'shot', 'centered', 'sceneHeading', 'action', 'character', 'dialogue']);
   });
-  it('Shift+Tab cycles backwards and a blank parenthetical counts as empty', () => {
-    let s = stateAt([['parenthetical', '()']], 0, 1);
-    s = run(s, shiftTabCommand()).state;
-    expect(elementAt(s)).toBe('character');
-    expect(s.doc.firstChild!.textContent).toBe('');
-    s = run(s, shiftTabCommand()).state;
-    expect(elementAt(s)).toBe('action');
+  it('Shift+Tab goes back the way it came, and backwards when there is none', () => {
+    expect(tabs(stateAt([['dialogue', '']]), 1, 1, -1, -1).seen).toEqual(['parenthetical', 'transition', 'parenthetical', 'dialogue']);
+    expect(tabs(stateAt([['parenthetical', '()']], 0, 1), -1, -1, 1).seen).toEqual(['character', 'action', 'character']);
+  });
+  it('the way is forgotten when something else happens in between', () => {
+    const { state } = tabs(stateAt([['action', '']]), 1, 1, 1);
+    expect(elementAt(state)).toBe('dialogue');
+    const typed = state.apply(state.tr.insertText('x'));
+    const empty = typed.apply(typed.tr.delete(1, 2));
+    expect(tabs(empty, 1).seen).toEqual(['parenthetical']);
   });
 });
 
 describe('Tab at the start of a filled line changes its element', () => {
-  it('cycles the line through the formats, keeping the text', () => {
+  it('takes the line through the formats, keeping the text and the caret in front of it', () => {
     let s = stateAt([['action', 'Bob']], 0, 0);
     const seen: [string, string][] = [];
     for (let i = 0; i < 3; i++) {
       s = run(s, tabCommand(P)).state;
       seen.push([elementAt(s), s.doc.firstChild!.textContent]);
+      expect(s.selection.$from.parentOffset).toBe(0);
     }
-    expect(seen).toEqual([['character', 'Bob'], ['parenthetical', 'Bob'], ['dialogue', 'Bob']]);
-    expect(s.doc.childCount).toBe(1);
-    expect(s.selection.$from.parentOffset).toBe(0);
+    expect(seen).toEqual([['character', 'Bob'], ['parenthetical', '(Bob)'], ['dialogue', 'Bob']]);
+    expect(ids(s)).toEqual(['l0']);
+    expect(tabs(stateAt([['dialogue', 'Bob']], 0, 0), ...EIGHT).seen).toHaveLength(8);
   });
-  it('Shift+Tab at the start cycles backwards', () => {
-    const r = run(stateAt([['character', 'BOB']], 0, 0), shiftTabCommand());
-    expect(r.blocks).toEqual([['action', 'BOB']]);
+  it('Shift+Tab cycles backwards, wherever the caret is in the line', () => {
+    expect(run(stateAt([['character', 'BOB']], 0, 0), tabCommand(P, -1)).blocks).toEqual([['action', 'BOB']]);
+    expect(run(stateAt([['character', 'BOB']], 0, 2), tabCommand(P, -1))).toMatchObject({ blocks: [['action', 'BOB']], cursorOffset: 2 });
+  });
+  it('and so it does when the whole line is selected', () => {
+    const base = stateAt([['action', 'Bob'], ['action', 'x']], 0);
+    const r = run(base.apply(base.tr.setSelection(TextSelection.create(base.doc, 1, 4))), tabCommand(P));
+    expect(r.blocks).toEqual([['character', 'Bob'], ['action', 'x']]);
+    expect(r.state.selection.empty).toBe(false);
+  });
+});
+
+describe('Tab with several lines selected', () => {
+  const select = (blocks: [ElementType, string][], from: number, to: number) => {
+    const base = stateAt(blocks);
+    return base.apply(base.tr.setSelection(TextSelection.create(base.doc, from, to)));
+  };
+  it('changes all of them when they are the same, and they stay selected', () => {
+    let s = select([['action', 'ab'], ['action', 'cd'], ['action', 'ef']], 2, 7);
+    s = run(s, tabCommand(P)).state;
+    expect(shape(s)).toEqual([['character', 'ab'], ['character', 'cd'], ['action', 'ef']]);
+    s = run(s, tabCommand(P)).state;
+    expect(shape(s)).toEqual([['parenthetical', '(ab)'], ['parenthetical', '(cd)'], ['action', 'ef']]);
+    s = run(s, tabCommand(P, -1)).state;
+    expect(shape(s)).toEqual([['character', 'ab'], ['character', 'cd'], ['action', 'ef']]);
+    expect(selectedElement(s)).toBe('character');
+  });
+  it('does not count a line that is only selected up to its beginning', () => {
+    expect(run(select([['action', 'ab'], ['dialogue', 'cd']], 1, 5), tabCommand(P)).blocks).toEqual([['character', 'ab'], ['dialogue', 'cd']]);
+  });
+  it('changes nothing when they differ, says so, and does not leave the script', () => {
+    const say = vi.fn();
+    const s = select([['character', 'ab'], ['dialogue', 'cd']], 1, 7);
+    const r = run(s, tabCommand(P, 1, say));
+    expect(r.ok).toBe(true);
+    expect(r.state).toBe(s);
+    expect(say).toHaveBeenCalledOnce();
+    expect(selectedElement(s)).toBeNull();
+  });
+});
+
+describe('Tab at the end of a scene heading asks for what is missing', () => {
+  it.each([
+    ['INT', 'INT. '],
+    ['INT.', 'INT. '],
+    ['i/e', 'i/e '],
+    ['INT. KITCHEN', 'INT. KITCHEN - '],
+    ['INT. KITCHEN ', 'INT. KITCHEN - '],
+    ['INT. WELL-KNOWN BAR', 'INT. WELL-KNOWN BAR - '],
+  ])('"%s" → "%s"', (before, after) => {
+    const r = run(stateAt([['sceneHeading', before]]), tabCommand(P));
+    expect(r.blocks).toEqual([['sceneHeading', after]]);
+    expect(r.cursorOffset).toBe(after.length);
+  });
+  it.each([
+    ['INT. KITCHEN - DAY', 'INT. KITCHEN - DAY'],
+    ['INT. HOUSE - KITCHEN', 'INT. HOUSE - KITCHEN'],
+    ['MONTAGE', 'MONTAGE'],
+    ['INT. ', 'INT. '],
+    ['INT. KITCHEN - ', 'INT. KITCHEN'],
+  ])('"%s" is finished, so it goes on', (before, after) => {
+    expect(run(stateAt([['sceneHeading', before]]), tabCommand(P)).blocks).toEqual([['sceneHeading', after], ['action', '']]);
+  });
+  it('Enter always goes on, and leaves no dash behind', () => {
+    expect(run(stateAt([['sceneHeading', 'INT. KITCHEN - ']]), enterCommand(P)).blocks).toEqual([['sceneHeading', 'INT. KITCHEN'], ['action', '']]);
+    expect(run(stateAt([['sceneHeading', 'INT. KITCHEN']]), enterCommand(P)).blocks).toEqual([['sceneHeading', 'INT. KITCHEN'], ['action', '']]);
   });
 });
 
@@ -182,16 +259,103 @@ describe('element switching', () => {
   });
   it('sets the element of every selected line', () => {
     const base = stateAt([['action', 'a'], ['dialogue', 'b'], ['transition', 'c'], ['action', 'd']]);
-    const some = base.apply(base.tr.setSelection(TextSelection.create(base.doc, 1, 7)));
+    const some = base.apply(base.tr.setSelection(TextSelection.create(base.doc, 1, 8)));
     expect(run(some, setElement('shot')).blocks).toEqual([['shot', 'a'], ['shot', 'b'], ['shot', 'c'], ['action', 'd']]);
+    // Only up to its beginning is not selected.
+    const less = base.apply(base.tr.setSelection(TextSelection.create(base.doc, 1, 7)));
+    expect(run(less, setElement('shot')).blocks).toEqual([['shot', 'a'], ['shot', 'b'], ['transition', 'c'], ['action', 'd']]);
     const all = base.apply(base.tr.setSelection(new AllSelection(base.doc)));
     expect(run(all, setElement('action')).blocks.map(([element]) => element)).toEqual(['action', 'action', 'action', 'action']);
   });
-  it('typing ")" before an auto-closed bracket skips over it', () => {
-    const r = run(stateAt([['parenthetical', '(beat)']], 0, 5), skipClosingParen());
-    expect(r.ok).toBe(true);
-    expect(r.cursorOffset).toBe(6);
-    expect(run(stateAt([['parenthetical', '(beat)']], 0, 2), skipClosingParen()).ok).toBe(false);
+});
+
+describe('a parenthetical has one pair of brackets', () => {
+  it.each([
+    ['beat', '(beat)'],
+    ['(beat)', '(beat)'],
+    ['(beat', '(beat)'],
+    ['beat)', '(beat)'],
+    ['(softly) and (then)', '((softly) and (then))'],
+    ['', '()'],
+  ])('"%s" becomes "%s"', (before, after) => {
+    const r = run(stateAt([['dialogue', before]]), setElement('parenthetical'));
+    expect(r.blocks).toEqual([['parenthetical', after]]);
+    expect(r.cursorOffset).toBe(before.endsWith(')') && !before.includes('and') ? after.length : after.length - 1);
+    expect(run(r.state, setElement('dialogue')).blocks).toEqual([['dialogue', before === '(beat)' || /^\(beat$|^beat\)$/.test(before) ? 'beat' : before]]);
+  });
+  it('and nothing else is taken away', () => {
+    expect(run(stateAt([['parenthetical', '(softly) and (then)']]), setElement('dialogue')).blocks).toEqual([['dialogue', '(softly) and (then)']]);
+    expect(run(stateAt([['action', '(beat)']]), setElement('dialogue')).blocks).toEqual([['dialogue', '(beat)']]);
+  });
+  const typed = (s: EditorState, text: string) => {
+    const tr = typedBracket(s, text);
+    return tr && [s.apply(tr).doc.firstChild!.textContent, tr.selection.from - 1];
+  };
+  it('typing ")" before the one that is there skips over it, and a second "(" is not put in', () => {
+    expect(typed(stateAt([['parenthetical', '(beat)']], 0, 5), ')')).toEqual(['(beat)', 6]);
+    expect(typed(stateAt([['parenthetical', '(beat)']], 0, 2), ')')).toBeNull();
+    expect(typed(stateAt([['parenthetical', '()']], 0, 1), '(')).toEqual(['()', 1]);
+    expect(typed(stateAt([['parenthetical', '(a)']], 0, 1), '(')).toBeNull();
+    expect(typed(stateAt([['dialogue', '()']], 0, 1), '(')).toBeNull();
+  });
+  it('Backspace between new brackets takes the line away', () => {
+    const r = run(stateAt([['dialogue', 'Hello.'], ['parenthetical', '()'], ['action', 'x']], 1, 1), backspaceInBrackets());
+    expect(r.blocks).toEqual([['dialogue', 'Hello.'], ['action', 'x']]);
+    expect([r.cursorBlock, r.cursorOffset]).toEqual([0, 6]);
+    expect(run(stateAt([['parenthetical', '()']], 0, 1), backspaceInBrackets()).blocks).toEqual([['action', '']]);
+    expect(run(stateAt([['parenthetical', '(a)']], 0, 2), backspaceInBrackets()).ok).toBe(false);
+  });
+  it('Enter between new brackets makes a speech of it', () => {
+    expect(run(stateAt([['character', 'ANNA'], ['parenthetical', '()']], 1, 1), enterCommand(P)).blocks).toEqual([['character', 'ANNA'], ['dialogue', '']]);
+  });
+  it('Enter goes on in the speech that stands below already', () => {
+    const lines: [ElementType, string][] = [['parenthetical', '(beat)'], ['dialogue', 'Hello.']];
+    for (const offset of [5, 6]) {
+      const r = run(stateAt(lines, 0, offset), enterCommand(P));
+      expect(r.blocks).toEqual(lines);
+      expect([r.cursorBlock, r.cursorOffset]).toEqual([1, 0]);
+    }
+    const blank = run(stateAt([['character', 'ANNA'], ['parenthetical', '()'], ['dialogue', 'Hello.']], 1, 1), enterCommand(P));
+    expect(blank.blocks).toEqual([['character', 'ANNA'], ['dialogue', 'Hello.']]);
+    expect([blank.cursorBlock, blank.cursorOffset]).toEqual([1, 0]);
+  });
+});
+
+describe('Enter in front of a line puts an empty one above it', () => {
+  it.each<[ElementType, string, ElementType]>([
+    ['sceneHeading', 'INT. A', 'action'],
+    ['character', 'ANNA', 'action'],
+    ['transition', 'CUT TO:', 'action'],
+    ['shot', 'CLOSE ON', 'action'],
+    ['action', 'She waits.', 'action'],
+    ['dialogue', 'Hello.', 'dialogue'],
+    ['parenthetical', '(beat)', 'dialogue'],
+    ['centered', 'THE END', 'centered'],
+  ])('%s', (type, text, above) => {
+    const r = run(stateAt([['action', 'x'], [type, text]], 1, 0), enterCommand(P));
+    expect(r.blocks).toEqual([['action', 'x'], [above, ''], [type, text]]);
+    expect(ids(r.state)).toEqual(['l0', null, 'l1']);
+    expect([r.cursorBlock, r.cursorOffset]).toEqual([2, 0]);
+  });
+});
+
+describe('Enter after the end of an act', () => {
+  it.each(['FADE OUT.', 'Fade out', 'fade to black.', 'CUT TO BLACK:', 'SMASH CUT TO BLACK', 'Smash to black.'])('"%s" is a transition, and a scene follows', (text) => {
+    expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['transition', text], ['sceneHeading', '']]);
+  });
+  it.each(['FADE IN:', 'They fade out.', 'Fade out the lights'])('"%s" is not', (text) => {
+    expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['action', text], ['action', '']]);
+  });
+});
+
+describe('Shift+Enter', () => {
+  it.each(['dialogue', 'action', 'character', 'sceneHeading'] as const)('writes on in another line of the same element: %s', (type) => {
+    const r = run(stateAt([[type, 'First'], ['action', 'x']], 0), sameElementCommand(P));
+    expect(r.blocks).toEqual([[type, 'First'], [type, ''], ['action', 'x']]);
+    expect(r.cursorBlock).toBe(1);
+  });
+  it('is the same as Enter in the middle of a line', () => {
+    expect(run(stateAt([['dialogue', 'Hello there']], 0, 5), sameElementCommand(P)).blocks).toEqual([['dialogue', 'Hello'], ['dialogue', ' there']]);
   });
 });
 

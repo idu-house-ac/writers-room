@@ -16,27 +16,46 @@ describe('a line becomes a scene heading', () => {
     expect(await typed('action', `${start} a room`)).toEqual([`sceneHeading ${start} a room|`]);
   });
 
-  it('for nothing else, and only where an action was', async () => {
-    expect(await typed('action', 'INTERIOR monologue')).toEqual(['action INTERIOR monologue|']);
-    expect(await typed('action', 'He says INT. and means it')).toEqual(['action He says INT. and means it|']);
+  it.each([
+    ['INT kitchen', 'INT. kitchen'],
+    ['ext kitchen', 'ext. kitchen'],
+    ['Int/Ext car', 'Int./Ext. car'],
+    ['ext/int. car', 'ext./int. car'],
+    ['INT.KITCHEN', 'INT. KITCHEN'],
+  ])('also when "%s" lacks something, which is put in', async (text, heading) => {
+    expect(await typed('action', text)).toEqual([`sceneHeading ${heading}|`]);
+    expect(await typed('sceneHeading', text)).toEqual([`sceneHeading ${heading}|`]);
+  });
+
+  it.each(['INTERIOR monologue', 'He says INT. and means it', 'Exterior lights go on', 'Est. 1962', 'est. in Rome', 'INT.6'])('but not when it reads "%s"', async (text) => {
+    expect(await typed('action', text)).toEqual([`action ${text}|`]);
+  });
+
+  it('only where an action was, and one Backspace takes it back', async () => {
     expect(await typed('dialogue', 'INT. is short for interior')).toEqual(['dialogue INT. is short for interior|']);
+    const p = await page(['action', '']);
+    p.type('Ext ');
+    expect(p.reads).toEqual(['sceneHeading Ext. |']);
+    p.press('Backspace');
+    expect(p.reads).toEqual(['action Ext |']);
+    p.type('214 rings.');
+    expect(p.reads).toEqual(['action Ext 214 rings.|']);
   });
 });
 
 describe('a line becomes a transition', () => {
-  it.each(['CUT TO:', 'SMASH CUT TO:', "BACK TO ANNA'S ROOM, 10 YEARS AGO. DISSOLVE TO:"])('when it reads %s', async (text) => {
+  it.each(['CUT TO:', 'SMASH CUT TO:', "BACK TO ANNA'S ROOM, 10 YEARS AGO. DISSOLVE TO:", 'cut to:', 'Smash cut to:', 'Dissolve to:', 'Slow fade to:', 'Crossfade to:'])('when it reads %s', async (text) => {
     expect(await typed('action', text)).toEqual([`transition ${text}|`]);
   });
 
-  it('only in capitals, and only where an action was', async () => {
-    expect(await typed('action', 'He walked to:')).toEqual(['action He walked to:|']);
-    expect(await typed('action', 'Cut TO:')).toEqual(['action Cut TO:|']);
+  it('but not when it is a sentence, and only where an action was', async () => {
+    for (const text of ['He walked to:', 'Anna will cut to:', 'Back to:']) expect(await typed('action', text)).toEqual([`action ${text}|`]);
     expect(await typed('dialogue', 'CUT TO:')).toEqual(['dialogue CUT TO:|']);
   });
 });
 
 describe('an opening bracket', () => {
-  it('at the beginning of a line of dialogue makes it a parenthetical, and is closed', async () => {
+  it('in an empty line of dialogue makes it a parenthetical, and is closed', async () => {
     expect(await typed('dialogue', '(')).toEqual(['parenthetical (|)']);
     expect(await typed('dialogue', '(beat)')).toEqual(['parenthetical (beat)|']);
   });
@@ -44,6 +63,34 @@ describe('an opening bracket', () => {
   it('is only a bracket anywhere else', async () => {
     expect(await typed('dialogue', 'Well (he')).toEqual(['dialogue Well (he|']);
     expect(await typed('action', '(he')).toEqual(['action (he|']);
+  });
+
+  it('in front of a speech begins a line of its own above it', async () => {
+    const p = await page(['character', 'ANNA'], ['dialogue', 'Hello there.']);
+    p.goTo(1, 0);
+    p.type('(softly)');
+    expect(p.reads).toEqual(['character ANNA', 'parenthetical (softly)|', 'dialogue Hello there.']);
+    expect(p.ids[2]).toBe('l1');
+    p.press('Enter');
+    expect(p.reads).toEqual(['character ANNA', 'parenthetical (softly)', 'dialogue |Hello there.']);
+  });
+
+  it('one Backspace takes only that back', async () => {
+    const p = await page(['character', 'ANNA'], ['dialogue', 'Hello there.']);
+    p.goTo(1, 0);
+    p.type('(');
+    p.press('Backspace');
+    expect(p.reads).toEqual(['character ANNA', 'dialogue (|Hello there.']);
+    p.undo();
+    p.undo();
+    expect(p.reads.join()).toMatch(/dialogue \(?\|?Hello there\./);
+  });
+
+  it('typed by habit after the one that Tab has put there is not a second one', async () => {
+    const p = await page(['dialogue', 'Hello.']);
+    p.press('Tab');
+    p.type('(beat)');
+    expect(p.reads).toEqual(['dialogue Hello.', 'parenthetical (beat)|']);
   });
 });
 

@@ -1,10 +1,11 @@
 // Pure ProseMirror commands for Enter, Tab and element switching. They take an EditorState and work
 // without a DOM, so the transition table from BRIEF.md is unit-tested directly (see commands.test.ts).
-import { Selection, TextSelection, type Command, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model';
-import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
+import { ELEMENT_TYPES, SCENE_PREFIX, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
 import { wasAtEnd } from './sync/binding';
+import { FROM_SCRIPT } from './sync/ids';
 
 export interface BlockInfo {
   type: ElementType;
@@ -39,6 +40,24 @@ export function currentBlock(state: EditorState): BlockInfo | null {
   return $from.index(0) === $to.index(0) && $to.depth === 1 ? blockAt($from) : null;
 }
 
+/** The lines that are selected, by where they begin. Selecting up to the beginning of a line does not select that line. */
+function selectedLines({ doc, selection: { $from, $to } }: EditorState): { node: PmNode; pos: number }[] {
+  const lines: { node: PmNode; pos: number }[] = [];
+  const first = $from.depth ? $from.index(0) : 0;
+  let last = $to.depth ? $to.index(0) : doc.childCount - 1;
+  if (last > first && $to.depth && $to.parentOffset === 0) last--;
+  doc.forEach((node, pos, i) => {
+    if (i >= first && i <= last && node.type.name === LINE) lines.push({ node, pos });
+  });
+  return lines;
+}
+
+/** What the line with the caret is, or all the selected lines when they are the same. */
+export function selectedElement(state: EditorState): ElementType | null {
+  const [first, ...others] = selectedLines(state).map(({ node }) => elementOf(node));
+  return first && others.every((type) => type === first) ? first : null;
+}
+
 /** Where Enter on an EMPTY block takes it (converted in place). Action gets a fresh action line. */
 export const EMPTY_ENTER_TARGET: Record<ElementType, ElementType> = {
   sceneHeading: 'action',
@@ -51,60 +70,153 @@ export const EMPTY_ENTER_TARGET: Record<ElementType, ElementType> = {
   centered: 'action',
 };
 
+/** What an empty line is that Enter puts in front of a line with text. Nobody wants a second scene heading or cue there. */
+const LINE_ABOVE: Partial<Record<ElementType, ElementType>> = { sceneHeading: 'action', character: 'action', transition: 'action', shot: 'action', parenthetical: 'dialogue' };
+
+/** The end of an act or of the script. Enter makes a transition of it. FADE IN: stays at the left, as it is printed. */
+const ENDING = /^(?:fade out|(?:fade|(?:smash )?cut|smash) to black)\s?[.:]?$/i;
+
+/** A dash after the place, with no time of day behind it. */
+const LOOSE_DASH = /\s+[-–—]\s*$/;
+
 /** End of the block, or just before the auto-closed ")" of a parenthetical. */
 function atLogicalEnd({ type, node, offset, atEnd }: BlockInfo): boolean {
   return atEnd || (type === 'parenthetical' && node.textBetween(offset, node.content.size) === ')');
 }
 
-/** The line itself stays: only its element changes, so nobody else's place in it is lost. */
-function convertInPlace(tr: Transaction, block: BlockInfo, type: ElementType): Transaction {
-  return tr.setNodeAttribute(block.before, 'element', type);
+/** Whether these words stand in one pair of brackets, which "(softly) and (then)" do not. */
+function isBracketed(text: string): boolean {
+  if (!text.startsWith('(')) return false;
+  let open = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') open++;
+    else if (text[i] === ')' && --open === 0) return i === text.length - 1;
+  }
+  return false;
 }
 
-function insertBlockAfter(tr: Transaction, block: BlockInfo, type: ElementType, text = '', cursorOffset = text.length): Transaction {
+/**
+ * Make another element of the line at `pos`. The line itself stays, so nobody else's place in it is lost. A parenthetical
+ * has one pair of brackets, whatever it is made from, and takes them away again.
+ */
+function convert(tr: Transaction, pos: number, to: ElementType): void {
+  const node = tr.doc.nodeAt(pos)!;
+  const from = elementOf(node);
+  if (from === to) return;
+  const text = node.textContent;
+  const [start, end] = [pos + 1, pos + 1 + node.content.size];
+  tr.setNodeAttribute(pos, 'element', to);
+  if (to === 'parenthetical' && !isBracketed(text)) {
+    if (!text.endsWith(')') || text.includes('(')) tr.insertText(')', end);
+    if (!text.startsWith('(') || text.includes(')')) tr.insertText('(', start);
+  }
+  if (from === 'parenthetical' && isBracketed(text)) tr.delete(end - 1, end).delete(start, start + 1);
+}
+
+/** The same for what is selected, which is what is selected afterwards. */
+function convertLines(tr: Transaction, lines: readonly { pos: number }[], to: ElementType): Transaction {
+  const { selection } = tr;
+  const steps = tr.steps.length;
+  // From the last to the first, so that the places of the others stay what they are.
+  for (const { pos } of [...lines].reverse()) convert(tr, pos, to);
+  if (!(selection instanceof TextSelection)) return tr;
+  const moved = tr.mapping.slice(steps);
+  const { empty, from, to: until, anchor, head } = selection;
+  if (empty) {
+    const caret = tr.doc.resolve(moved.map(from, -1));
+    return tr.setSelection(TextSelection.create(tr.doc, caret.pos + (caret.parent.textContent === '()' ? 1 - caret.parentOffset : 0)));
+  }
+  const [first, last] = [moved.map(from, -1), moved.map(until, 1)];
+  return tr.setSelection(anchor < head ? TextSelection.create(tr.doc, first, last) : TextSelection.create(tr.doc, last, first));
+}
+
+/** A new line at `pos`, between two others. A parenthetical comes with its brackets, and the caret between them. */
+function insertLine(tr: Transaction, pos: number, type: ElementType): Transaction {
   const { schema } = tr.doc.type;
-  tr.insert(block.after, schema.nodes[LINE]!.create({ element: type }, text ? schema.text(text) : null));
-  return tr.setSelection(TextSelection.create(tr.doc, block.after + 1 + cursorOffset));
+  const inBrackets = type === 'parenthetical';
+  tr.insert(pos, schema.nodes[LINE]!.create({ element: type }, inBrackets ? schema.text('()') : null));
+  return tr.setSelection(TextSelection.create(tr.doc, pos + (inBrackets ? 2 : 1)));
+}
+
+/** Take a line out. The caret goes to the end of the line above. */
+function removeLine(tr: Transaction, { before, after }: BlockInfo): Transaction {
+  return tr.delete(before, after).setSelection(Selection.near(tr.doc.resolve(before), -1));
 }
 
 /** Change the current line, or all selected ones, to another element. */
 export function setElement(type: ElementType): Command {
   return (state, dispatch) => {
-    const { $from, $to } = state.selection;
-    const { tr } = state;
-    state.doc.nodesBetween($from.depth ? $from.before(1) : 0, $to.depth ? $to.after(1) : state.doc.content.size, (node, pos) => {
-      if (node.type.name === LINE && elementOf(node) !== type) tr.setNodeAttribute(pos, 'element', type);
-      return false;
-    });
-    dispatch?.(tr.scrollIntoView());
+    dispatch?.(convertLines(state.tr, selectedLines(state), type).scrollIntoView());
     return true;
   };
+}
+
+/** What is selected goes first, as in every other editor. */
+function withoutSelected({ tr }: EditorState): { tr: Transaction; block: BlockInfo | null } {
+  if (!tr.selection.empty) tr.deleteSelection();
+  if (!tr.selection.$from.depth) tr.setSelection(Selection.atStart(tr.doc));
+  return { tr, block: blockAt(tr.selection.$from) };
+}
+
+/** The speech right below a parenthetical, where one goes on after it. */
+function speechBelow(tr: Transaction, { type, after }: BlockInfo): number | null {
+  const next = type === 'parenthetical' ? tr.doc.nodeAt(after) : null;
+  return next && elementOf(next) === 'dialogue' ? after + 1 : null;
 }
 
 /**
  * Enter:
  *  - empty block: convert it in place (EMPTY_ENTER_TARGET), or add a new action line after an action
  *  - cursor at the end, or where that was before a colleague wrote on: new block of the element's `enterTo` type
+ *  - cursor in front of the text: an empty line above; the line with the text stays what it is
  *  - cursor inside: split; the second half keeps the element type
- * Selected text goes first, as in every other editor.
  */
 export function enterCommand(profile: FormatProfile): Command {
   return (state, dispatch) => {
-    const { tr } = state;
-    if (!tr.selection.empty) tr.deleteSelection();
-    if (!tr.selection.$from.depth) tr.setSelection(Selection.atStart(tr.doc));
-    const block = blockAt(tr.selection.$from);
+    const { tr, block } = withoutSelected(state);
     if (!block) return false;
-    if (block.empty) {
+    const below = speechBelow(tr, block);
+    if (isBlank(block)) {
       const target = EMPTY_ENTER_TARGET[block.type];
-      if (target !== block.type) convertInPlace(tr, block, target);
-      else insertBlockAfter(tr, block, target);
+      if (below !== null) tr.setSelection(TextSelection.create(tr.doc, below)).delete(block.before, block.after);
+      else if (target !== block.type) convertLines(tr, [{ pos: block.before }], target);
+      else insertLine(tr, block.after, target);
     } else if (atLogicalEnd(block) || wasAtEnd(state)) {
-      insertBlockAfter(tr, block, profile.elements[block.type].enterTo);
+      if (below !== null) tr.setSelection(TextSelection.create(tr.doc, below));
+      else moveOn(tr, block, (type) => profile.elements[type].enterTo);
+    } else if (block.offset === 0) {
+      tr.insert(block.before, block.node.type.create({ element: LINE_ABOVE[block.type] ?? block.type }));
     } else {
       tr.split(tr.selection.from);
     }
     dispatch?.(tr.scrollIntoView());
+    return true;
+  };
+}
+
+/** Go on in a new line below a finished one. */
+function moveOn(tr: Transaction, block: BlockInfo, next: (type: ElementType) => ElementType): void {
+  const text = block.node.textContent;
+  let { type, after } = block;
+  if (type === 'action' && ENDING.test(text)) convert(tr, block.before, (type = 'transition'));
+  const dash = type === 'sceneHeading' && block.atEnd ? LOOSE_DASH.exec(text) : null;
+  if (dash) {
+    tr.delete(after - 1 - dash[0].length, after - 1);
+    after -= dash[0].length;
+  }
+  insertLine(tr, after, next(type));
+}
+
+/**
+ * Shift+Enter: another line of the same element. In a speech there is no space between the two, so this is how verses and
+ * lists are written. In the middle of a line it is the same as Enter.
+ */
+export function sameElementCommand(profile: FormatProfile): Command {
+  return (state, dispatch, view) => {
+    const { tr, block } = withoutSelected(state);
+    if (!block) return false;
+    if (!block.empty && !atLogicalEnd(block) && !wasAtEnd(state)) return enterCommand(profile)(state, dispatch, view);
+    dispatch?.(insertLine(tr, block.after, block.type).scrollIntoView());
     return true;
   };
 }
@@ -114,68 +226,106 @@ export function isBlank(info: BlockInfo): boolean {
   return info.empty || (info.type === 'parenthetical' && info.node.textContent === '()');
 }
 
-/** Next element in the Mod+1..8 order (wrapping), used when cycling an empty line with Tab. */
+/** The element beside this one in the Mod+1..8 order (wrapping). */
 export function cycleElement(type: ElementType, step: 1 | -1): ElementType {
   const i = ELEMENT_TYPES.indexOf(type);
   return ELEMENT_TYPES[(i + step + ELEMENT_TYPES.length) % ELEMENT_TYPES.length]!;
 }
 
-/** Convert an empty block to another element; parentheticals get their brackets, cursor between. */
-function convertEmpty(tr: Transaction, block: BlockInfo, target: ElementType): Transaction {
-  const start = block.before + 1;
-  if (!block.empty) tr.delete(start, block.after - 1); // drop "()" of a blank parenthetical
-  convertInPlace(tr, block, target);
-  if (target === 'parenthetical') tr.insertText('()', start);
-  return tr.setSelection(TextSelection.create(tr.doc, target === 'parenthetical' ? start + 1 : start));
+/** What a line has been while Tab was pressed again and again, and what it is now. */
+interface TabWay {
+  seen: readonly ElementType[];
+  at: number;
+}
+
+export const tabWayKey = new PluginKey<TabWay | null>('tab-way');
+
+/** Remembers where Tab has been with a line until something else happens. */
+export function tabWayPlugin(): Plugin<TabWay | null> {
+  return new Plugin<TabWay | null>({
+    key: tabWayKey,
+    state: {
+      init: () => null,
+      apply(tr, way) {
+        const next = tr.getMeta(tabWayKey) as TabWay | undefined;
+        if (next) return next;
+        return (tr.docChanged || tr.selectionSet) && !tr.getMeta(FROM_SCRIPT) ? null : way;
+      },
+    },
+  });
+}
+
+/** Tab goes where it is most often wanted first, and then through all the others, so that every element can be reached. Shift+Tab goes back. */
+function onward(state: EditorState, type: ElementType, step: 1 | -1, first: ElementType): TabWay {
+  const way = tabWayKey.getState(state);
+  const { seen, at } = way?.seen[way.at] === type ? way : { seen: [type], at: 0 };
+  const to = at + step;
+  if (seen[to]) return { seen, at: to };
+  if (seen.length === ELEMENT_TYPES.length) return { seen, at: step > 0 ? 0 : seen.length - 1 };
+  let next = step > 0 && seen.length === 1 ? first : cycleElement(type, step);
+  while (seen.includes(next)) next = cycleElement(next, step);
+  return step > 0 ? { seen: [...seen, next], at: to } : { seen: [next, ...seen], at: 0 };
+}
+
+/** What is still missing of a scene heading that ends at the caret, or null when Tab goes on to the next line. */
+function restOfHeading(text: string): string | null {
+  const prefix = SCENE_PREFIX.exec(text);
+  if (!prefix) return null;
+  const place = text.slice(prefix[0].length);
+  if (!place) return /\s$/.test(text) ? null : /\.$|i\/e$/i.test(text) ? ' ' : '. ';
+  return /\s[-–—](\s|$)/.test(place) ? null : place.endsWith(' ') ? '- ' : ' - ';
 }
 
 /**
- * Tab:
- *  - empty line: cycle to the next element in Mod+1..8 order (Shift+Tab cycles back)
- *  - cursor at the start of a filled line: cycle that line's element (the text moves to the next format)
- *  - cursor elsewhere in a filled line: new block after it of the element's `tabTo` type; a filled
- *    character cue gets a parenthetical
- *  - a new parenthetical comes with its brackets, cursor between them
+ * Tab, and with `step` -1 Shift+Tab:
+ *  - an empty line, a line with the cursor in front of it, or selected lines of the same kind: the next element (see `onward`)
+ *  - cursor at the end of a scene heading that lacks something: the dash in front of the time of day
+ *  - cursor elsewhere in a filled line: new block after it of the element's `tabTo` type; a filled character cue gets a
+ *    parenthetical. Shift+Tab makes the line itself the element before.
+ * `onMixed`: told when the selected lines are different elements, and nothing is changed.
  */
-export function tabCommand(profile: FormatProfile): Command {
+export function tabCommand(profile: FormatProfile, step: 1 | -1 = 1, onMixed?: () => void): Command {
   return (state, dispatch) => {
-    const block = currentBlock(state);
-    if (!block) return false;
+    const { selection } = state;
+    const lines = selectedLines(state);
+    const type = selectedElement(state);
+    if (!type) {
+      if (dispatch) onMixed?.();
+      return true;
+    }
     const { tr } = state;
-    if (isBlank(block)) {
-      convertEmpty(tr, block, cycleElement(block.type, 1));
-    } else if (block.offset === 0 && state.selection.empty) {
-      convertInPlace(tr, block, cycleElement(block.type, 1));
+    const block = currentBlock(state);
+    const text = block?.node.textContent ?? '';
+    if (!block || isBlank(block) || step < 0 || (block.offset === 0 && (selection.empty || selection.$to.parentOffset === text.length))) {
+      const way = onward(state, type, step, profile.elements[type].tabTo);
+      convertLines(tr, lines, way.seen[way.at]!).setMeta(tabWayKey, way);
     } else {
-      const target: ElementType = block.type === 'character' ? 'parenthetical' : profile.elements[block.type].tabTo;
-      if (target === 'parenthetical') insertBlockAfter(tr, block, target, '()', 1);
-      else insertBlockAfter(tr, block, target);
+      const more = type === 'sceneHeading' && block.atEnd && selection.empty ? restOfHeading(text) : null;
+      if (more) tr.insertText(more);
+      else moveOn(tr, block, (kind) => (kind === 'character' ? 'parenthetical' : profile.elements[kind].tabTo));
     }
     dispatch?.(tr.scrollIntoView());
     return true;
   };
 }
 
-/** Shift+Tab: an empty line cycles backwards; a filled line steps its element back one place. */
-export function shiftTabCommand(): Command {
-  return (state, dispatch) => {
-    const block = currentBlock(state);
-    if (!block) return false;
-    const target = cycleElement(block.type, -1);
-    const tr = isBlank(block) ? convertEmpty(state.tr, block, target) : convertInPlace(state.tr, block, target);
-    dispatch?.(tr.scrollIntoView());
-    return true;
-  };
+/** Typing ")" just before an existing ")" skips over it, and "(" right after the one that is there already does nothing: a parenthetical comes with both. */
+export function typedBracket(state: EditorState, text: string): Transaction | null {
+  const block = currentBlock(state);
+  if (!block || block.type !== 'parenthetical' || !state.selection.empty) return null;
+  const { $from } = state.selection;
+  if (text === '(') return block.node.textContent === '()' && block.offset === 1 ? state.tr : null;
+  if (text !== ')' || !$from.nodeAfter?.text?.startsWith(')')) return null;
+  return state.tr.setSelection(TextSelection.create(state.doc, $from.pos + 1));
 }
 
-/** Typing ")" just before an existing ")" skips over it (parentheticals are auto-closed). */
-export function skipClosingParen(): Command {
+/** Backspace between the brackets of a new parenthetical takes the whole line away. */
+export function backspaceInBrackets(): Command {
   return (state, dispatch) => {
     const block = currentBlock(state);
-    if (!block || block.type !== 'parenthetical' || !state.selection.empty) return false;
-    const { $from } = state.selection;
-    if (!$from.nodeAfter?.text?.startsWith(')')) return false;
-    dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, $from.pos + 1)));
+    if (!block || !state.selection.empty || block.empty || !isBlank(block) || block.offset !== 1) return false;
+    const { tr } = state;
+    dispatch?.((state.doc.childCount > 1 ? removeLine(tr, block) : convertLines(tr, [{ pos: block.before }], 'action')).scrollIntoView());
     return true;
   };
 }
@@ -185,7 +335,7 @@ export function backspaceAtTop(): Command {
   return (state, dispatch) => {
     const block = currentBlock(state);
     if (!block || !state.selection.empty || state.selection.from !== 1) return false;
-    if (block.empty && block.type !== 'action') dispatch?.(convertInPlace(state.tr, block, 'action'));
+    if (block.empty && block.type !== 'action') dispatch?.(convertLines(state.tr, [{ pos: block.before }], 'action'));
     return true;
   };
 }

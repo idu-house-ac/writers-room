@@ -6,6 +6,7 @@ import type { EditorView } from '@tiptap/pm/view';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
 import { autocompleteKey, autocompletePlugin } from './autocomplete';
 import { baseExtensions } from './elements';
+import { FROM_SCRIPT } from './sync/ids';
 
 const schema = getSchema(baseExtensions);
 const SCRIPT: [ElementType, string][] = [
@@ -15,6 +16,8 @@ const SCRIPT: [ElementType, string][] = [
   ['sceneHeading', 'ext. kiosk - day'],
   ['character', 'Marcus'],
   ['dialogue', 'Yes.'],
+  ['character', 'Marc'],
+  ['sceneHeading', 'int. kitchen - later that night'],
 ];
 
 /** The script above with one more line, in which somebody is typing. */
@@ -34,26 +37,50 @@ function typing(element: ElementType, text: string) {
     view,
     step,
     type,
-    key: (key: string) => Boolean(plugin.props.handleKeyDown!.call(plugin, view as unknown as EditorView, { key } as KeyboardEvent)),
+    key: (key: string, more = {}) => Boolean(plugin.props.handleKeyDown!.call(plugin, view as unknown as EditorView, { key, ...more } as KeyboardEvent)),
     offered: () => autocompleteKey.getState(view.state)!.items.map(({ label }) => label),
-    picked: () => autocompleteKey.getState(view.state)!.index,
+    /** What Enter would put in. */
+    picked: () => {
+      const { items, index } = autocompleteKey.getState(view.state)!;
+      return items[index]?.label ?? null;
+    },
     lines: () => view.state.doc.children.slice(SCRIPT.length).map((line) => [line.attrs.element as string, line.textContent]),
   };
 }
 
 describe('what is offered', () => {
-  it.each<[ElementType, string, string[]]>([
-    ['character', 'mar', ['MARTA', 'MARCUS']],
-    ['character', 'Marc', ['MARCUS']],
-    ['character', 'marcus', []],
-    ['character', '', []],
-    ['character', 'Marta (v', ['(V.O.)']],
-    ['sceneHeading', 'i', ['INT. ', 'INT./EXT. ', 'I/E ']],
-    ['sceneHeading', 'int. ki', ['KITCHEN', 'KIOSK']],
-    ['sceneHeading', 'int. kitchen - n', ['NIGHT']],
-    ['action', 'mar', []],
-  ])('in a line of the kind %s after "%s"', (element, text, labels) => {
-    expect(typing(element, text).offered().sort()).toEqual([...labels].sort());
+  it.each<[ElementType, string, string[], string | null]>([
+    // What is known and what is only the beginning of it.
+    ['character', 'mar', ['MARC', 'MARCUS', 'MARTA', 'MAR'], 'MARC'],
+    ['character', 'mart', ['MARTA', 'MART'], 'MARTA'],
+    // A name that is known stays what it is.
+    ['character', 'marc', ['MARC', 'MARCUS'], 'MARC'],
+    ['character', 'marcus', [], null],
+    ['character', 'Zoe', [], null],
+    ['character', '', [], null],
+    ['character', 'Marta (v', ['(V.O.)'], '(V.O.)'],
+    ['character', 'Marta (V.O.)', [], null],
+    ['sceneHeading', 'i', ['INT. ', 'INT./EXT. ', 'I/E '], 'INT. '],
+    ['sceneHeading', 'int. ki', ['KITCHEN', 'KIOSK', 'KI'], 'KITCHEN'],
+    // Nothing is picked before something is typed.
+    ['sceneHeading', 'int. ', ['KITCHEN', 'KIOSK'], null],
+    ['sceneHeading', 'int. kitchen', [], null],
+    ['sceneHeading', 'int. kitchen - n', ['NIGHT', 'N'], 'NIGHT'],
+    ['sceneHeading', 'int. kitchen - same', ['SAME', 'SAME TIME'], 'SAME'],
+    ['sceneHeading', 'int. kitchen - lat', ['LATER THAT NIGHT', 'LATER', 'LAT'], 'LATER THAT NIGHT'],
+    ['action', 'mar', [], null],
+  ])('in a line of the kind %s after "%s"', (element, text, labels, picked) => {
+    const t = typing(element, text);
+    expect(t.offered()).toEqual(labels);
+    expect(t.picked()).toBe(picked);
+  });
+
+  it('all times of day after a dash, with none picked', () => {
+    const t = typing('sceneHeading', 'int. kitchen - ');
+    expect(t.offered().slice(0, 4)).toEqual(['NIGHT', 'DAY', 'LATER THAT NIGHT', 'CONTINUOUS']);
+    expect(t.picked()).toBeNull();
+    expect(t.key('Enter')).toBe(false);
+    expect(t.key('Tab')).toBe(false);
   });
 
   it('is hidden by Escape until something else is typed', () => {
@@ -61,36 +88,89 @@ describe('what is offered', () => {
     expect(t.key('Escape')).toBe(true);
     expect(t.offered()).toEqual([]);
     expect(t.key('Enter')).toBe(false);
+    expect(t.key('Escape')).toBe(false);
     t.type('c');
-    expect(t.offered()).toEqual(['MARCUS']);
+    expect(t.offered()).toEqual(['MARC', 'MARCUS']);
+  });
+
+  it('only while somebody types here: not for a click, not for a colleague, not for Undo', () => {
+    const t = typing('character', 'mar');
+    const at = (pos: number) => t.view.state.tr.setSelection(TextSelection.create(t.view.state.doc, pos));
+    const end = t.view.state.selection.from;
+    t.view.dispatch(at(end - 1));
+    expect(t.offered()).toEqual([]);
+    t.view.dispatch(at(end));
+    expect(t.offered()).toEqual([]);
+    t.view.dispatch(t.view.state.tr.insertText('c').setMeta(FROM_SCRIPT, true));
+    expect(t.offered()).toEqual([]);
+  });
+
+  it('after a letter is taken back, too', () => {
+    const t = typing('character', 'marta');
+    expect(t.offered()).toEqual([]);
+    const { from } = t.view.state.selection;
+    t.view.dispatch(t.view.state.tr.delete(from - 1, from));
+    expect(t.offered()).toEqual(['MARTA', 'MART']);
   });
 });
 
 describe('picking', () => {
   it('stays on what was picked when a colleague writes in another line', () => {
     const t = typing('character', 'mar');
-    const second = t.offered()[1];
+    const all = t.offered();
     t.key('ArrowDown');
-    expect(t.picked()).toBe(1);
-    t.view.dispatch(t.view.state.tr.insertText('x', 1));
-    expect([t.offered()[t.picked()], t.picked()]).toEqual([second, 1]);
+    expect(t.picked()).toBe(all[1]);
+    // This would put another name first.
+    t.view.dispatch(t.view.state.tr.insertText('x', 1).setMeta(FROM_SCRIPT, true));
+    expect([t.offered(), t.picked()]).toEqual([all, all[1]]);
+    t.key('ArrowUp');
+    t.key('ArrowUp');
+    expect(t.picked()).toBe('MAR');
     t.key('ArrowDown');
-    expect(t.picked()).toBe(0);
+    expect(t.picked()).toBe(all[0]);
   });
 
   it('puts in what was picked, as steps of their own for Undo', () => {
-    const t = typing('character', 'marc');
+    const t = typing('character', 'mart');
     expect(t.key('Enter')).toBe(true);
-    expect(t.lines()).toEqual([['character', 'MARCUS'], ['dialogue', '']]);
+    expect(t.lines()).toEqual([['character', 'MARTA'], ['dialogue', '']]);
     expect(t.step).toHaveBeenCalledTimes(2);
   });
 
-  it('replaces only what belongs to the place or the time of day', () => {
-    const t = typing('sceneHeading', 'int. kio');
+  it('leaves what was typed when it is a name, or when that is what was picked', () => {
+    const t = typing('character', 'Marc');
+    expect(t.key('Enter')).toBe(false);
+    expect(t.lines()).toEqual([['character', 'Marc']]);
+    const other = typing('character', 'Mart');
+    other.key('ArrowUp');
+    expect(other.key('Tab')).toBe(false);
+    expect(other.lines()).toEqual([['character', 'Mart']]);
+    expect(other.offered()).toEqual([]);
+  });
+
+  it('goes on in a scene heading until the time of day is there', () => {
+    const t = typing('sceneHeading', 'i');
+    t.key('Enter');
+    expect(t.lines()).toEqual([['sceneHeading', 'INT. ']]);
+    expect([t.offered(), t.picked()]).toEqual([['KITCHEN', 'KIOSK'], null]);
+    t.type('kio');
     t.key('Tab');
-    expect(t.lines()[0]).toEqual(['sceneHeading', 'int. KIOSK']);
+    expect(t.lines()).toEqual([['sceneHeading', 'INT. KIOSK - ']]);
+    expect(t.picked()).toBeNull();
+    t.type('ni');
+    t.key('Enter');
+    expect(t.lines()).toEqual([['sceneHeading', 'INT. KIOSK - NIGHT'], ['action', '']]);
+  });
+
+  it('replaces only what belongs to the time of day', () => {
     const time = typing('sceneHeading', 'int. straße - ni');
     time.key('Enter');
     expect(time.lines()).toEqual([['sceneHeading', 'int. straße - NIGHT'], ['action', '']]);
+  });
+
+  it('leaves keys with Shift, Ctrl and the like alone', () => {
+    const t = typing('character', 'mart');
+    for (const more of [{ shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) expect(t.key('Tab', more)).toBe(false);
+    expect(t.lines()).toEqual([['character', 'mart']]);
   });
 });

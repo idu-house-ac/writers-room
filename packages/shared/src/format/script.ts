@@ -11,13 +11,17 @@ export interface SceneInfo {
 export function extractScenes(blocks: ScriptBlock[]): SceneInfo[] {
   const scenes: SceneInfo[] = [];
   blocks.forEach((b, i) => {
-    if (b.type === 'sceneHeading') scenes.push({ block: i, number: scenes.length + 1, heading: b.text.toUpperCase() });
+    // An empty heading is a line that somebody is about to write in, not a scene.
+    if (b.type === 'sceneHeading' && b.text.trim()) scenes.push({ block: i, number: scenes.length + 1, heading: b.text.toUpperCase() });
   });
   return scenes;
 }
 
-export const SCENE_PREFIX = /^(INT\.?\/EXT\.?|EXT\.?\/INT\.?|INT\.|EXT\.|I\/E\.?|EST\.)\s*/i;
-export const TIMES_OF_DAY = ['DAY', 'NIGHT', 'CONTINUOUS', 'LATER', 'MORNING', 'EVENING', 'AFTERNOON', 'DAWN', 'DUSK', 'SAME TIME', 'MOMENTS LATER'];
+/** What a scene heading begins with, with or without the dots, but not the beginning of a word such as "INTERIOR". */
+export const SCENE_PREFIX = /^((?:INT\.?\s?\/\s?EXT|EXT\.?\s?\/\s?INT|I\/E|INT|EXT|EST)(?:\.|(?![\p{L}\p{N}])))\s*/iu;
+/** What stands between the parts of a heading. */
+const HEADING_DASH = /\s+[-–—]\s+/;
+export const TIMES_OF_DAY = ['DAY', 'NIGHT', 'CONTINUOUS', 'LATER', 'MORNING', 'EVENING', 'AFTERNOON', 'DAWN', 'DUSK', 'SAME', 'SAME TIME', 'MOMENTS LATER'];
 export const EXTENSIONS = ["(V.O.)", "(O.S.)", "(O.C.)", "(CONT'D)"];
 
 export interface ParsedHeading {
@@ -31,7 +35,7 @@ export function parseSceneHeading(text: string): ParsedHeading {
   const m = text.match(SCENE_PREFIX);
   const prefix = m ? m[1]!.toUpperCase() : '';
   const rest = m ? text.slice(m[0].length) : text;
-  const parts = rest.split(/\s+[-–—]\s+/);
+  const parts = rest.split(HEADING_DASH);
   const location = (parts[0] ?? '').trim();
   const time = parts.length > 1 ? parts[parts.length - 1]!.trim() : '';
   return { prefix, location, time };
@@ -63,6 +67,17 @@ export function extractLocations(blocks: ScriptBlock[]): { location: string; sce
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts.entries()].map(([location, scenes]) => ({ location, scenes })).sort((a, b) => b.scenes - a.scenes || a.location.localeCompare(b.location));
+}
+
+/** What the headings of this script end with, the most frequent first, and then the other times of day that are usual. */
+export function extractTimes(blocks: ScriptBlock[]): string[] {
+  const counts = new Map<string, number>();
+  for (const b of blocks) {
+    const time = b.type === 'sceneHeading' && parseSceneHeading(b.text).time.toUpperCase();
+    if (time) counts.set(time, (counts.get(time) ?? 0) + 1);
+  }
+  const used = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([time]) => time);
+  return [...used, ...TIMES_OF_DAY.filter((time) => !counts.has(time))];
 }
 
 /** Plain-text rendering of a script, one block per paragraph. Used by tests and the text export (M6). */

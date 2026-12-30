@@ -54,6 +54,15 @@ export async function page(...lines: [ElementType, string][]) {
         if (!view.someProp('handleTextInput', (f) => f(view, from, to, char, insert))) view.dispatch(insert());
       }
     },
+    /** Put the caret into a line, as with a click. */
+    goTo(line: number, offset: number) {
+      let pos = 0;
+      for (let i = 0; i < line; i++) pos += view.state.doc.child(i).nodeSize;
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos + 1 + offset)));
+    },
+    get ids() {
+      return script.lines.map(({ id }) => id);
+    },
     pause: () => void (now += 1000),
     undo: () => undo.undo(view.state),
     redo: () => undo.redo(view.state),

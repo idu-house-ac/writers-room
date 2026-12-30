@@ -80,9 +80,12 @@
 .search-match { background: rgba(224, 176, 74, 0.35); border-radius: 2px; }
 .search-current { background: var(--accent); color: var(--accent-ink); }
 
-.autocomplete { position: fixed; z-index: 60; min-width: 180px; max-width: 260px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px; box-shadow: var(--shadow); font-family: var(--font-mono); font-size: 12.5px; }
-.ac-item { padding: 6px 10px; border-radius: 5px; cursor: pointer; color: var(--text); }
-.ac-item.active, .ac-item:hover { background: var(--accent); color: var(--accent-ink); }
+.autocomplete { position: fixed; z-index: 60; min-width: 180px; max-width: 320px; max-height: 270px; overflow-y: auto; overscroll-behavior: contain; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px; box-shadow: var(--shadow); font-family: var(--font-mono); font-size: 12.5px; }
+.ac-item { display: flex; justify-content: space-between; gap: 16px; padding: 6px 10px; border-radius: 5px; cursor: pointer; color: var(--text); overflow-wrap: anywhere; }
+.ac-item .note { flex: none; color: var(--muted); font-family: var(--font-ui); }
+.ac-item:hover { background: var(--surface-3); }
+.ac-item[aria-selected=true] { background: var(--accent); color: var(--accent-ink); }
+.ac-item[aria-selected=true] .note { color: inherit; }
 
 .statusbar { display: flex; align-items: center; gap: 16px; padding: 5px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: 12.5px; color: var(--muted); }
 .statusbar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; }

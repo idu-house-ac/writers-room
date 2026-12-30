@@ -1,136 +1,142 @@
-// Autocomplete from the script itself: character names on character lines, locations and times of
-// day on scene headings, extensions after "NAME (". Enter accepts and moves on; Tab accepts; Esc hides.
-import { Plugin, PluginKey, type Command, type EditorState } from '@tiptap/pm/state';
+// Autocomplete from the script itself: character names on character lines, places and times of day on scene
+// headings, extensions after "NAME (". It opens because of what this person types and never puts in something
+// that they have not begun or picked.
+import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
-import { EXTENSIONS, extractCharacters, extractLocations, TIMES_OF_DAY, type FormatProfile } from '@writers-room/shared';
+import { EXTENSIONS, extractCharacters, extractLocations, extractTimes, SCENE_PREFIX, type FormatProfile } from '@writers-room/shared';
 import { docBlocks } from './blocks';
 import { currentBlock, enterCommand, tabCommand } from './commands';
+import { FROM_SCRIPT } from './sync/ids';
 
 export interface Suggestion {
   label: string;
   /** Replace the block text from this offset to the cursor with `label`. */
   replaceFrom: number;
+  /** What this is the beginning of: after a place comes a time of day, and after INT. a place. */
+  part: 'prefix' | 'place' | 'time' | 'name' | 'extension';
+  /** This is what stands there already: a name that is known, or the words as they were typed. */
+  typed: boolean;
 }
 
 export interface AutocompleteState {
-  items: Suggestion[];
+  items: readonly Suggestion[];
+  /** Which one is picked; -1 for none. */
   index: number;
-  /** Block text the user dismissed suggestions for; shown again once it changes. */
-  dismissed: string | null;
 }
 
 export const autocompleteKey = new PluginKey<AutocompleteState>('autocomplete');
 
 const PREFIXES = ['INT. ', 'EXT. ', 'INT./EXT. ', 'I/E '];
-const MAX = 6;
+const MAX = 20;
+const CLOSED: AutocompleteState = { items: [], index: -1 };
 
-function suggestionsFor(state: EditorState): Suggestion[] {
-  if (!state.selection.empty) return [];
-  const info = currentBlock(state);
-  if (!info || !info.atEnd) return [];
+/** What is known that begins with these words. What is known itself comes first, and what is not known comes last, as it was typed. */
+function matching(known: readonly string[], text: string, replaceFrom: number, part: Suggestion['part']): AutocompleteState {
+  const words = text.toUpperCase();
+  const item = (label: string, typed: boolean): Suggestion => ({ label, replaceFrom, part, typed });
+  const longer = known.filter((label) => label.startsWith(words) && label !== words).slice(0, MAX);
+  if (!longer.length) return CLOSED;
+  const items = longer.map((label) => item(label, false));
+  if (!words) return { items, index: -1 };
+  if (known.includes(words)) items.unshift(item(words, true));
+  else if (part !== 'prefix' && part !== 'extension') items.push(item(words, true));
+  return { items, index: 0 };
+}
+
+function suggestionsFor(state: EditorState): AutocompleteState {
+  const info = state.selection.empty ? currentBlock(state) : null;
+  if (!info?.atEnd || info.empty) return CLOSED;
   const text = info.node.textContent;
-  const { blocks } = docBlocks(state.doc);
+  // The line that is being written is not known yet.
+  const here = state.selection.$from.index(0);
+  const blocks = docBlocks(state.doc).blocks.filter((_, i) => i !== here);
 
   if (info.type === 'character') {
     const paren = text.lastIndexOf('(');
-    if (paren >= 0) {
-      const typed = text.slice(paren).toUpperCase();
-      return EXTENSIONS.filter((e) => e.startsWith(typed) && e !== typed).map((label) => ({ label, replaceFrom: paren }));
-    }
-    const typed = text.toUpperCase();
-    if (!typed) return []; // an empty cue stays quiet so Tab can cycle elements
-    return extractCharacters(blocks)
-      .map((c) => c.name)
-      .filter((name) => name.startsWith(typed) && name !== typed)
-      .slice(0, MAX)
-      .map((label) => ({ label, replaceFrom: 0 }));
+    if (paren >= 0) return matching(EXTENSIONS, text.slice(paren), paren, 'extension');
+    return matching(extractCharacters(blocks).map(({ name }) => name), text, 0, 'name');
   }
 
   if (info.type === 'sceneHeading') {
     // Places are counted in the text as it was typed; capitals can be longer.
-    const m = text.match(/^((?:INT\.\/EXT\.|EXT\.\/INT\.|INT\.|EXT\.|I\/E\.?|EST\.)\s+)(.*)$/i);
-    if (!m) {
-      const upper = text.toUpperCase();
-      if (!upper) return [];
-      return PREFIXES.filter((p) => p.startsWith(upper) && p !== upper).map((label) => ({ label, replaceFrom: 0 }));
-    }
-    const [, prefix, rest] = m as unknown as [string, string, string];
+    const prefix = SCENE_PREFIX.exec(text)?.[0];
+    if (!prefix || !/\s$/.test(prefix)) return matching(PREFIXES, text, 0, 'prefix');
+    const rest = text.slice(prefix.length);
     const dash = rest.lastIndexOf(' - ');
-    if (dash >= 0) {
-      const after = rest.slice(dash + 3).toUpperCase();
-      return TIMES_OF_DAY.filter((t) => t.startsWith(after) && t !== after).map((label) => ({ label, replaceFrom: prefix.length + dash + 3 }));
-    }
-    const typed = rest.toUpperCase();
-    return extractLocations(blocks)
-      .map((l) => l.location)
-      .filter((loc) => loc.startsWith(typed) && loc !== typed)
-      .slice(0, MAX)
-      .map((label) => ({ label, replaceFrom: prefix.length }));
+    if (dash >= 0) return matching(extractTimes(blocks), rest.slice(dash + 3), prefix.length + dash + 3, 'time');
+    return matching(extractLocations(blocks).map(({ location }) => location), rest, prefix.length, 'place');
   }
-  return [];
+  return CLOSED;
 }
 
-export function acceptSuggestion(): Command {
-  return (state, dispatch) => {
-    const st = autocompleteKey.getState(state);
-    const info = currentBlock(state);
-    const item = st?.items[st.index];
-    if (!st || !item || !info) return false;
-    const from = info.before + 1 + item.replaceFrom;
-    dispatch?.(state.tr.insertText(item.label, from, state.selection.from));
-    return true;
-  };
+/** The line that the caret is at the end of, with its words. */
+function writing(state: EditorState): { id: unknown; text: string } | null {
+  const info = state.selection.empty ? currentBlock(state) : null;
+  return info?.atEnd ? { id: info.node.attrs.id as unknown, text: info.node.textContent } : null;
 }
 
 /** `step`: called before each thing that is a step of its own for Undo. */
 export function autocompletePlugin(profile: FormatProfile, step: () => void): Plugin<AutocompleteState> {
-  const accept = (view: EditorView) => {
+  /** Puts in what is picked. In a heading one goes on in the same line until the time of day is there. True when that was all. */
+  const accept = (view: EditorView): boolean => {
+    const { items, index } = autocompleteKey.getState(view.state)!;
+    const info = currentBlock(view.state);
+    const item = items[index];
+    if (!item || !info) return false;
+    const { tr } = view.state;
+    if (item.typed) {
+      view.dispatch(tr.setMeta(autocompleteKey, CLOSED));
+      return false;
+    }
     step();
-    acceptSuggestion()(view.state, view.dispatch);
+    view.dispatch(tr.insertText(item.part === 'place' ? `${item.label} - ` : item.label, info.before + 1 + item.replaceFrom, view.state.selection.from).scrollIntoView());
     step();
+    return item.part === 'prefix' || item.part === 'place';
   };
   return new Plugin<AutocompleteState>({
     key: autocompleteKey,
     state: {
-      init: () => ({ items: [], index: 0, dismissed: null }),
-      apply(tr, prev, _old, state) {
-        const meta = tr.getMeta(autocompleteKey) as { move?: number; dismiss?: boolean } | undefined;
-        if (meta?.dismiss) {
-          const info = currentBlock(state);
-          return { items: [], index: 0, dismissed: info ? info.node.textContent : '' };
-        }
-        if (meta?.move !== undefined && prev.items.length) {
-          return { ...prev, index: (prev.index + meta.move + prev.items.length) % prev.items.length };
-        }
+      init: () => CLOSED,
+      apply(tr, prev, old, state) {
+        const next = tr.getMeta(autocompleteKey) as AutocompleteState | undefined;
+        if (next) return next;
         if (!tr.docChanged && !tr.selectionSet) return prev;
-        const info = currentBlock(state);
-        if (prev.dismissed !== null && info && info.node.textContent === prev.dismissed) return { ...prev, items: [] };
-        const items = suggestionsFor(state);
-        // A colleague's letter elsewhere does not change what is picked here.
-        const same = items.length === prev.items.length && items.every(({ label }, i) => label === prev.items[i]!.label);
-        return { items, index: same ? prev.index : 0, dismissed: null };
+        const [before, now] = [writing(old), writing(state)];
+        const sameLine = now !== null && before?.id === now.id;
+        // A colleague, or Undo, has changed something.
+        const mine = tr.docChanged && !tr.getMeta(FROM_SCRIPT) && !tr.getMeta('uiEvent');
+        if (mine && now && (tr.getMeta('inputRule') || (currentBlock(old)?.node.attrs.id === now.id && currentBlock(old)!.node.textContent !== now.text))) return suggestionsFor(state);
+        return sameLine && before!.text === now.text ? prev : CLOSED;
       },
     },
     props: {
+      attributes: (state) => {
+        const st = autocompleteKey.getState(state)!;
+        const list: Record<string, string> = st.items.length ? { 'aria-controls': LIST_ID } : {};
+        return st.index >= 0 ? { ...list, 'aria-activedescendant': rowId(st.index) } : list;
+      },
       handleKeyDown(view, event) {
         const st = autocompleteKey.getState(view.state);
-        if (!st || !st.items.length) return false;
+        if (!st?.items.length || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+        const pick = (index: number) => view.dispatch(view.state.tr.setMeta(autocompleteKey, { ...st, index }));
+        const { length } = st.items;
         switch (event.key) {
           case 'ArrowDown':
-            view.dispatch(view.state.tr.setMeta(autocompleteKey, { move: 1 }));
+            pick((st.index + 1) % length);
             return true;
           case 'ArrowUp':
-            view.dispatch(view.state.tr.setMeta(autocompleteKey, { move: -1 }));
+            pick(st.index > 0 ? st.index - 1 : length - 1);
             return true;
           case 'Tab':
-            // Fill in the name, then do what Tab normally does after a filled line (a parenthetical).
-            accept(view);
-            return tabCommand(profile)(view.state, view.dispatch);
           case 'Enter':
-            accept(view);
-            return enterCommand(profile)(view.state, view.dispatch);
+            // With nothing picked, or with what is there already, the key does what it always does.
+            if (st.index < 0 || st.items[st.index]!.typed) {
+              accept(view);
+              return false;
+            }
+            return accept(view) || (event.key === 'Tab' ? tabCommand(profile) : enterCommand(profile))(view.state, view.dispatch);
           case 'Escape':
-            view.dispatch(view.state.tr.setMeta(autocompleteKey, { dismiss: true }));
+            view.dispatch(view.state.tr.setMeta(autocompleteKey, CLOSED));
             return true;
         }
         return false;
@@ -140,50 +146,99 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
   });
 }
 
+const LIST_ID = 'script-suggestions';
+const rowId = (index: number) => `${LIST_ID}-${index}`;
+
+/** So far from the line, and from the edge of the window. */
+const GAP = 4;
+
 class AutocompleteView {
-  private el: HTMLDivElement;
-  constructor(view: EditorView, accept: (view: EditorView) => void) {
+  private readonly el: HTMLDivElement;
+  private shown: AutocompleteState = CLOSED;
+
+  constructor(
+    private readonly view: EditorView,
+    accept: (view: EditorView) => boolean,
+  ) {
     this.el = document.createElement('div');
+    this.el.id = LIST_ID;
     this.el.className = 'autocomplete';
     this.el.setAttribute('role', 'listbox');
-    this.el.style.display = 'none';
+    this.el.setAttribute('aria-label', 'Suggestions');
+    this.el.hidden = true;
     document.body.appendChild(this.el);
     this.el.addEventListener('mousedown', (e) => {
       e.preventDefault();
-      const target = (e.target as HTMLElement).closest('[data-index]') as HTMLElement | null;
-      if (!target) return;
-      const index = Number(target.dataset.index);
-      const st = autocompleteKey.getState(view.state);
-      if (!st) return;
-      view.dispatch(view.state.tr.setMeta(autocompleteKey, { move: index - st.index }));
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[role=option]');
+      if (!row) return;
+      view.dispatch(view.state.tr.setMeta(autocompleteKey, { ...autocompleteKey.getState(view.state)!, index: Number(row.dataset.index) }));
       accept(view);
       view.focus();
     });
-    this.update(view);
+    // The list stays at its line when the page is scrolled.
+    window.addEventListener('scroll', this.follow, true);
+    window.addEventListener('resize', this.place);
+    view.dom.addEventListener('focus', this.update);
+    view.dom.addEventListener('blur', this.update);
+    this.update();
   }
-  update(view: EditorView) {
-    const st = autocompleteKey.getState(view.state);
-    if (!st || !st.items.length || !view.hasFocus()) {
-      this.el.style.display = 'none';
-      this.el.innerHTML = '';
-      return;
-    }
-    this.el.innerHTML = '';
-    st.items.forEach((item, i) => {
-      const row = document.createElement('div');
-      row.className = `ac-item${i === st.index ? ' active' : ''}`;
-      row.setAttribute('role', 'option');
-      row.setAttribute('aria-selected', String(i === st.index));
-      row.dataset.index = String(i);
-      row.textContent = item.label;
-      this.el.appendChild(row);
-    });
-    const coords = view.coordsAtPos(view.state.selection.from);
-    this.el.style.display = 'block';
-    this.el.style.left = `${Math.min(coords.left, window.innerWidth - 260)}px`;
-    this.el.style.top = `${coords.bottom + 4}px`;
-  }
+
+  readonly update = () => {
+    const { view, el } = this;
+    const st = view.hasFocus() ? autocompleteKey.getState(view.state)! : CLOSED;
+    if (st !== this.shown) {
+      if (st.items !== this.shown.items) el.replaceChildren(...st.items.map(row));
+      [...el.children].forEach((child, i) => child.setAttribute('aria-selected', String(i === st.index)));
+      this.shown = st;
+      this.place();
+      el.children[st.index]?.scrollIntoView({ block: 'nearest' });
+    } else this.place();
+  };
+
+  private readonly follow = (e: Event) => {
+    if (e.target !== this.el) this.place();
+  };
+
+  /** Below the line that is being written, or above it where there is no room below. */
+  private readonly place = () => {
+    const { view, el, shown } = this;
+    el.hidden = !shown.items.length;
+    if (el.hidden) return;
+    const line = view.coordsAtPos(view.state.selection.from);
+    const paper = view.dom.closest('.paper-scroll')?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+    el.hidden = line.bottom < paper.top || line.top > paper.bottom;
+    if (el.hidden) return;
+    el.style.maxHeight = '';
+    const { height, width } = el.getBoundingClientRect();
+    const [below, above] = [window.innerHeight - line.bottom - 2 * GAP, line.top - 2 * GAP];
+    const isAbove = height > below && above > below;
+    const room = Math.min(height, isAbove ? above : below);
+    el.style.maxHeight = `${room}px`;
+    el.style.left = `${Math.max(GAP, Math.min(line.left, window.innerWidth - width - GAP))}px`;
+    el.style.top = `${isAbove ? line.top - GAP - room : line.bottom + GAP}px`;
+  };
+
   destroy() {
+    window.removeEventListener('scroll', this.follow, true);
+    window.removeEventListener('resize', this.place);
+    this.view.dom.removeEventListener('focus', this.update);
+    this.view.dom.removeEventListener('blur', this.update);
     this.el.remove();
   }
+}
+
+function row({ label, typed, part }: Suggestion, index: number, all: readonly Suggestion[]): HTMLElement {
+  const el = document.createElement('div');
+  el.id = rowId(index);
+  el.className = 'ac-item';
+  el.setAttribute('role', 'option');
+  el.dataset.index = String(index);
+  el.textContent = label.trim();
+  if (typed && index === all.length - 1) {
+    const note = document.createElement('span');
+    note.className = 'note';
+    note.textContent = part === 'name' ? 'new name' : 'as typed';
+    el.append(note);
+  }
+  return el;
 }

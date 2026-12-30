@@ -537,7 +537,8 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
     },
     element: (p) => {
       if (typing.has(p)) return;
-      const element = pick(['action', 'dialogue', 'character', 'transition'] as ElementType[]);
+      // Enter behind a transition begins another scene, and then nobody can say any more which one a word was written in.
+      const element = pick((scenes ? ['action', 'dialogue', 'character'] : ['action', 'dialogue', 'character', 'transition']) as ElementType[]);
       if (scenes && p.lines[p.state.selection.$from.index(0)]!.element === 'sceneHeading') return;
       p.undo.pause();
       p.setElement(element);

@@ -10,6 +10,8 @@ export type ViewMode = 'page' | 'draft';
 
 export interface PaginationState {
   mode: ViewMode;
+  /** How the pages are laid out now. The project can get another page setup while it is open. */
+  profile: FormatProfile;
   result: PaginationResult | null;
   decorations: DecorationSet;
   dirty: boolean;
@@ -90,16 +92,16 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
     key: paginationKey,
     state: {
       init(_config, state) {
-        return { mode: initialMode, dirty: false, ...compute(state, profile, initialMode, cache) };
+        return { mode: initialMode, profile, dirty: false, ...compute(state, profile, initialMode, cache) };
       },
       apply(tr, prev, _old, state) {
-        const meta = tr.getMeta(paginationKey) as { mode?: ViewMode; recompute?: boolean } | undefined;
-        const mode = meta?.mode ?? prev.mode;
-        if (meta?.recompute || (meta?.mode && meta.mode !== prev.mode)) {
-          return { mode, dirty: false, ...compute(state, profile, mode, cache) };
+        const meta = tr.getMeta(paginationKey) as { mode?: ViewMode; profile?: FormatProfile; recompute?: boolean } | undefined;
+        const { mode, profile } = { ...prev, ...meta };
+        if (meta?.recompute || mode !== prev.mode || profile !== prev.profile) {
+          return { mode, profile, dirty: false, ...compute(state, profile, mode, cache) };
         }
         if (tr.docChanged) {
-          return { mode, result: prev.result, dirty: true, decorations: prev.decorations.map(tr.mapping, tr.doc) };
+          return { ...prev, dirty: true, decorations: prev.decorations.map(tr.mapping, tr.doc) };
         }
         return prev;
       },
@@ -138,6 +140,11 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
     },
   });
 }
+
+/** The profile that the pages are laid out with now. */
+export const profileOf = (state: EditorState): FormatProfile => paginationKey.getState(state)!.profile;
+
+export const setProfile = (tr: Transaction, profile: FormatProfile): Transaction => tr.setMeta(paginationKey, { profile }).setMeta('addToHistory', false);
 
 export function setViewMode(tr: Transaction, mode: ViewMode): Transaction {
   return tr.setMeta(paginationKey, { mode }).setMeta('addToHistory', false);

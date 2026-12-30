@@ -5,7 +5,7 @@
 // put back must not be mixed into the script again.
 import * as Y from 'yjs';
 import { IndexeddbPersistence, fetchUpdates } from 'y-indexeddb';
-import type { CurrentUser, ProjectDetail } from '@writers-room/shared';
+import type { CurrentUser, PageSetup, ProjectDetail } from '@writers-room/shared';
 import { api } from '../api';
 
 /** Some browsers never answer when they do not want to store anything. */
@@ -179,8 +179,8 @@ export class BrowserCopy {
   }
 
   /** Remember what this is and who has it open. If the server should lose it, they can still have what is in here. */
-  async belongsTo({ title, formatProfile }: KeptProject, { id, email }: Pick<CurrentUser, 'id' | 'email'>): Promise<void> {
-    await this.note(PROJECT, JSON.stringify({ title, formatProfile }));
+  async belongsTo({ title, formatProfile, headingSpace }: KeptProject, { id, email }: Pick<CurrentUser, 'id' | 'email'>): Promise<void> {
+    await this.note(PROJECT, JSON.stringify({ title, formatProfile, headingSpace }));
     for (const reader of [id, email]) await this.note(READER + reader, '1');
   }
 
@@ -214,7 +214,7 @@ export class BrowserCopy {
   }
 }
 
-export type KeptProject = Pick<ProjectDetail, 'title' | 'formatProfile'>;
+export type KeptProject = Pick<ProjectDetail, 'title'> & PageSetup;
 
 /** What is noted in a copy. */
 interface Notes {

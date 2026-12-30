@@ -73,7 +73,7 @@ export function VersionDialog(props: {
   onClose: () => void;
 }) {
   const { a, b } = props;
-  const profile = getProfile(props.project.formatProfile);
+  const profile = getProfile(props.project);
   const [layout, setLayout] = useState<'inline' | 'side'>('inline');
   // As the page shows it: "int. bar" and "INT. BAR" are the same heading.
   const blocksOf = (s: Side) => (s === 'current' ? props.currentBlocks() : s.blocks).map(({ type, text }) => ({ type, text: shownText(profile, type, text) }));

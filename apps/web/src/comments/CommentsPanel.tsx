@@ -179,7 +179,7 @@ export function CommentsPanel(props: {
 
   const attach = (t: CommentThread) =>
     run(async () => {
-      const anchors = editor && anchorsOf(props.binding, editor.state, getProfile(project.formatProfile));
+      const anchors = editor && anchorsOf(props.binding, editor.state, getProfile(project));
       if (!anchors) return;
       const r = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments/${t.id}`, { method: 'PATCH', body: anchors });
       props.onApply(r.thread);

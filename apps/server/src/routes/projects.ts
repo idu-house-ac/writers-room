@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { FORMAT_PROFILES, onTeam, ROLES, type FormatProfileId, type MemberSummary, type ProjectDetail, type ProjectSummary, type Role, type UserSummary } from '@writers-room/shared';
-import type { ScriptLine } from '@writers-room/shared/script';
+import { countedAs, FORMAT_PROFILES, HEADING_SPACES, onTeam, ROLES, type FormatProfileId, type HeadingSpace, type MemberSummary, type PageSetup, type ProjectDetail, type ProjectSummary, type Role, USUAL_HEADING_SPACE, type UserSummary } from '@writers-room/shared';
 import type { AppContext } from '../app';
 import { withTransaction, type Queryable } from '../db';
 import { badRequest, conflict, HttpError, notFound, parseBody } from '../errors';
@@ -12,12 +11,22 @@ import { notify, notifyProject } from '../notify';
 import { requireUser } from '../plugins/auth';
 import { getRole, requireAction } from '../permissions';
 import { emailSchema, holdPeople, isOnTeam, OPEN_ADMIN, userColumns, userJson, type UserRow } from '../users';
-import { LARGE, linesSchema } from './snapshots';
+import type { Reading } from '../snapshots';
+import { LARGE, linesSchema, titlePageSchema } from './snapshots';
 
 const roleSchema = z.enum(ROLES, 'Choose a role.');
 const invitedRoleSchema = z.enum(['writer', 'commenter', 'reader'], 'Invite them as Writer, Commenter or Reader. To make somebody an Owner, change their role once they have joined.');
 /** A title stands in invitations. With a line break in it, it is made one line and not refused: a script that only a browser still has must get in. */
 const titleSchema = z.string('Give the project a title.').overwrite(oneLine).trim().min(1, 'Give the project a title.').max(200, 'Use at most 200 characters for the title.');
+
+const headingSpaceSchema = z.literal(HEADING_SPACES);
+const newProjectSchema = z.object({
+  title: titleSchema,
+  formatProfile: z.enum(FORMAT_PROFILES),
+  headingSpace: headingSpaceSchema.default(USUAL_HEADING_SPACE),
+  lines: linesSchema.optional(),
+  titlePage: titlePageSchema.optional(),
+});
 
 const teamOnly = (message: string) => new HttpError(403, 'team_only', message);
 const NO_NEW_ONES = 'New projects are started by the team. Ask whoever invited you, if you need one.';
@@ -26,6 +35,7 @@ interface ProjectRow {
   id: string;
   title: string;
   format_profile: FormatProfileId;
+  heading_space: HeadingSpace;
   created_at: Date;
   updated_at: Date;
   archived_at: Date | null;
@@ -37,7 +47,7 @@ interface ProjectRow {
 }
 
 const PROJECT_SELECT = `
-  select p.id, p.title, p.format_profile, p.created_at, p.updated_at, p.archived_at,
+  select p.id, p.title, p.format_profile, p.heading_space, p.created_at, p.updated_at, p.archived_at,
          me.role as my_role,
          d.page_count, d.edition,
          case when ue.id is null then null else ${userJson('ue')} end as last_editor,
@@ -56,6 +66,7 @@ function toSummary(row: ProjectRow): ProjectSummary {
     id: row.id,
     title: row.title,
     formatProfile: row.format_profile,
+    headingSpace: row.heading_space,
     myRole: row.my_role,
     pageCount: row.page_count,
     createdAt: row.created_at.toISOString(),
@@ -83,7 +94,7 @@ async function loadProject(ctx: AppContext, projectId: string, userId: string, d
  * A new project belongs to whoever makes it, and that is somebody on the team. It has a script from the beginning. A guest can only save one
  * that nobody else has any more: then it belongs to an administrator, and the guest is a Writer in it.
  */
-function createProject(ctx: AppContext, user: UserRow, project: { title: string; formatProfile: FormatProfileId }, lines: readonly ScriptLine[] = [], saving = false): Promise<ProjectDetail> {
+function createProject(ctx: AppContext, user: UserRow, project: { title: string } & Required<PageSetup>, script: Reading = { lines: [], titlePage: null }, saving = false): Promise<ProjectDetail> {
   return withTransaction(ctx.db, async (tx) => {
     await holdPeople(tx, 'steady');
     const allowed = await isOnTeam(tx, user.id);
@@ -91,14 +102,19 @@ function createProject(ctx: AppContext, user: UserRow, project: { title: string;
     const { rows: admins } = allowed ? { rows: [user] } : await tx.query<UserRow>(`select ${userColumns()} from users where ${OPEN_ADMIN} order by created_at limit 1`);
     const owner = admins[0];
     if (!owner) throw new HttpError(503, 'no_admin', 'There is no administrator to look after this project. Keep this page open, and ask whoever runs the server.');
-    const { rows } = await tx.query<{ id: string }>('insert into projects (title, format_profile, created_by, updated_by) values ($1, $2, $3, $3) returning id', [project.title, project.formatProfile, user.id]);
+    const { rows } = await tx.query<{ id: string }>('insert into projects (title, format_profile, heading_space, created_by, updated_by) values ($1, $2, $3, $4, $4) returning id', [project.title, project.formatProfile, project.headingSpace, user.id]);
     const { id } = rows[0]!;
     await tx.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'owner')`, [id, owner.id]);
     if (!allowed) {
       await tx.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'writer')`, [id, user.id]);
       await notify(tx, [owner.id], 'kept', { projectId: id, projectTitle: project.title, actor: { id: user.id, name: user.name } });
     }
-    await tx.query('insert into project_docs (project_id, state, page_count) values ($1, $2, $3)', [id, Buffer.from(stateOf(newScript(lines))), pageCountOf(lines, project.formatProfile)]);
+    await tx.query('insert into project_docs (project_id, state, page_count, counted_as) values ($1, $2, $3, $4)', [
+      id,
+      Buffer.from(stateOf(newScript(script.lines, script.titlePage))),
+      pageCountOf(script.lines, project),
+      countedAs(project),
+    ]);
     return loadProject(ctx, id, user.id, tx);
   });
 }
@@ -134,9 +150,9 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
   // With a script that somebody still has in their browser and a backup that was put back does not have.
   app.post('/projects', LARGE, async (request, reply) => {
     const user = requireUser(request);
-    const { lines, ...project } = parseBody(z.object({ title: titleSchema, formatProfile: z.enum(FORMAT_PROFILES), lines: linesSchema.optional() }), request.body);
+    const { lines, titlePage, ...project } = parseBody(newProjectSchema, request.body);
     reply.code(201);
-    return { project: await createProject(ctx, user, project, lines, lines !== undefined) };
+    return { project: await createProject(ctx, user, project, { lines: lines ?? [], titlePage: titlePage ?? null }, lines !== undefined) };
   });
 
   app.get<IdParams>('/projects/:id', async (request) => {
@@ -156,14 +172,20 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
   app.patch<IdParams>('/projects/:id', async (request) => {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'edit');
-    const body = parseBody(z.object({ title: titleSchema }), request.body);
-    await ctx.db.query(`update projects set title = $2, updated_by = $3, updated_at = now() where id = $1`, [
+    const { title, headingSpace } = parseBody(z.object({ title: titleSchema.optional(), headingSpace: headingSpaceSchema.optional() }), request.body);
+    await ctx.db.query('update projects set title = coalesce($2, title), heading_space = coalesce($3, heading_space), updated_by = $4, updated_at = now() where id = $1', [
       request.params.id,
-      body.title,
+      title ?? null,
+      headingSpace ?? null,
       user.id,
     ]);
-    ctx.live.tell(request.params.id, { type: 'project' });
-    return { project: await loadProject(ctx, request.params.id, user.id) };
+    const project = await loadProject(ctx, request.params.id, user.id);
+    if (headingSpace) {
+      ctx.live.setUp(project.id, project);
+      ctx.recounter.start();
+    }
+    ctx.live.tell(project.id, { type: 'project' });
+    return { project };
   });
 
   for (const [path, archived] of [
@@ -187,9 +209,9 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     await requireAction(ctx.db, request.params.id, user.id, 'duplicate');
     if (!onTeam(user.standing)) throw teamOnly(NO_NEW_ONES);
     const source = await loadProject(ctx, request.params.id, user.id);
-    const { lines } = await ctx.live.read(source.id);
+    const script = await ctx.live.read(source.id);
     reply.code(201);
-    return { project: await createProject(ctx, user, { title: `${source.title.slice(0, 190).replace(/[\uD800-\uDBFF]$/, '')} (copy)`, formatProfile: source.formatProfile }, lines) };
+    return { project: await createProject(ctx, user, { title: `${source.title.slice(0, 190).replace(/[\uD800-\uDBFF]$/, '')} (copy)`, formatProfile: source.formatProfile, headingSpace: source.headingSpace }, script) };
   });
 
   // ---- Members ----

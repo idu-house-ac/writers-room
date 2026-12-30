@@ -80,6 +80,7 @@ describe('migrations', () => {
     ['004_snapshots', 'e6f779069c6073bc8600fb386d62ec33af89ff50d3cecc36dc51a9fc53df29ab'],
     ['005_backup_runs', '69fd1b4238e331d531c0b4811a03cc09e58a6ac950620e97fceb1857464c6b56'],
     ['006_script_format', 'eb1885485418578315f76d83eadf5b55f80a67e08fcb30bd03b84130e1acbcea'],
+    ['007_accounts', 'ca39b9dbe33b66d7a5a265d9abebc8a7d778e91e9148c16a421e641bfa7e0454'],
   ])('%s is still what servers have carried out', async (name, sum) => {
     expect(createHash('sha256').update(await readFile(path.join(MIGRATIONS_DIR, `${name}.sql`))).digest('hex')).toBe(sum);
   });
@@ -121,7 +122,8 @@ describe('migrations', () => {
       const written = async () => (await db.query('select id, email, name, avatar_url, colour, password_hash from users order by id')).rows.concat((await db.query('select id, email, project_id, role, expires_at, accepted_at, revoked_at from invites order by id')).rows);
       const before = await written();
 
-      expect(await migrate(db)).toEqual(['007_accounts.sql']);
+      await cp(path.join(MIGRATIONS_DIR, '007_accounts.sql'), path.join(dir, '007_accounts.sql'));
+      expect(await migrate(db, dir)).toEqual(['007_accounts.sql']);
       // What a restore compares with the backup from before the update is as it was.
       expect(await written()).toEqual(before);
       const { rows: people } = await db.query('select email, standing, email_confirmed_at, closed_at, last_seen_at from users order by email');

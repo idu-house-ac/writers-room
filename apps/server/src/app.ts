@@ -16,6 +16,7 @@ import type { LiveScripts } from './live';
 import type { Mailer } from './mail';
 import { isService, refuseOtherSites, requireUser, setupAuth } from './plugins/auth';
 import { Post } from './post';
+import { Recounter } from './recount';
 import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
 import { commentRoutes } from './routes/comments';
@@ -39,6 +40,8 @@ export interface AppContext extends Omit<AppParts, 'mailer'> {
   post: Post;
   /** Checks passwords. */
   door: Door;
+  /** Counts pages anew when they were counted in another way. */
+  recounter: Recounter;
 }
 
 /** The longest message a browser may send at once. A long script that was written without a connection is far shorter. */
@@ -82,7 +85,9 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
     },
   });
 
-  const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config) };
+  const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config), recounter: new Recounter(parts.db, (message, error) => app.log.warn(error, message)) };
+  app.addHook('onListen', async () => ctx.recounter.start());
+  app.addHook('onClose', () => ctx.recounter.stop());
   app.addHook('onClose', () => ctx.post.settled());
 
   app.addHook('onRequest', async (_request, reply) => void reply.headers(headers));

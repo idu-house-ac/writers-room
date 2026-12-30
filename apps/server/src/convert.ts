@@ -3,11 +3,11 @@
 // comments, and the versions in the history. All that knows about format 1 is in here.
 import { readdir } from 'node:fs/promises';
 import * as Y from 'yjs';
-import { ELEMENT_TYPES, type ElementType, type FormatProfileId } from '@writers-room/shared';
+import { countedAs, ELEMENT_TYPES, type ElementType, type PageSetup } from '@writers-room/shared';
 import { countIds, idAt, idToText, MARKS, pushRun, runsText, SCRIPT_FORMAT, type ScriptDoc, type TextRun } from '@writers-room/shared/script';
 import { SettingsError } from './config';
 import { migrate, MIGRATIONS_DIR, patiently, withTransaction, type Db, type Queryable } from './db';
-import { newScript, pageCountOf, stateOf } from './docs';
+import { newScript, pageCountOf, SETUP, stateOf } from './docs';
 import { hashOf, packLines } from './snapshots';
 
 interface OldLine {
@@ -96,12 +96,12 @@ export function convertScript(state: Uint8Array): { old: Y.Doc; script: ScriptDo
 }
 
 async function convertProject(db: Queryable, projectId: string): Promise<void> {
-  const { rows } = await db.query<{ state: Buffer; format_profile: FormatProfileId }>(
-    'select d.state, p.format_profile from project_docs d join projects p on p.id = d.project_id where d.project_id = $1 and abs(d.format) = 1 for update of d',
+  const { rows } = await db.query<{ state: Buffer; setup: PageSetup }>(
+    `select d.state, ${SETUP} as setup from project_docs d join projects p on p.id = d.project_id where d.project_id = $1 and abs(d.format) = 1 for update of d`,
     [projectId],
   );
   if (!rows[0]) return;
-  const { state, format_profile: profile } = rows[0];
+  const { state, setup } = rows[0];
   const { old, script } = convertScript(new Uint8Array(state));
 
   const { rows: threads } = await db.query<{ id: string; anchor_start: string; anchor_end: string }>('select id, anchor_start, anchor_end from comment_threads where project_id = $1', [projectId]);
@@ -114,15 +114,16 @@ async function convertProject(db: Queryable, projectId: string): Promise<void> {
   for (const { id } of versions) {
     const { rows: found } = await db.query<{ content: OldNode }>('select content from snapshots where id = $1', [id]);
     const lines = linesOfOldVersion(found[0]!.content);
-    await db.query('update snapshots set lines = $2, content_hash = $3, content = null, crdt_snapshot = null where id = $1', [id, await packLines(lines), hashOf(lines)]);
+    await db.query('update snapshots set lines = $2, content_hash = $3, content = null, crdt_snapshot = null where id = $1', [id, await packLines(lines), hashOf({ lines, titlePage: null })]);
   }
 
   await db.query('insert into project_docs_v1 (project_id, state) values ($1, $2)', [projectId, state]);
-  await db.query('update project_docs set state = $2, page_count = $3, format = $4, edition = gen_random_uuid() where project_id = $1', [
+  await db.query('update project_docs set state = $2, page_count = $3, format = $4, counted_as = $5, edition = gen_random_uuid() where project_id = $1', [
     projectId,
     Buffer.from(stateOf(script)),
-    pageCountOf(script.lines, profile),
+    pageCountOf(script.lines, setup),
     SCRIPT_FORMAT,
+    countedAs(setup),
   ]);
 }
 
@@ -196,5 +197,5 @@ export async function unsentLinesOf(db: Queryable, projectId: string, update: Ui
   const before = linesOfOldScript(doc);
   Y.applyUpdate(doc, update);
   const lines = linesOfOldScript(doc);
-  return hashOf(lines) === hashOf(before) || !runsText(lines.flatMap(({ runs }) => runs)).trim() ? null : lines;
+  return hashOf({ lines, titlePage: null }) === hashOf({ lines: before, titlePage: null }) || !runsText(lines.flatMap(({ runs }) => runs)).trim() ? null : lines;
 }

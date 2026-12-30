@@ -269,7 +269,7 @@ function OpenProject(props: {
   if (refusal === 'not-in-backup') {
     return (
       <main className="page" style={{ maxWidth: 720 }}>
-        <LostScript project={project} lines={script.script.version()} remove={() => script.forget()} />
+        <LostScript project={project} lines={script.script.version()} titlePage={script.script.titlePage()} remove={() => script.forget()} />
         <p style={{ marginTop: 16 }}>
           <Link to="/">Back to projects</Link>
         </p>

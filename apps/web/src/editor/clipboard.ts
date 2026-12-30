@@ -6,6 +6,7 @@ import { Plugin, PluginKey, Selection, TextSelection, type EditorState, type Tra
 import type { EditorView } from '@tiptap/pm/view';
 import { shownText, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
+import { paginationKey } from './pagination';
 import { bindingOf, wasAtEnd } from './sync/binding';
 
 function linesOf(fragment: Fragment): PmNode[] {
@@ -235,7 +236,7 @@ export function clipboardPlugin(profile: FormatProfile, step: () => void): Plugi
         whole = isWhole(slice, selection) || Boolean(bindingOf(state)?.isAllOf(state));
         return slice;
       },
-      clipboardTextSerializer: (slice) => plainText(slice, profile),
+      clipboardTextSerializer: (slice, { state }) => plainText(slice, paginationKey.getState(state)?.profile ?? profile),
       // ProseMirror only calls `serializeFragment` of this.
       clipboardSerializer: {
         serializeFragment(fragment: Fragment, options?: { document?: Document }) {

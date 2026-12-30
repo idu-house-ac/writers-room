@@ -18,7 +18,6 @@ import { baseExtensions } from './elements';
 import { EditorPlugins } from './extensions';
 import { FindBar } from './FindBar';
 import { paginationKey, setViewMode, type ViewMode } from './pagination';
-import { profileCss } from './pageStyles';
 import { ScreenplayKit } from './ScreenplayKit';
 import type { Notice, OpenScript, ScriptState, SyncStatus } from './collab';
 import { collaborators } from './presence';
@@ -40,6 +39,7 @@ import { keepSteady } from './steady';
 import { SmartType } from './smartType';
 import { Toolbar } from './Toolbar';
 import { useEditorTick } from './useEditorTick';
+import { useProfile } from './useProfile';
 import { docBlocks } from './blocks';
 import { firstZoom } from './zoom';
 import './editor.css';
@@ -98,7 +98,9 @@ export function EditorScreen(props: {
 }) {
   const { project, script, onProjectChange } = props;
   const { user } = useAuth();
-  const profile = useMemo(() => getProfile(project.formatProfile), [project.formatProfile]);
+  const profile = getProfile(project);
+  /** The one that the editor was made with. It stays the same editor when the pages are laid out in another way, see `useProfile`. */
+  const [firstProfile] = useState(profile);
   const state = useSyncExternalStore(script.subscribe, script.getState);
   const { status, loaded, refusal, editable: canEdit } = state;
   const canRename = can(project.myRole, 'edit');
@@ -148,16 +150,17 @@ export function EditorScreen(props: {
       enableCoreExtensions: { delete: false },
       extensions: [
         ...baseExtensions,
-        ScreenplayKit.configure({ profile, undo: script.undo, leaving, onMixed: () => tell.current(MIXED) }),
+        ScreenplayKit.configure({ profile: firstProfile, undo: script.undo, leaving, onMixed: () => tell.current(MIXED) }),
         SmartType.configure({ step: () => script.undo.pause() }),
-        EditorPlugins.configure({ profile, mode: 'page', binding: script.binding, undo: script.undo, leaving, presence: script.presence }),
+        EditorPlugins.configure({ profile: firstProfile, mode: 'page', binding: script.binding, undo: script.undo, leaving, presence: script.presence }),
       ],
       editable: canEdit,
       autofocus: false,
       editorProps: { attributes: { class: 'paper', spellcheck: 'true', 'aria-label': 'Script', 'aria-describedby': KEYS_ID }, ...ROOM },
     },
-    [script, profile],
+    [script],
   );
+  const pageStyle = useProfile(editor, profile);
   useEffect(() => {
     if (editor && editor.isEditable !== canEdit) editor.setEditable(canEdit, false);
   }, [editor, canEdit]);
@@ -427,7 +430,7 @@ export function EditorScreen(props: {
 
   return (
     <div onMouseDown={keepWriting} className={`editor-screen${focus ? ' focus-mode' : ''}${mode === 'draft' ? ' draft-mode' : ''}${commentsOpen || historyShown ? ' with-comments' : ''}`}>
-      <style>{profileCss(profile)}</style>
+      <style ref={pageStyle} />
       <header className="project-head" inert={covered}>
         <Wordmark />
         <span className="faint" aria-hidden="true">

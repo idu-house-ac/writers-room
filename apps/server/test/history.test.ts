@@ -1,6 +1,6 @@
 import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { CommentThread, ProjectDetail, SnapshotDetail, SnapshotSummary } from '@writers-room/shared';
+import { EMPTY_TITLE_PAGE, type CommentThread, type ProjectDetail, type SnapshotDetail, type SnapshotSummary, type TitlePage } from '@writers-room/shared';
 import { runsText, type ScriptLine } from '@writers-room/shared/script';
 import { hashOf, withIds, type VersionLine } from '../src/snapshots';
 import { addMember, afterQuery, createProject, createTestApp, makeUser, refuseQueries, until, wait, type TestContext, type TestUser } from './helpers';
@@ -104,6 +104,12 @@ describe('the version history', () => {
         { type: 'action', text: 'First version of the scene.' },
         { type: 'action', text: 'Written this very moment.' },
       ],
+      lines: [
+        { element: 'action', runs: [{ text: 'INT. START - DAY' }] },
+        { element: 'action', runs: [{ text: 'First version of the scene.' }] },
+        { element: 'action', runs: [{ text: 'Written this very moment.' }] },
+      ],
+      titlePage: EMPTY_TITLE_PAGE,
     });
     expect((await get(commenter, `/${draft.id}`)).statusCode).toBe(200);
     expect((await get(owner, `/${crypto.randomUUID()}`)).statusCode).toBe(404);
@@ -130,7 +136,7 @@ describe('the version history', () => {
     expect(res.statusCode).toBe(200);
     const then = 'INT. START - DAY / First version of the scene. / Written this very moment.';
     await until('both have the draft', () => a.reads === then && b.reads === then);
-    const { blocks: _, ...summary } = await version(draft.id);
+    const { blocks: _blocks, lines: _lines, titlePage: _titlePage, ...summary } = await version(draft.id);
     const [before] = res.json().snapshots as SnapshotSummary[];
     // Whoever went back can take that back, and nobody else is told how.
     expect(a.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary, before: before!.id }]);
@@ -199,7 +205,7 @@ describe('the version history', () => {
     repair();
     expect(ctx.complaints).toEqual([expect.stringContaining('could not be looked up again')]);
     ctx.complaints.length = 0;
-    const { blocks: _, ...summary } = await version(draft.id);
+    const { blocks: _blocks, lines: _lines, titlePage: _titlePage, ...summary } = await version(draft.id);
     await until('both have the draft', () => a.reads === b.reads && !a.reads.includes('It goes'));
     expect(b.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary }]);
     expect(a.heard('restore')).toHaveLength(1);
@@ -454,9 +460,13 @@ describe('the lists in History', () => {
 
 it('two versions that read the same have the same hash', () => {
   const runs = [{ text: 'a', marks: ['bold' as const] }, { text: 'b' }];
-  expect(hashOf([{ id: '1', element: 'action', runs }])).toBe(hashOf([{ id: '2', element: 'action', runs, ids: [[1, 2, 2]] }]));
-  expect(hashOf([{ element: 'action', runs }])).not.toBe(hashOf([{ element: 'action', runs: [{ text: 'ab' }] }]));
-  expect(hashOf([{ element: 'action', runs }])).not.toBe(hashOf([{ element: 'dialogue', runs }]));
+  const hash = (line: VersionLine, titlePage: TitlePage | null = null) => hashOf({ lines: [line], titlePage });
+  expect(hash({ id: '1', element: 'action', runs })).toBe(hash({ id: '2', element: 'action', runs, ids: [[1, 2, 2]] }));
+  expect(hash({ element: 'action', runs })).not.toBe(hash({ element: 'action', runs: [{ text: 'ab' }] }));
+  expect(hash({ element: 'action', runs })).not.toBe(hash({ element: 'dialogue', runs }));
+  // Nobody has written a title page: it reads like a version from before there were any.
+  expect(hash({ element: 'action', runs }, EMPTY_TITLE_PAGE)).toBe(hash({ element: 'action', runs }));
+  expect(hash({ element: 'action', runs }, { ...EMPTY_TITLE_PAGE, authors: 'Ada' })).not.toBe(hash({ element: 'action', runs }));
 });
 
 describe('automatic versions while people write', () => {

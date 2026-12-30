@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gunzip, gzip } from 'node:zlib';
-import type { FormatProfileId, SnapshotDetail, SnapshotKind, SnapshotList, SnapshotSummary, UserSummary } from '@writers-room/shared';
+import { countedAs, isEmptyTitlePage, titlePageOf, type PageSetup, type SnapshotDetail, type SnapshotKind, type SnapshotList, type SnapshotSummary, type TitlePage, type UserSummary } from '@writers-room/shared';
 import { longestRising, newLineId, type ScriptLine } from '@writers-room/shared/script';
 import { linesOfOldVersion, type OldNode } from './convert';
 import type { Queryable } from './db';
@@ -15,26 +15,40 @@ import { userJson } from './users';
 export type VersionLine = Omit<ScriptLine, 'id'> & { id?: string };
 
 export const packLines = (lines: readonly VersionLine[]): Promise<Buffer> => promisify(gzip)(JSON.stringify(lines));
+export const unpackLines = async (packed: Buffer): Promise<VersionLine[]> => JSON.parse((await promisify(gunzip)(packed)).toString()) as VersionLine[];
 
 const lineKey = ({ element, runs }: VersionLine) => JSON.stringify([element, runs.map(({ text, marks = [] }) => [text, ...marks])]);
 
-/** The same for two versions that read the same. */
-export const hashOf = (lines: readonly VersionLine[]): string => createHash('sha256').update(lines.map(lineKey).join('\n')).digest('hex');
+/** What a version is made of. */
+export interface Reading {
+  lines: readonly VersionLine[];
+  /** Null in versions from before there were title pages. */
+  titlePage: TitlePage | null;
+}
+
+/** The same for two versions that read the same. One without a title page has the same as before there were any. */
+export const hashOf = ({ lines, titlePage }: Reading): string =>
+  createHash('sha256')
+    .update(lines.map(lineKey).join('\n'))
+    .update(isEmptyTitlePage(titlePage) ? '' : `\n${JSON.stringify(titlePageOf(titlePage))}`)
+    .digest('hex');
 
 export interface VersionOptions {
   kind: SnapshotKind;
   name?: string;
   createdBy?: string;
   authors?: readonly string[];
-  profile: FormatProfileId;
+  setup: PageSetup;
   /** Do nothing when it reads like the latest version, or like any version there is. */
   unlessSameAs?: 'latest' | 'any';
 }
 
 interface Contents {
   lines: Promise<Buffer>;
+  titlePage: TitlePage | null;
   hash: string;
   pages: number;
+  countedAs: string;
 }
 
 /** Those who wrote the version that reads like this, for one that is made when nobody has written since. */
@@ -46,12 +60,18 @@ async function authorsOf(db: Queryable, projectId: string, hash: string): Promis
   return rows[0]?.authors ?? [];
 }
 
-/** Everything that is stored of the lines, worked out at once: they can be those of a script that goes on changing. */
-const contentsOf = (lines: readonly VersionLine[], profile: FormatProfileId): Contents => ({ lines: packLines(lines), hash: hashOf(lines), pages: pageCountOf(lines, profile) });
+/** Everything that is stored of it, worked out at once: the lines can be those of a script that goes on changing. */
+const contentsOf = (reading: Reading, setup: PageSetup): Contents => ({
+  lines: packLines(reading.lines),
+  titlePage: reading.titlePage,
+  hash: hashOf(reading),
+  pages: pageCountOf(reading.lines, setup),
+  countedAs: countedAs(setup),
+});
 
 /** Says null when there was no need for it. */
-export async function takeSnapshot(db: Queryable, projectId: string, lines: readonly VersionLine[], opts: VersionOptions): Promise<string | null> {
-  const contents = contentsOf(lines, opts.profile);
+export async function takeSnapshot(db: Queryable, projectId: string, reading: Reading, opts: VersionOptions): Promise<string | null> {
+  const contents = contentsOf(reading, opts.setup);
   if (opts.unlessSameAs) {
     const { rows } = await db.query<{ content_hash: string }>(
       `select content_hash from snapshots where project_id = $1 order by created_at desc ${opts.unlessSameAs === 'latest' ? 'limit 1' : ''}`,
@@ -61,17 +81,24 @@ export async function takeSnapshot(db: Queryable, projectId: string, lines: read
   }
   const authors = opts.authors?.length ? opts.authors : await authorsOf(db, projectId, contents.hash);
   const { rows } = await db.query<{ id: string }>(
-    `insert into snapshots (project_id, lines, content_hash, page_count, name, kind, authors, created_by)
-     values ($1, $2, $3, $4, $5, $6, $7::uuid[], $8) returning id`,
-    [projectId, await contents.lines, contents.hash, contents.pages, opts.name ?? null, opts.kind, authors, opts.createdBy ?? null],
+    `insert into snapshots (project_id, lines, content_hash, page_count, name, kind, authors, created_by, title_page, counted_as)
+     values ($1, $2, $3, $4, $5, $6, $7::uuid[], $8, $9, $10) returning id`,
+    [projectId, await contents.lines, contents.hash, contents.pages, opts.name ?? null, opts.kind, authors, opts.createdBy ?? null, contents.titlePage, contents.countedAs],
   );
   return rows[0]!.id;
 }
 
 /** Correct a version that was only just taken. */
-export async function replaceLines(db: Queryable, id: string, lines: readonly VersionLine[], profile: FormatProfileId): Promise<void> {
-  const contents = contentsOf(lines, profile);
-  await db.query('update snapshots set lines = $2, content_hash = $3, page_count = $4 where id = $1', [id, await contents.lines, contents.hash, contents.pages]);
+export async function correctSnapshot(db: Queryable, id: string, reading: Reading, setup: PageSetup): Promise<void> {
+  const contents = contentsOf(reading, setup);
+  await db.query('update snapshots set lines = $2, content_hash = $3, page_count = $4, title_page = $5, counted_as = $6 where id = $1', [
+    id,
+    await contents.lines,
+    contents.hash,
+    contents.pages,
+    contents.titlePage,
+    contents.countedAs,
+  ]);
 }
 
 interface Row {
@@ -86,10 +113,11 @@ interface Row {
   lines?: Buffer | null;
   /** In versions that could not be converted yet. */
   content?: OldNode | null;
+  title_page?: TitlePage | null;
 }
 
 const SELECT = (withLines: boolean) => `
-  select s.id, s.kind, s.name, s.page_count, s.created_at, ${withLines ? 's.lines, s.content,' : ''}
+  select s.id, s.kind, s.name, s.page_count, s.created_at, ${withLines ? 's.lines, s.content, s.title_page,' : ''}
          exists(select from snapshots o
                  where o.project_id = s.project_id and o.id <> s.id and o.kind = s.kind and o.name is not distinct from s.name
                    and o.created_at >= date_trunc('minute', s.created_at) and o.created_at < date_trunc('minute', s.created_at) + interval '1 minute') as same_minute,
@@ -125,7 +153,7 @@ export async function snapshotSummary(db: Queryable, id: string): Promise<Snapsh
   return rows[0] ? toSummary(rows[0]) : null;
 }
 
-export interface Version {
+export interface Version extends Reading {
   detail: SnapshotDetail;
   lines: VersionLine[];
 }
@@ -134,8 +162,10 @@ export async function getSnapshot(db: Queryable, projectId: string, id: string):
   const { rows } = await db.query<Row>(`${SELECT(true)} where s.project_id = $1 and s.id = $2`, [projectId, id]);
   const row = rows[0];
   if (!row) return null;
-  const lines = row.lines ? (JSON.parse((await promisify(gunzip)(row.lines)).toString()) as VersionLine[]) : linesOfOldVersion(row.content!);
-  return { detail: { ...toSummary(row), blocks: blocksOf(lines) }, lines };
+  const lines = row.lines ? await unpackLines(row.lines) : linesOfOldVersion(row.content!);
+  const titlePage = row.title_page ? titlePageOf(row.title_page) : null;
+  // Pages from before December 2026 know only `blocks`.
+  return { detail: { ...toSummary(row), blocks: blocksOf(lines), lines: lines.map(({ element, runs }) => ({ element, runs })), titlePage }, lines, titlePage };
 }
 
 /**

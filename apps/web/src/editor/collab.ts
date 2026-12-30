@@ -4,7 +4,7 @@
 import * as Y from 'yjs';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import type { EditorView } from '@tiptap/pm/view';
-import { can, getProfile, shownText, type CurrentUser, type FormatProfileId, type LiveHello, type LiveMark, type LiveMessage, type LiveRefusal, type ProjectDetail, type Role } from '@writers-room/shared';
+import { can, getProfile, shownText, type CurrentUser, type LiveHello, type LiveMark, type LiveMessage, type LiveRefusal, type PageSetup, type ProjectDetail, type Role, type TitlePage } from '@writers-room/shared';
 import { SCRIPT_FORMAT, ScriptDoc, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { api } from '../api';
 import { lastPersonIsGone, LEAVING } from '../lib/signOut';
@@ -87,8 +87,8 @@ export function changedByBoth(base: readonly ScriptLine[], mine: readonly Script
 }
 
 /** The lines with letters of this kind, as they are shown. */
-function linesWith(script: ScriptDoc, format: FormatProfileId, letters: (client: number, end: number) => boolean): string {
-  const profile = getProfile(format);
+function linesWith(script: ScriptDoc, setup: PageSetup, letters: (client: number, end: number) => boolean): string {
+  const profile = getProfile(setup);
   return script.lines
     .filter(({ ids }) => ids.some(([client, clock, length]) => letters(client, clock + length)))
     .map(({ element, runs }) => shownText(profile, element, runsText(runs)))
@@ -101,13 +101,22 @@ function scriptIn({ update }: StrayCopy): ScriptDoc {
   return new ScriptDoc(doc);
 }
 
-/** The whole script of a copy. */
-export const linesIn = (copy: StrayCopy): ScriptLine[] => scriptIn(copy).version();
+/** The whole script of a copy, and its title page. */
+export function contentsOf(copy: StrayCopy): Contents {
+  const script = scriptIn(copy);
+  return { lines: script.version(), titlePage: script.titlePage() };
+}
 
 /** The lines in a copy with words of this person that the server may not have. */
 export function unsentWords(copy: StrayCopy, by: string): string {
   const stored = new Map(copy.unsent.flatMap((note) => (note.by === by ? note.stored : [])));
-  return stored.size ? linesWith(scriptIn(copy), 'feature', (client, end) => end > (stored.get(client) ?? Infinity)) : '';
+  return stored.size ? linesWith(scriptIn(copy), copy.project, (client, end) => end > (stored.get(client) ?? Infinity)) : '';
+}
+
+/** What a script reads like. */
+export interface Contents {
+  lines: ScriptLine[];
+  titlePage: TitlePage;
 }
 
 interface Away {
@@ -165,7 +174,7 @@ export class OpenScript {
 
   private constructor(
     private readonly doc: Y.Doc,
-    readonly project: Pick<ProjectDetail, 'id' | 'edition' | 'title' | 'formatProfile'>,
+    readonly project: Pick<ProjectDetail, 'id' | 'edition' | 'title' | 'formatProfile' | 'headingSpace'>,
     private readonly user: CurrentUser,
     /** As the server has said last. */
     public role: Role,
@@ -480,7 +489,7 @@ export class OpenScript {
   unsent(): string {
     if (!this.unsaved) return '';
     const { sent, script } = this;
-    return linesWith(script, this.project.formatProfile, (client, end) => script.isOwn(client) && end > (sent.get(client) ?? 0));
+    return linesWith(script, this.project, (client, end) => script.isOwn(client) && end > (sent.get(client) ?? 0));
   }
 
   /** What another page in this browser had not sent when it was closed goes in with what is written here. */
@@ -524,8 +533,8 @@ export class OpenScript {
   private readonly onReturn = (): void => this.later(CLOSING_MS, () => this.synced && void this.takeOver());
 
   /** Keep a version of what this person had, for everybody to look up in History. */
-  private async keep(lines: readonly ScriptLine[]): Promise<boolean> {
-    return (await api<{ kept: boolean }>(`/projects/${this.project.id}/snapshots/own`, { method: 'POST', body: { lines } })).kept;
+  private async keep({ lines, titlePage }: Contents): Promise<boolean> {
+    return (await api<{ kept: boolean }>(`/projects/${this.project.id}/snapshots/own`, { method: 'POST', body: { lines, titlePage } })).kept;
   }
 
   /**
@@ -534,7 +543,7 @@ export class OpenScript {
    */
   async keepOwn(): Promise<boolean> {
     const lines = this.script.version();
-    const kept = can(this.role, 'edit') && lines.length > 0 && (await this.keep(lines));
+    const kept = can(this.role, 'edit') && lines.length > 0 && (await this.keep({ lines, titlePage: this.script.titlePage() }));
     await this.forget();
     return kept;
   }
@@ -557,7 +566,7 @@ export class OpenScript {
     if (!away?.mine) return;
     const count = changedByBoth(away.base, away.mine, this.script.version());
     if (!count) return;
-    const inHistory = await this.keep(away.mine).catch(() => false);
+    const inHistory = await this.keep({ lines: away.mine, titlePage: this.script.titlePage() }).catch(() => false);
     const lines = count === 1 ? 'one line' : `${count} lines`;
     this.tell({
       text: `While you were offline, somebody else changed ${lines} that you changed too. The script has the changes of both of you, so please read ${count === 1 ? 'it' : 'them'} again.${inHistory ? ' Your own copy is in History.' : ''}`,
@@ -578,7 +587,7 @@ export class OpenScript {
           const answer = await api<{ kept: boolean }>(`/projects/${this.project.id}/snapshots/old-copy`, { method: 'POST', body: { update: base64(update) } });
           if (answer.kept) kept.add('This browser had words that never reached the server. They are in History as a version of their own.');
         } else if (!Y.snapshotContainsUpdate(Y.snapshot(this.doc), update)) {
-          if (await this.keep(linesIn(copy))) kept.add('This script was put back from a backup. What this browser had of it is in History as a version of its own.');
+          if (await this.keep(contentsOf(copy))) kept.add('This script was put back from a backup. What this browser had of it is in History as a version of its own.');
         }
         remove();
       } catch (error) {
@@ -597,7 +606,7 @@ export class OpenScript {
     else if (held.copy.ofSomebodyElse) {
       this.tell({ text: 'Somebody else has used this browser and has written words in this script that never reached the server. They go in when that person signs in here and opens it.' });
     } else {
-      const words = linesWith(new ScriptDoc(held.doc), this.project.formatProfile, (client, end) => end > Y.getState(this.doc.store, client));
+      const words = linesWith(new ScriptDoc(held.doc), this.project, (client, end) => end > Y.getState(this.doc.store, client));
       this.tell({
         text: `This browser has ${words ? 'words' : 'changes'} of yours that never reached the server, and you can no longer edit this script. They stay in this browser and go in if you can edit it again.`,
         ...(words && { words }),

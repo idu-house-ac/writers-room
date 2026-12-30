@@ -8,11 +8,14 @@
 // Dragging a scene leaves the text alone as well. It is written down as a move ("these lines now
 // stand behind that line"), and everybody replays the moves in the same order.
 //
+// The title page is a map beside the text, with one entry for each field: whoever writes in a field last, wins.
+//
 // What the script reads like is worked out from those stored facts by layout.ts, in the same way
 // everywhere. Nobody has to repair anything after two people did something at the same moment, so
 // two programs can never keep correcting each other.
 import * as Y from 'yjs';
 import { ELEMENT_TYPES, type ElementType } from '../format/elements';
+import { TITLE_PAGE_FIELDS, titlePageOf, titlePageText, type TitlePage } from '../format/titlePage';
 import { Copies } from './copies';
 import { pushIds } from './ids';
 import { LayoutKeeper, isStart, type Layout, type Line, type Segment } from './layout';
@@ -163,6 +166,7 @@ export class ScriptDoc {
   readonly text: Y.Text;
   readonly moves: Y.Array<Move>;
   readonly copied: Y.Array<Copy>;
+  private readonly titleFields: Y.Map<unknown>;
   private readonly clients: Partial<Record<Writing, number>> = {};
   private readonly keeper: LayoutKeeper;
   private knownCopies: Copies | null = null;
@@ -173,6 +177,7 @@ export class ScriptDoc {
     this.text = doc.getText('text');
     this.moves = doc.getArray('moves');
     this.copied = doc.getArray('copies');
+    this.titleFields = doc.getMap('titlePage');
     this.keeper = new LayoutKeeper(this);
     // Yjs remembers positions in the text to find them faster. Edits by number would leave those behind.
     (this.text as unknown as { _searchMarker: null })._searchMarker = null;
@@ -224,6 +229,27 @@ export class ScriptDoc {
   /** The same with the numbers of all characters, to go back to later (see `Pen.rewrite`). */
   version(): ScriptLine[] {
     return this.lines.map(({ id, element, runs, ids }) => ({ id, element, runs, ids }));
+  }
+
+  titlePage(): TitlePage {
+    return titlePageOf(this.titleFields.toJSON());
+  }
+
+  /** Write in some of its fields. Those that stay the same are not touched, so what a colleague writes in them meanwhile stays. */
+  setTitlePage(fields: Partial<TitlePage>): void {
+    const now = this.titlePage();
+    this.doc.transact(() => {
+      for (const field of TITLE_PAGE_FIELDS) {
+        const text = fields[field] === undefined ? now[field] : titlePageText(field, fields[field]);
+        if (text !== now[field]) this.titleFields.set(field, text);
+      }
+    });
+  }
+
+  /** Hear of every change of the title page. Returns how to stop that. */
+  onTitlePage(tell: () => void): () => void {
+    this.titleFields.observe(tell);
+    return () => this.titleFields.unobserve(tell);
   }
 
   /** The piece of the shared text that holds a character, also when it has been erased since. */

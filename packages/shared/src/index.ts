@@ -136,6 +136,7 @@ export interface ProjectSummary {
   id: string;
   title: string;
   formatProfile: FormatProfileId;
+  headingSpace: HeadingSpace;
   myRole: Role;
   pageCount: number; // 0 as long as nothing is written
   createdAt: string;
@@ -236,6 +237,9 @@ export interface ApiError {
 }
 
 import type { ScriptBlock } from './format/pagination';
+import type { HeadingSpace } from './format/profiles';
+import type { TitlePage } from './format/titlePage';
+import type { ScriptLine } from './script/model';
 
 export * from './password';
 export * from './format/elements';
@@ -244,6 +248,7 @@ export * from './format/profiles';
 export * from './format/wrap';
 export * from './format/pagination';
 export * from './format/script';
+export * from './format/titlePage';
 
 // ---- Comments and notifications (M3) ----
 
@@ -339,6 +344,9 @@ export interface SnapshotPage {
 
 export interface SnapshotDetail extends SnapshotSummary {
   blocks: ScriptBlock[];
+  lines: Pick<ScriptLine, 'element' | 'runs'>[];
+  /** Null in versions from before there were title pages. */
+  titlePage: TitlePage | null;
 }
 
 // ---- The server ----
@@ -394,7 +402,7 @@ export type LiveMessage =
    * `before` is the id of the copy from before. Only whoever went back gets it, to take that back.
    */
   | { type: 'restore'; by: string; version: SnapshotSummary | null; before?: string }
-  /** The title, the members or their roles have changed. */
+  /** The title, the page setup, the members or their roles have changed. */
   | { type: 'project' }
   | { type: 'comments' };
 

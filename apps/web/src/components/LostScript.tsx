@@ -5,11 +5,10 @@ import { runsText, type ScriptLine } from '@writers-room/shared/script';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { hasRead, isOnServer, strayCopies, type KeptProject } from '../editor/browserCopy';
-import { linesIn } from '../editor/collab';
+import { contentsOf, type Contents } from '../editor/collab';
 
-export interface Lost {
+export interface Lost extends Contents {
   project: KeptProject;
-  lines: ScriptLine[];
   remove: () => unknown;
 }
 
@@ -20,14 +19,14 @@ export async function lostScripts(projectId: string, user: Pick<CurrentUser, 'id
   const out: Lost[] = [];
   for (const copy of await strayCopies(projectId, '')) {
     if (copy.old || !hasRead(copy, user) || (await isOnServer(projectId, copy.edition))) continue;
-    const lines = linesIn(copy);
-    if (hasWords(lines)) out.push({ project: copy.project, lines, remove: copy.remove });
+    const contents = contentsOf(copy);
+    if (hasWords(contents.lines)) out.push({ project: copy.project, ...contents, remove: copy.remove });
   }
   return out;
 }
 
 /** The backup does not have the project, or not this person in it. Then what is in this browser can be all there is of the script. */
-export function LostScript({ project, lines, remove }: Lost) {
+export function LostScript({ project, lines, titlePage, remove }: Lost) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
@@ -37,7 +36,7 @@ export function LostScript({ project, lines, remove }: Lost) {
     setBusy(true);
     setError(null);
     try {
-      const made = await api<{ project: ProjectDetail }>('/projects', { method: 'POST', body: { ...project, lines } });
+      const made = await api<{ project: ProjectDetail }>('/projects', { method: 'POST', body: { ...project, lines, titlePage } });
       await remove();
       navigate(`/projects/${made.project.id}`);
     } catch (err) {
@@ -68,7 +67,7 @@ export function LostScript({ project, lines, remove }: Lost) {
             className="input words"
             readOnly
             rows={16}
-            value={lines.map(({ element, runs }) => shownText(getProfile(project.formatProfile), element, runsText(runs))).join('\n')}
+            value={lines.map(({ element, runs }) => shownText(getProfile(project), element, runsText(runs))).join('\n')}
             aria-label="The script in this browser"
           />
           <div className="row wrap">

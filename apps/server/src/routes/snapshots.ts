@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ELEMENT_TYPES, SNAPSHOT_LISTS, type SnapshotPage, type SnapshotSummary } from '@writers-room/shared';
+import { ELEMENT_TYPES, SNAPSHOT_LISTS, titlePageOf, type SnapshotPage, type SnapshotSummary, type TitlePage } from '@writers-room/shared';
 import { MARKS, type ScriptLine } from '@writers-room/shared/script';
 import type { AppContext } from '../app';
 import { unsentLinesOf } from '../convert';
@@ -22,6 +22,8 @@ const lineSchema = z.object({
   ids: z.array(z.tuple([count, count, count])).optional(),
 }) satisfies z.ZodType<ScriptLine>;
 export const linesSchema = z.array(lineSchema).max(100_000);
+/** Whatever is in it, a title page is what comes out. */
+export const titlePageSchema = z.record(z.string(), z.unknown()).transform(titlePageOf);
 
 const pageSchema = z.object({ list: z.enum(SNAPSHOT_LISTS).optional(), limit: z.coerce.number().int().positive().optional() });
 
@@ -30,11 +32,13 @@ export const LARGE = { bodyLimit: 16 * 1024 * 1024 };
 
 export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Keep what somebody had written as a version of its own. Says whether it is not the script as it is now anyway. */
-  const keepOwn = async (projectId: string, userId: string, lines: readonly VersionLine[]): Promise<boolean> => {
+  const keepOwn = async (projectId: string, userId: string, lines: readonly VersionLine[], theirs?: TitlePage): Promise<boolean> => {
     const now = await ctx.live.read(projectId);
-    if (hashOf(lines) === hashOf(now.lines)) return false;
+    // A page from before an update says nothing about it.
+    const reading = { lines, titlePage: theirs ?? now.titlePage };
+    if (hashOf(reading) === hashOf(now)) return false;
     // Others can have had the same. Then it is in History already.
-    await takeSnapshot(ctx.db, projectId, lines, { kind: 'offline', createdBy: userId, authors: [userId], profile: now.profile, unlessSameAs: 'any' });
+    await takeSnapshot(ctx.db, projectId, reading, { kind: 'offline', createdBy: userId, authors: [userId], setup: now.setup, unlessSameAs: 'any' });
     return true;
   };
 
@@ -76,8 +80,8 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post<P>('/projects/:id/snapshots/own', LARGE, async (request) => {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'edit');
-    const { lines } = parseBody(z.object({ lines: linesSchema }), request.body);
-    return { kept: await keepOwn(request.params.id, user.id, lines) };
+    const { lines, titlePage } = parseBody(z.object({ lines: linesSchema, titlePage: titlePageSchema.optional() }), request.body);
+    return { kept: await keepOwn(request.params.id, user.id, lines, titlePage) };
   });
 
   // The same from a browser that was last used before scripts were stored the way they are now.

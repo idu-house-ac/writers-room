@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CurrentUser, LiveHello, LiveMessage, LiveRefusal, ProjectDetail, Role } from '@writers-room/shared';
 import { Pen, ScriptDoc, newLineId, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { BrowserCopy, keptScripts, leaveBrowser, strayCopies, type Unsent } from '../src/editor/browserCopy';
-import { OpenScript, changedByBoth, linesIn, unsentWords, type Notice } from '../src/editor/collab';
+import { OpenScript, changedByBoth, contentsOf, unsentWords, type Notice } from '../src/editor/collab';
 import { clearCopies } from '../src/components/leftCopies';
 import { LEAVING, afterTheLastPerson, readyToLeave } from '../src/lib/signOut';
 import { random } from './simulate';
@@ -639,7 +639,7 @@ describe('when the server does not let a page in any more', () => {
     await leave(page);
     expect(await keptScripts()).toEqual([{ id: PROJECT, edition: 'one', project: { title: 'Night Shift', formatProfile: 'tv_single' }, readers: ['ann', 'ann@example.com'], unsent: [] }]);
     const [copy] = await strayCopies(PROJECT, '');
-    expect(linesIn(copy!)).toMatchObject([{ element: 'action', runs: [{ text: 'Rain.' }] }]);
+    expect(contentsOf(copy!).lines).toMatchObject([{ element: 'action', runs: [{ text: 'Rain.' }] }]);
   });
 
   it.each<LiveRefusal>(['signed-out', 'other-person', 'account-closed', 'update-required', 'other-edition', 'not-in-backup', 'no-access', 'not-converted'])('says why, and does not go on knocking (%s)', async (reason) => {

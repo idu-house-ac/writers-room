@@ -6,7 +6,7 @@ import { shownInPlace, type FormatProfile } from '@writers-room/shared';
 import { elementOf } from './elements';
 import { FROM_SCRIPT } from './sync/ids';
 import { changedWindow, findLine } from './sync/lines';
-import { inCapitals, placesIn, putInstead, small } from './words';
+import { inCapitals, placesIn, plain, putInstead, straight } from './words';
 
 export interface Match {
   from: number;
@@ -39,7 +39,7 @@ type SearchMeta =
   | { current: number }
   /** The first match from here on is the current one after a change. */
   | { next: number }
-  /** The first match from the caret on is the current one. */
+  /** The match that the caret is in is the current one, or else the first one behind it. */
   | { aim: true };
 
 export const searchKey = new PluginKey<SearchState>('search');
@@ -48,8 +48,8 @@ const NOTHING: Omit<SearchState, 'choices' | 'known'> = { query: '', matches: []
 
 function findMatches(doc: PmNode, { query, choices: { matchCase, wholeWords }, known }: Pick<SearchState, 'query' | 'choices' | 'known'>, profile: FormatProfile): Match[] {
   /** With capitals it goes by what the page shows: a name typed as "will" stands there as WILL. */
-  const textOf = (line: PmNode) => (matchCase ? shownInPlace(profile, elementOf(line), line.textContent) : small(line.textContent));
-  const words = matchCase ? query : small(query);
+  const textOf = (line: PmNode) => (matchCase ? straight(shownInPlace(profile, elementOf(line), line.textContent)) : plain(line.textContent));
+  const words = matchCase ? straight(query) : plain(query);
   const out: Match[] = [];
   doc.forEach((line, pos) => {
     let places = known.get(line);
@@ -114,7 +114,7 @@ export function searchPlugin(profile: FormatProfile): Plugin<SearchState> {
         if (meta && 'query' in meta) return search(state, meta.query, meta.choices ?? prev.choices, profile);
         if (!prev.query) return prev;
         if (meta && 'current' in meta) return withCurrent(prev, tr.doc, meta.current);
-        if (meta && 'aim' in meta) return withCurrent(prev, tr.doc, firstFrom(prev.matches, state.selection.from));
+        if (meta && 'aim' in meta) return withCurrent(prev, tr.doc, Math.max(prev.matches.findIndex((m) => m.to > state.selection.from), 0));
         const isAway = prev.isAway || (tr.selectionSet && !tr.getMeta(FROM_SCRIPT));
         if (!tr.docChanged) return isAway === prev.isAway ? prev : { ...prev, isAway };
         const matches = findMatches(tr.doc, prev, profile);
@@ -158,27 +158,41 @@ export function stepSearch(state: EditorState, step: 1 | -1): Transaction {
   return tell(choose(state.tr, matches[index]!), { current: index });
 }
 
-/** After Undo: the match that was there before is the current one again. */
+/** After Undo, the match that was there before is the current one again. Replace goes on from where the caret has been put. */
 export const aimSearch = (state: EditorState): Transaction => tell(state.tr, { aim: true });
 
-/** What comes in the place of a match: a name in capitals stays in capitals. */
-function instead(state: EditorState, { from, to }: Match, replacement: string): string {
-  const { matchCase } = searchKey.getState(state)!.choices;
-  return !matchCase && inCapitals(state.doc.textBetween(from, to)) ? replacement.toUpperCase() : replacement;
+/**
+ * What comes in the place of a match, or null when it reads like that already. A name in capitals stays in capitals,
+ * unless taking them off is all that somebody wants: TOMAS becomes Tomas. When they look for "nadia" to make it "Nadia",
+ * they do not think of NADIA.
+ */
+function instead(state: EditorState, { from, to }: Match, replacement: string): string | null {
+  const { query, choices } = searchKey.getState(state)!;
+  const old = state.doc.textBetween(from, to);
+  const stays = !choices.matchCase && inCapitals(old) && !(inCapitals(query) && plain(query) === plain(replacement));
+  const words = stays ? replacement.toUpperCase() : replacement;
+  return words === old ? null : words;
 }
 
+/** Goes on to the next match, also when there was nothing to change. */
 export function replaceCurrent(state: EditorState, replacement: string): Transaction | null {
   const match = currentMatch(state);
   if (!match) return null;
   const words = instead(state, match, replacement);
+  const { current, matches } = searchKey.getState(state)!;
+  if (words === null) return tell(state.tr, { current: (current + 1) % matches.length });
   // Go on behind it, also when what was put in holds what is looked for.
   return putInstead(state.tr, match.from, match.to, words).setMeta(searchKey, { next: match.from + words.length });
 }
 
+/** One step for each place that changes. */
 export function replaceAll(state: EditorState, replacement: string): Transaction | null {
   const matches = searchKey.getState(state)?.matches ?? [];
   if (!matches.length) return null;
   const { tr } = state;
-  for (const match of [...matches].reverse()) putInstead(tr, match.from, match.to, instead(state, match, replacement));
+  for (const match of [...matches].reverse()) {
+    const words = instead(state, match, replacement);
+    if (words !== null) putInstead(tr, match.from, match.to, words);
+  }
   return tr;
 }

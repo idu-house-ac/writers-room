@@ -1,20 +1,52 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { EditorState, Transaction } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
+import { shownInPlace, type FormatProfile } from '@writers-room/shared';
+import { elementOf } from './elements';
 import { goIntoScript, showPlace } from './place';
-import { aimSearch, chooseCurrent, currentMatch, replaceAll, replaceCurrent, searchKey, setSearch, stepSearch, type SearchChoices } from './search';
+import { aimSearch, chooseCurrent, currentMatch, replaceAll, replaceCurrent, searchKey, setSearch, stepSearch, type Match, type SearchChoices } from './search';
 import type { ScriptUndo } from './sync/undo';
 
-/** What is selected, if it is in one line. */
-const chosenWords = ({ doc, selection: { $from, $to } }: EditorState): string =>
-  $from.parent.isTextblock && $from.sameParent($to) ? doc.textBetween($from.pos, $to.pos).trim() : '';
+/** What is selected, as the page shows it, if it is in one line. */
+const chosenWords = ({ selection: { $from, $to } }: EditorState, profile: FormatProfile): string =>
+  $from.parent.isTextblock && $from.sameParent($to) ? shownInPlace(profile, elementOf($from.parent), $from.parent.textContent).slice($from.parentOffset, $to.parentOffset).trim() : '';
 
-/** How often Replace was pressed just now, and how often that was taken back. */
-const NONE = { done: 0, undone: 0 };
+/**
+ * Where somebody was last, apart from this bar: in the script, or in a field such as that of a comment. A button that is
+ * pressed has the keyboard for a moment, but nobody goes on writing there. Those who only read have no keyboard in the
+ * script, so a click in it counts as well.
+ */
+let wasIn: Element | null = null;
+const remember = ({ target }: Event) => {
+  const place = target instanceof Element && target.closest('input, textarea, .paper');
+  if (place && !place.closest('.findbar')) wasIn = place;
+};
+document.addEventListener('focusin', remember);
+document.addEventListener('mousedown', remember, true);
+
+/** Gives the keyboard back to where somebody was, so that the rest of a comment does not end up in the script. */
+function goBack(view: EditorView): void {
+  // The title is saved as soon as one leaves its field, and then there is only its button.
+  const isTitle = wasIn?.matches('[aria-label="Project title"]') && !wasIn.isConnected;
+  const field = isTitle ? document.querySelector('.title-button') : wasIn;
+  if (field instanceof HTMLElement && field !== view.dom) field.focus();
+  if (!field || document.activeElement !== field) goIntoScript(view);
+}
+
+/** What Replace has done just now, as steps of Undo, and how many of them were taken back. */
+interface Replaced {
+  done: readonly object[];
+  undone: number;
+}
+
+const SAME = 'Nothing to change.';
+const CAPITALS = 'Nothing changed: capitals stay, unless Match case is on.';
 
 export function FindBar(props: {
   editor: Editor | null;
   undo: ScriptUndo;
+  profile: FormatProfile;
   canEdit: boolean;
   /** Another number each time that Find is asked for, also when it is open already. */
   asked: number;
@@ -22,14 +54,14 @@ export function FindBar(props: {
   /** The window goes to a match. */
   onGo: () => void;
 }) {
-  const { editor, undo, canEdit, asked, onClose, onGo } = props;
-  const [query, setQuery] = useState(() => (editor ? chosenWords(editor.state) : ''));
+  const { editor, undo, profile, canEdit, asked, onClose, onGo } = props;
+  const [query, setQuery] = useState(() => (editor ? chosenWords(editor.state, profile) : ''));
   const [replacement, setReplacement] = useState('');
   const [said, setSaid] = useState('');
   const bar = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  /** As long as nothing else is done, Undo in here is about these. */
-  const replaced = useRef(NONE);
+  /** As long as nothing else is done, Undo in here is about this. */
+  const replaced = useRef<Replaced | null>(null);
   /** Where the window was when Find was asked for, and where it has gone since. Null once somebody has gone on to a match: then that is where they want to be. */
   const cameFrom = useRef<{ top: number; now: number } | null>(null);
   const area = () => editor?.view.dom.closest<HTMLElement>('.paper-scroll');
@@ -44,12 +76,14 @@ export function FindBar(props: {
   const total = matches.length;
 
   const dispatch = (tr: Transaction) => editor?.view.dispatch(tr);
-  const show = () => {
+  /** Takes the window to the current match, and says whether it had to move for that. */
+  const show = (): boolean => {
     const match = editor && currentMatch(editor.state);
-    if (!match) return;
+    if (!match) return false;
     onGo();
-    showPlace(editor.view, match.from, match.to);
+    const hasMoved = showPlace(editor.view, match.from, match.to);
     if (cameFrom.current) cameFrom.current.now = area()!.scrollTop;
+    return hasMoved;
   };
   const look = (words: string, how: SearchChoices = found().choices) => {
     if (!editor) return;
@@ -74,7 +108,7 @@ export function FindBar(props: {
   useEffect(() => {
     if (asked === answered) return;
     const isOutside = !bar.current!.contains(document.activeElement);
-    const words = editor && isOutside ? chosenWords(editor.state) : '';
+    const words = editor && isOutside ? chosenWords(editor.state, profile) : '';
     if (isOutside) begin();
     if (words) look(words);
     setAnswered(asked);
@@ -88,7 +122,7 @@ export function FindBar(props: {
   // Whatever is done elsewhere, Undo in here is not about Replace any more.
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      if (!bar.current?.contains(e.target as Node)) replaced.current = NONE;
+      if (!bar.current?.contains(e.target as Node)) replaced.current = null;
     };
     document.addEventListener('mousedown', onDown, true);
     return () => document.removeEventListener('mousedown', onDown, true);
@@ -103,25 +137,36 @@ export function FindBar(props: {
   };
   const toggle = (choice: keyof SearchChoices) => look(query, { ...found().choices, [choice]: !found().choices[choice] });
 
-  /** Each press of Replace is one step for Undo. */
-  const replace = (tr: Transaction | null | undefined) => {
-    if (!tr) return false;
+  /** Each press of Replace that changes something is one step for Undo. Says so if it does not. */
+  const replace = (tr: Transaction, places: readonly Match[], done: string) => {
+    const { doc } = editor!.state;
+    const { last } = undo;
     cameFrom.current = null;
     undo.pause();
     dispatch(tr);
     undo.pause();
-    replaced.current = { done: replaced.current.done + 1, undone: 0 };
-    return true;
+    const before = replaced.current ?? { done: [], undone: 0 };
+    replaced.current = undo.last && undo.last !== last ? { done: [...before.done, undo.last], undone: 0 } : before;
+    if (tr.docChanged) setSaid(done);
+    else setSaid(places.every(({ from, to }) => doc.textBetween(from, to) === replacement) ? SAME : CAPITALS);
   };
   const replaceOne = () => {
-    if (!editor || !replace(replaceCurrent(editor.state, replacement))) return;
-    setSaid('Replaced.');
+    if (!editor || !currentMatch(editor.state)) return;
+    const { isAway, current: before } = searchKey.getState(editor.state)!;
+    if (isAway) dispatch(aimSearch(editor.state));
+    // Only what somebody has seen is changed. If it was out of the window, or another one was marked, it is shown first.
+    if (show() || found().current !== before) {
+      cameFrom.current = null;
+      setSaid('Press again to replace it.');
+      return;
+    }
+    replace(replaceCurrent(editor.state, replacement)!, [currentMatch(editor.state)!], 'Replaced.');
     dispatch(chooseCurrent(editor.state));
     show();
   };
   const replaceEvery = () => {
-    const { length } = found().matches;
-    if (editor && replace(replaceAll(editor.state, replacement))) setSaid(`Replaced ${length}.`);
+    const tr = editor && replaceAll(editor.state, replacement);
+    if (tr) replace(tr, found().matches, `Replaced ${tr.steps.length}.`);
   };
 
   /** Undo right after Replace is about the script, and not about what is typed in here. */
@@ -129,16 +174,21 @@ export function FindBar(props: {
     const key = e.key.toLowerCase();
     if (!editor || !(e.metaKey || e.ctrlKey) || e.altKey || (key !== 'z' && key !== 'y')) return false;
     const what = key === 'y' || e.shiftKey ? 'redo' : 'undo';
+    const { last } = undo;
+    // Somebody can also have gone on in the script without leaving the bar: a click on Replace leaves the keyboard there.
+    if (replaced.current?.done.length && replaced.current.done.at(-1) !== last) replaced.current = null;
+    if (!canEdit || !replaced.current) return false;
     const { done, undone } = replaced.current;
-    if (!canEdit || !(done || undone)) return false;
-    if (!(what === 'undo' ? done : undone)) {
+    // When a colleague has taken out a line since, there can be less to bring again than was taken back.
+    if (!(what === 'undo' ? done.length : undone && undo.canRedo)) {
       // The browser would take back something that was typed in one of the fields now.
       setSaid(what === 'undo' ? 'Nothing more to take back.' : 'Nothing more to replace again.');
       return true;
     }
-    replaced.current = what === 'undo' ? { done: done - 1, undone: undone + 1 } : { done: done + 1, undone: undone - 1 };
     const { doc } = editor.state;
     undo[what](editor.state);
+    if (what === 'undo') replaced.current = { done: done.slice(0, -1), undone: undone + 1 };
+    else replaced.current = { done: undo.last && undo.last !== last ? [...done, undo.last] : done, undone: undone - 1 };
     // When a colleague has changed it since, nothing happens, and the page says so.
     setSaid(editor.state.doc.eq(doc) ? '' : what === 'undo' ? 'Taken back.' : 'Replaced again.');
     dispatch(aimSearch(editor.state));
@@ -152,7 +202,7 @@ export function FindBar(props: {
     if (editor && (at === document.body || bar.current?.contains(at))) {
       const from = cameFrom.current;
       if (!from) dispatch(chooseCurrent(editor.state));
-      goIntoScript(editor.view);
+      goBack(editor.view);
       if (!from) show();
       // Nobody went on to a match, so everything is as it was before, unless they have moved the window by hand.
       else if (area()!.scrollTop === from.now) area()!.scrollTop = from.top;
@@ -182,7 +232,7 @@ export function FindBar(props: {
       onKeyDown={onKeyDown}
       onMouseDown={(e) => (e.target as Element).closest('button') && e.preventDefault()}
       onBlur={(e) => {
-        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) replaced.current = NONE;
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) replaced.current = null;
       }}
     >
       <input
@@ -191,7 +241,7 @@ export function FindBar(props: {
         placeholder="Find"
         value={query}
         onChange={(e) => {
-          replaced.current = NONE;
+          replaced.current = null;
           look(e.target.value);
         }}
         onKeyDown={onEnter((e) => step(e.shiftKey ? -1 : 1))}
@@ -217,7 +267,7 @@ export function FindBar(props: {
             placeholder="Replace with"
             value={replacement}
             onChange={(e) => {
-              replaced.current = NONE;
+              replaced.current = null;
               setReplacement(e.target.value);
             }}
             onKeyDown={onEnter(replaceOne)}

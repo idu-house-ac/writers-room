@@ -5,6 +5,12 @@ import type { Transaction } from '@tiptap/pm/state';
 /** Small letters, each in its old place. The Turkish capital I with a dot is the only letter that would become longer. */
 export const small = (text: string) => text.replaceAll('İ', 'i').toLowerCase();
 
+/** One kind of apostrophe and of quotation mark, each in its old place. Hardly anybody knows which one is in the script: pasted words often have the curly ones. */
+export const straight = (text: string) => text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+
+/** Both of them: what makes no difference when a word is looked for. */
+export const plain = (text: string) => straight(small(text));
+
 /** Letters of every language, with the accents that some keyboards write as a character of their own. */
 const isLetter = (char: string | undefined) => char !== undefined && /[\p{L}\p{M}\p{N}_]/u.test(char);
 

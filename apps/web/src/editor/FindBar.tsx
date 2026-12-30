@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Editor } from '@tiptap/core';
 import type { EditorState, Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
@@ -103,9 +103,10 @@ export function FindBar(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor]);
 
-  // Asked again from inside the bar, it is about the words that are there.
+  // Asked again from inside the bar, it is about the words that are there. An effect of the layout is done before the next
+  // key arrives: a moment later the first letter would be selected as well, and the second one would take its place.
   const [answered, setAnswered] = useState(asked);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (asked === answered) return;
     const isOutside = !bar.current!.contains(document.activeElement);
     const words = editor && isOutside ? chosenWords(editor.state, profile) : '';
@@ -114,7 +115,7 @@ export function FindBar(props: {
     setAnswered(asked);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asked]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     input.current!.focus();
     input.current!.select();
   }, [answered]);

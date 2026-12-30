@@ -233,9 +233,12 @@ test('Find begins with what is selected, and selects it when it is asked for aga
   await expect(box(olive)).toHaveValue('awning');
   await expect(count(olive)).toHaveText('1 of 1');
   await keyboard.press('ArrowRight');
-  await keyboard.press('ControlOrMeta+f');
-  await olive.type('tom');
-  await expect(box(olive)).toHaveValue('tom');
+  // Whoever types at once loses no letter.
+  for (const word of ['tomas', 'door', 'tom']) {
+    await keyboard.press('ControlOrMeta+f');
+    await keyboard.type(word);
+    await expect(box(olive)).toHaveValue(word);
+  }
   // Also with words that are selected in the script by then.
   await olive.select('drags', 'Rain.');
   await keyboard.press('ControlOrMeta+f');

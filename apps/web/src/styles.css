@@ -18,6 +18,8 @@
   --ok: #4fc48b;
   --paper: #fbf8f1;
   --paper-ink: #1c1a17;
+  /* Grey letters on the paper, which is light in both themes */
+  --paper-muted: #6b645b;
   --radius: 10px;
   --radius-lg: 14px;
   --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;

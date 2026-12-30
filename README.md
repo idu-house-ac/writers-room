@@ -112,6 +112,9 @@ Open a project and type. The editor follows the usual screenwriting flow:
 **Finding your way**
 
 - Page view shows pages as they will print, with (MORE) and (CONT'D) on split dialogue. Draft view hides page breaks.
+- **Find** (Ctrl/Cmd+F) shows the first match from the caret on while you type. Enter, Shift+Enter and the arrows go on from match to match. Esc closes it: the match stays selected, or, if you have not gone on to one, you are back where you were. Next to it are **Match case**, **Whole words** and, for those who may write, **Replace**.
+- **Scenes, Characters and Locations** at the left lead to their lines: a scene to its heading, a name to its next line and a place to its next scene. Drag a scene to move it.
+- **Rename** beside a character shows what will change before it does: the lines with the name above a speech all go along, and every other place is listed with its words and a tick to take off. It is one step for Undo.
 - Select text and press **Comment** (or Ctrl/Cmd+Alt+M) to start a thread. Type `@` in a comment to mention a member; they get a notification under the bell. Comments stay attached to their words as the script changes. Commenters can comment but not edit; Readers can read the script and its comments.
 - **History** lists every saved version. Name the current one as a draft, preview any version, compare two (or one against the script now), and restore. Restoring saves the current text first and updates everyone's screen; nothing is ever deleted.
 - Everyone in the project can type at the same time, in the same scene and in the same line. Your caret and what you have selected stay where they are when others write, and **Undo** takes back only what you did yourself. A scene can be dragged in the list while somebody is typing in it. Avatars in the header show who is here; click one to follow their cursor.

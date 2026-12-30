@@ -18,6 +18,12 @@ Kept short, newest first. Each entry says what was chosen, why, and what was che
 
 **The mouse leaves the keyboard in the script.** A click on a button above or beside the script does not take the focus (`keepWriting` in `EditorScreen.tsx`), so one can go on writing at once. The list of elements had to become a menu for that: a list box of the browser takes the keyboard and does not give it back. With the keyboard itself, the focus moves as everywhere else. Because Tab belongs to the script, Esc and then Tab leaves it (`leaving.ts`), as the [W3C's guidance on keyboard traps](https://www.w3.org/WAI/WCAG21/Understanding/no-keyboard-trap.html) asks for: there is a way out, and the status bar names it.
 
+**Find goes to its matches.** Before, it only counted them, and a match further away stayed out of sight. Now the window goes to the first one from the caret on while somebody is typing in the box. As long as they have not gone on from there (Enter, an arrow, Replace), Esc puts caret and window back: they were only looking. "Match case" goes by the capitals that the page shows, because that is what one sees: a name typed as "will" stands there as WILL. The search is worked out anew for each change, about 1 ms for 4,000 lines, but with more than 2,000 matches only the current one is highlighted: drawing them all was what took long.
+
+**Renaming a character asks first.** All lines with that name above a speech change, with their (V.O.) and (CONT'D). Every other place is only offered, because WILL is also a word: ticked are those that are written like a name, not ticked are ordinary words, longer names (YOUNG TOM) and anything in lines that are all in capitals, where the capitals say nothing. The list follows what colleagues do while it is open, and what they add is ticked by the same rules.
+
+**The lists beside the script** are one stop for Tab each, and the arrow keys go through their rows. Rows of scenes are not real buttons, because Firefox is known for not letting those be dragged (not tried there). Moving a scene with the keyboard alone is still missing.
+
 **Left as it is, on purpose.** If two people turn the same line into a parenthetical at the same moment, it gets two pairs of brackets: both wrote a pair, and taking one away would have to guess whose. A heading that is swiped in one go on the keyboard of a phone ("int kitchen") stays action, because it arrives as one composed piece; it can be set in the list.
 
 ## Stage 2: accounts and sharing (Dec 2026)

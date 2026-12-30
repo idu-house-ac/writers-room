@@ -123,8 +123,8 @@ function convert(tr: Transaction, pos: number, to: ElementType, own = false): vo
 function convertLines(tr: Transaction, lines: readonly { pos: number }[], to: ElementType, way?: TabWay | null): Transaction {
   const { selection } = tr;
   const steps = tr.steps.length;
-  // From the last to the first, so that the places of the others stay what they are.
   if (to === 'parenthetical') tr.setMeta(PLACED, true);
+  // From the last to the first, so that the places of the others stay what they are.
   for (const { pos } of [...lines].reverse()) convert(tr, pos, to, way?.bracketed.has(tr.doc.nodeAt(pos)!.attrs.id as string));
   if (!(selection instanceof TextSelection)) return tr;
   const moved = tr.mapping.slice(steps);

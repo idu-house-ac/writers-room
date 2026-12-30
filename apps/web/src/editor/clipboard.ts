@@ -53,7 +53,8 @@ function contentFor(to: ElementType, line: PmNode, profile: FormatProfile): Frag
  *
  * `whole`: the copied piece is made of lines from their beginning to their end. Several of them, or one with
  * its line break, stay lines of their own: in place of an empty line, above a line with the caret in front of it, and
- * below one with the caret at its end, also when a colleague has written on there since. `back`: it goes back to where it was cut, and then everything has to be as it was.
+ * below one with the caret at its end, also when a colleague has written on there since. `back`: it goes back to where
+ * it was cut, and then everything has to be as it was.
  */
 export function pasteLines(state: EditorState, slice: Slice, profile: FormatProfile, whole: boolean, back: LastCut | null = null): Transaction {
   const { tr } = state;

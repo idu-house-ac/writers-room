@@ -27,7 +27,15 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
   const edge = (other: 0 | -1) => <span className="sr-only" tabIndex={0} onFocus={() => [...box.current!.querySelectorAll<HTMLElement>(STOPS)].at(other)?.focus()} />;
 
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="dialog-backdrop"
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        // The browser would take the keyboard away from where it goes back to.
+        e.preventDefault();
+        onClose();
+      }}
+    >
       {edge(-1)}
       <div
         className={`card dialog${wide === 'xl' ? ' dialog-xl' : ''}`}

@@ -1,10 +1,12 @@
 import { Fragment, memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
 import type { Editor } from '@tiptap/core';
 import { can, type ProjectDetail, type SnapshotDetail, type SnapshotList, type SnapshotPage, type SnapshotSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { Avatar } from '../components/Avatar';
 import { listOf } from '../components/sharing';
 import { docBlocks } from '../editor/blocks';
+import { focusAgain } from '../lib/focus';
 import { pagesText } from '../lib/pages';
 import { clockOf, dayOf } from '../lib/time';
 import { goBackTo } from './goBack';
@@ -40,7 +42,8 @@ function Panel(props: Props) {
   const [pages, setPages] = useState<Record<SnapshotList, SnapshotPage> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
-  const [naming, setNaming] = useState(false);
+  const [naming, setNaming] = useState<{ byMouse: boolean } | null>(null);
+  const nameButton = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [compareA, setCompareA] = useState<SnapshotSummary | null>(null);
   const [dialog, setDialog] = useState<{ mode: 'preview'; a: SnapshotDetail } | { mode: 'compare'; a: SnapshotDetail | 'current'; b: SnapshotDetail | 'current' } | null>(null);
@@ -105,20 +108,30 @@ function Panel(props: Props) {
     }
   }
 
+  /** The field goes away, and what is in it. Whoever came with the mouse goes on writing, unless they are somewhere else already. */
+  const stopNaming = () => {
+    flushSync(() => {
+      setNaming(null);
+      setDraftName('');
+    });
+    if (naming?.byMouse && (document.activeElement ?? document.body) === document.body) editor?.view.focus();
+    focusAgain(nameButton.current);
+  };
   const onNameKey = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && draftName.trim() && !busy) void nameDraft();
+    if (e.key === 'Enter' && draftName.trim()) void nameDraft();
     if (e.key !== 'Escape') return;
     // Only this field goes away. Find and focus mode stay as they are.
     e.stopPropagation();
-    setNaming(false);
+    stopNaming();
   };
-  const nameDraft = () =>
-    run(async () => {
+  const nameDraft = async () => {
+    if (busy) return;
+    await run(async () => {
       await api(`/projects/${project.id}/snapshots?brief=1`, { method: 'POST', body: { name: draftName } });
-      setDraftName('');
-      setNaming(false);
+      stopNaming();
       await load();
     });
+  };
 
   const restore = (s: SnapshotSummary, byMouse: boolean) =>
     run(async () => {
@@ -188,15 +201,15 @@ function Panel(props: Props) {
           (naming ? (
             <div className="row">
               <input className="input" placeholder="Draft 2 – table read" value={draftName} autoFocus onChange={(e) => setDraftName(e.target.value)} onKeyDown={onNameKey} aria-label="Draft name" />
-              <button className="btn btn-primary btn-sm" disabled={busy || !draftName.trim()} onClick={nameDraft}>
+              <button className="btn btn-primary btn-sm" disabled={!draftName.trim()} aria-disabled={busy} onClick={nameDraft}>
                 Save
               </button>
-              <button className="btn btn-ghost btn-sm" onClick={() => setNaming(false)}>
+              <button className="btn btn-ghost btn-sm" onClick={stopNaming}>
                 Cancel
               </button>
             </div>
           ) : (
-            <button className="btn btn-sm btn-block" onClick={() => setNaming(true)}>
+            <button className="btn btn-sm btn-block" ref={nameButton} onClick={(e) => setNaming({ byMouse: e.detail > 0 })}>
               Name the current version
             </button>
           ))}

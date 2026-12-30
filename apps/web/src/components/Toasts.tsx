@@ -109,7 +109,8 @@ function Card({ toast: { text, button, seconds }, onClose, onLeft }: { toast: To
         {error && <p className="error">{error}</p>}
       </div>
       {button && (
-        <button type="button" className="btn btn-sm" aria-disabled={busy} onClick={() => void run()}>
+        // The second click of a double click can come to the next message, which would take back what the first one did.
+        <button type="button" className="btn btn-sm" aria-disabled={busy} onClick={(e) => e.detail < 2 && void run()}>
           {button.label}
         </button>
       )}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useSearchParams } from 'react-router';
 import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, type CommentThread, type ProjectDetail } from '@writers-room/shared';
@@ -117,6 +118,10 @@ export function EditorScreen(props: {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyKey, setHistoryKey] = useState(0);
   const { toasts, say, stay, withoutButton, close: closeToast } = useToasts();
+  /** Somebody has pressed Ctrl+S, and is still to hear that the script is saved. */
+  const askedToSave = useRef(false);
+  const focusButton = useRef<HTMLButtonElement>(null);
+  const leaveButton = useRef<HTMLButtonElement>(null);
   const setCommentsOpen = (v: boolean | ((o: boolean) => boolean)) => {
     setCommentsOpenState((o) => {
       const next = typeof v === 'function' ? v(o) : v;
@@ -289,6 +294,36 @@ export function EditorScreen(props: {
     [editor],
   );
 
+  /** The match of Find stays where it is in the window, or else the caret or the line at the top. */
+  const zoomTo = (to: number) => {
+    const area = scroller.current!;
+    const draw = () => flushSync(() => setZoom(to));
+    const match = area.querySelector('.search-current');
+    const [window, was] = [area.getBoundingClientRect(), match?.getBoundingClientRect()];
+    if (match && was!.bottom > window.top && was!.top < window.bottom) {
+      draw();
+      area.scrollTop += match.getBoundingClientRect().top - was!.top;
+    } else if (editor) keepSteady(editor.view, draw);
+    else draw();
+  };
+
+  const setFocusMode = (on: boolean, byMouse: boolean) => {
+    const { activeElement } = document;
+    flushSync(() => setFocus(on));
+    // What has the keyboard can be hidden now, or gone.
+    if (!activeElement || activeElement === document.body || activeElement.getClientRects().length) return;
+    if (canEdit && (on || byMouse)) editor?.view.focus();
+    else (on ? leaveButton : focusButton).current?.focus();
+  };
+
+  const saveText = status === 'saved' ? 'Saved. Writers Room saves while you type.' : statusText(state);
+  const isOnItsWay = status === 'saving' || status === 'connecting';
+  useEffect(() => {
+    if (!askedToSave.current || isOnItsWay) return;
+    askedToSave.current = false;
+    say(saveText);
+  }, [isOnItsWay, saveText, say]);
+
   const onKey = useRef<(e: KeyboardEvent) => void>(() => undefined);
   onKey.current = (e) => {
     const mod = e.metaKey || e.ctrlKey;
@@ -298,7 +333,10 @@ export function EditorScreen(props: {
     // A window in front of the script has the keys to itself.
     if (covered || document.querySelector('[aria-modal=true]')) return;
     if (find) setFindOpen(true);
-    if (save) say(status === 'saved' ? 'Saved. Writers Room saves while you type.' : statusText(state));
+    if (save) {
+      say(saveText);
+      askedToSave.current = isOnItsWay;
+    }
     // On a Mac the Option key makes another sign of the letter.
     if (mod && e.altKey && (e.key.toLowerCase() === 'm' || (e.metaKey && e.code === 'KeyM'))) {
       e.preventDefault();
@@ -312,7 +350,7 @@ export function EditorScreen(props: {
     }
     if (e.key === 'Escape') {
       if (findOpen) setFindOpen(false);
-      else if (focus) setFocus(false);
+      else if (focus) setFocusMode(false, false);
       else if (e.target instanceof Node && editor?.view.dom.contains(e.target)) leaving.next();
     }
   };
@@ -427,9 +465,10 @@ export function EditorScreen(props: {
           mode={mode}
           onMode={setMode}
           zoom={zoom}
-          onZoom={setZoom}
+          onZoom={zoomTo}
           onFind={() => setFindOpen(true)}
-          onFocus={() => setFocus(true)}
+          onFocus={(byMouse) => setFocusMode(true, byMouse)}
+          focusButton={focusButton}
           theme={theme}
           onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           canComment={canComment}
@@ -441,6 +480,11 @@ export function EditorScreen(props: {
       </div>
 
       <div className="editor-body" inert={covered}>
+        {focus && (
+          <button className="btn btn-sm leave-focus" ref={leaveButton} onClick={(e) => setFocusMode(false, e.detail > 0)} title="Leave focus mode (Esc)">
+            Leave focus mode
+          </button>
+        )}
         <Sidebar editor={editor} undo={script.undo} profile={profile} loaded={loaded} canEdit={canEdit} people={people} onGo={stopFollowing} say={say} />
         <div className="paper-scroll" ref={scroller} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus()}>
           {!loaded &&
@@ -502,20 +546,16 @@ export function EditorScreen(props: {
           </>
         )}
         <div className="grow" />
+        {/* One takes the place of the other. The first one stays in the page, because it describes the script to a screen reader. */}
         {can(project.myRole, 'edit') && (
-          <span className="keys" id={KEYS_ID}>
-            Enter and Tab move between elements. Esc, then Tab leaves the script.
+          <span className="keys" id={KEYS_ID} hidden={tabLeaves}>
+            Esc, then Tab leaves the script. Enter and Tab move between elements.
           </span>
         )}
         <span role="status">{tabLeaves && 'Tab now leaves the script'}</span>
         <span>{mode === 'page' ? 'Page view' : 'Draft view'}</span>
       </footer>
 
-      {focus && !covered && (
-        <button className="btn btn-sm leave-focus" onClick={() => setFocus(false)} title="Leave focus mode (Esc)">
-          Leave focus mode
-        </button>
-      )}
       {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} />}
       {sharing && !covered && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} onLeft={props.onLeft} />}
       <Toasts

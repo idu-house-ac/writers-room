@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import type { Notification } from '@writers-room/shared';
 import { api } from '../api';
 import { useAuth } from '../auth';
+import { focusAgain } from '../lib/focus';
 import { timeAgo } from '../lib/time';
 import { Invitations, useInvitations } from './Invitations';
 import { newsLine, newsPlace } from './news';
@@ -45,8 +46,21 @@ export function NotificationBell() {
     const onDoc = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    // A click can leave the keyboard where it was, in the script. Any key there closes the list, and Esc does nothing else.
+    const onKey = (e: KeyboardEvent) => {
+      if (!ref.current || ref.current.contains(e.target as Node) || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      setOpen(false);
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      focusAgain(bell.current);
+    };
     document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey, true);
+    };
   }, [open, load]);
 
   const markRead = (ids?: string[]) => {
@@ -67,6 +81,8 @@ export function NotificationBell() {
         setOpen(false);
         bell.current?.focus();
       }}
+      // The keyboard has gone somewhere else from here, for example to Find.
+      onBlur={(e) => e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && setOpen(false)}
     >
       <button className="btn btn-ghost btn-icon bell" ref={bell} aria-label={`Notifications${count ? `, ${count} new` : ''}`} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         🔔

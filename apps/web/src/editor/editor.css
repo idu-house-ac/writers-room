@@ -3,17 +3,26 @@
 
 .editor-screen { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--bg); }
 .editor-screen.focus-mode .project-head, .editor-screen.focus-mode .toolbar, .editor-screen.focus-mode .sidebar, .editor-screen.focus-mode .account-notice, .editor-screen.focus-mode .statusbar:not(.alert) { display: none; }
-.leave-focus { position: fixed; top: 12px; right: 24px; z-index: 30; opacity: 0.6; }
+/* Without the header they would each move up one row, and what the status bar says would be below the window. */
+.editor-screen > .editor-body { grid-row: 3; }
+.editor-screen > .statusbar { grid-row: 4; }
+/* The way out has a row of its own above the script, so that it lies over nothing. Find and messages are above it, comments and history beside it. */
+.leave-focus { grid-area: 1 / 1; justify-self: end; z-index: 1; margin: 10px 24px; opacity: 0.6; }
 .leave-focus:is(:hover, :focus-visible) { opacity: 1; }
-.editor-screen.focus-mode .editor-body { grid-template-columns: 1fr; }
-.editor-screen.focus-mode .paper-scroll { padding-top: 60px; }
+.editor-screen.focus-mode .editor-body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+.editor-screen.focus-mode .paper-scroll { grid-area: 2 / 1; padding-top: 12px; }
+.editor-screen.focus-mode .comments-panel { grid-area: 1 / 2 / 3; }
+/* Here even the largest page has no letters where the button is, so the page goes up to the edge. */
+@media (min-width: 1360px) {
+  .editor-screen.focus-mode:not(.with-comments) .paper-scroll { grid-row: 1 / 3; padding-top: 60px; }
+}
 
 /* The title gives way first, then the names of who is here, then the faces of everybody. In a narrow window it is two lines. */
 .project-head { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--border); }
 .project-head > * { flex: none; }
 .project-head > .grow { flex: 1 1 0; }
 .project-head h1 { flex: 0 1 auto; min-width: 80px; font-size: 18px; }
-.title-button { display: flex; align-items: center; gap: 7px; max-width: 100%; margin-left: -6px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: text; }
+.title-button { display: flex; align-items: center; gap: 7px; max-width: calc(100% + 6px); margin-left: -6px; padding: 3px 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: text; }
 .title-button:hover { border-color: var(--border-strong); }
 .title-button svg { flex: none; color: var(--muted); }
 .title-button:is(:hover, :focus-visible) svg { color: var(--text); }
@@ -123,9 +132,13 @@
 .ac-item[aria-selected=true] .note { color: inherit; }
 
 /* The rest of the suggested name, behind the caret. It is no text of the script. */
-.paper .el[data-rest]::after { content: attr(data-rest); color: var(--muted); }
+.paper .el[data-rest]::after { content: attr(data-rest); color: var(--paper-muted); }
 
-.statusbar { display: flex; align-items: center; gap: 16px; padding: 5px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: 12.5px; color: var(--muted); }
+/* Always one line, so that the page above it keeps its height. What gives way is the longest one. */
+.statusbar { display: flex; align-items: center; gap: 16px; padding: 5px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.statusbar > * { flex: none; }
+.statusbar > .grow { flex: 1 1 0; }
+.statusbar .keys { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .statusbar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; }
 .statusbar .dot.busy { background: var(--accent); }
 .statusbar .dot.bad { background: var(--danger); }
@@ -137,7 +150,7 @@
 .findbar .sep { width: 1px; height: 22px; background: var(--border-strong); }
 .findbar .count { color: var(--muted); font-size: 12.5px; }
 .findbar .btn[aria-pressed='true'] { background: var(--text); color: var(--bg); }
-.findbar .btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
+:is(.toolbar, .findbar) .btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 
 .editor-loading { display: grid; place-items: center; height: 100vh; color: var(--muted); }
 
@@ -235,9 +248,11 @@ button.quote:hover { color: var(--text); }
   .editor-body, .editor-screen.with-comments .editor-body, .editor-screen.focus-mode.with-comments .editor-body { grid-template-columns: minmax(0, 1fr); position: relative; }
   .sidebar { display: none; }
   .comments-panel { position: absolute; inset: 0 0 0 auto; z-index: 30; width: min(340px, 100%); }
+  /* Below the way out. */
+  .editor-screen.focus-mode .comments-panel { grid-area: 2 / 1; }
   .paper-scroll { padding: 12px 12px 80px; }
   .statusbar .keys { display: none; }
-  .statusbar { gap: 12px; white-space: nowrap; overflow: hidden; }
+  .statusbar { gap: 12px; }
   /* Below the whole head, wherever the button has gone to, and above the comments. */
   .project-head { position: relative; }
   :is(.topbar, .project-head) .menu-wrap { position: static; }

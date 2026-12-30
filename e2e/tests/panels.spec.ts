@@ -116,6 +116,8 @@ test.describe('going back to a version', () => {
     await historyOf(olive).locator('.version', { hasText: 'First draft' }).getByRole('button', { name: 'Restore' }).focus();
     await keyboard.press('Enter');
     await ben.reads(SCRIPT);
+    // Colleagues can have the old script a moment before the message is here.
+    await expect(olive.page.locator('.toast')).toBeFocused();
     await keyboard.press('Tab');
     await expect(olive.page.getByRole('button', { name: 'Take that back' })).toBeFocused();
     await ben.click('Rain. Tomas drags');
@@ -126,9 +128,93 @@ test.describe('going back to a version', () => {
     await expect(olive.page.locator('.toast')).toContainText(BEFORE);
     await olive.reads(rainWith(' He waits.'));
   });
+
+  test('is taken back once by a double click', async ({ room }) => {
+    const { olive, ben } = await room();
+    const { mouse } = olive.page;
+    olive.page.on('dialog', (dialog) => void dialog.accept());
+    await openHistory(olive);
+    await nameDraft(olive, 'First draft');
+    await ben.click('Rain. Tomas drags');
+    await ben.type(' And another chair.');
+    const written = rainWith(' And another chair.');
+    await olive.reads(written);
+    await historyOf(olive).locator('.version', { hasText: 'First draft' }).getByRole('button', { name: 'Restore' }).click();
+    await ben.reads(SCRIPT);
+    const back = olive.page.getByRole('button', { name: 'Take that back' });
+    const { x, y, width, height } = (await back.boundingBox())!;
+    // The second click comes to the button of the next message, which is in the same place by then.
+    await mouse.move(x + width / 2, y + height / 2);
+    await mouse.down();
+    await mouse.up();
+    await expect(olive.page.locator('.toast')).toContainText('You went back to the copy from before a restore');
+    await mouse.down({ clickCount: 2 });
+    await mouse.up({ clickCount: 2 });
+    await olive.page.waitForTimeout(1000);
+    await Promise.all([olive.reads(written), ben.reads(written)]);
+    // A click of its own does what it says.
+    await back.click();
+    await Promise.all([olive.reads(SCRIPT), ben.reads(SCRIPT)]);
+  });
 });
 
 test.describe('History', () => {
+  test('names a draft without losing the keyboard, and forgets a name that was not wanted', async ({ room }) => {
+    const { olive } = await room();
+    const { page } = olive;
+    const { keyboard } = page;
+    const begin = historyOf(olive).getByRole('button', { name: 'Name the current version' });
+    const field = historyOf(olive).getByLabel('Draft name');
+    await olive.click('Unpacked boxes');
+    await openHistory(olive);
+
+    // Whoever came with the mouse goes on writing.
+    for (const end of ['Cancel', 'Escape', 'Save', 'Enter']) {
+      await begin.click();
+      await expect(field).toHaveValue('');
+      await keyboard.type('Half a name');
+      if (end === 'Cancel' || end === 'Save') await historyOf(olive).getByRole('button', { name: end, exact: true }).click();
+      else await keyboard.press(end);
+      await expect(field).toHaveCount(0);
+      await expect(olive.paper, end).toBeFocused();
+    }
+    await olive.type('!');
+    await olive.shows('under a mug.!');
+    await expect(historyOf(olive).locator('.version', { hasText: 'Half a name' })).toHaveCount(2);
+
+    // With the keyboard, the button has it again.
+    for (const end of ['Cancel', 'Escape', 'Save', 'Enter']) {
+      await begin.press('Enter');
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue('');
+      await keyboard.type('Another');
+      if (end === 'Cancel' || end === 'Save') await historyOf(olive).getByRole('button', { name: end, exact: true }).press('Enter');
+      else await keyboard.press(end);
+      await expect(begin, end).toBeFocused();
+    }
+    await expect(historyOf(olive).locator('.version', { hasText: 'Another' })).toHaveCount(2);
+
+    // Nobody is called back who has gone on already, and nothing is lost when it did not work.
+    await page.route('**/snapshots?brief=1', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await route.fallback();
+    });
+    await begin.press('Enter');
+    await keyboard.type('Slow');
+    await keyboard.press('Enter');
+    await page.getByLabel('Find', { exact: true }).or(page.getByRole('button', { name: 'Find', exact: true })).first().click();
+    await expect(begin).toBeVisible();
+    await expect(page.getByLabel('Find', { exact: true })).toBeFocused();
+    await page.unroute('**/snapshots?brief=1');
+    await page.route('**/snapshots?brief=1', (route) => route.abort());
+    await begin.press('Enter');
+    await keyboard.type('Lost');
+    await historyOf(olive).getByRole('button', { name: 'Save', exact: true }).press('Enter');
+    await expect(historyOf(olive).locator('.error')).toBeVisible();
+    await expect(field).toHaveValue('Lost');
+    await expect(historyOf(olive).getByRole('button', { name: 'Save', exact: true })).toBeFocused();
+  });
+
   test('says the day and the time of every version, who wrote it and who named it', async ({ room, arrive }) => {
     const { project, olive, ben } = await room();
     await openHistory(olive);
@@ -452,6 +538,29 @@ test.describe('the projects page', () => {
 
     const { projects } = (await (await api.get('/api/projects')).json()) as { projects: Project[] };
     for (const { id } of [...made, ...projects.filter(({ title }) => title.includes(mark) && title !== made[0]!.title)]) await archive(api, id);
+    await api.dispose();
+  });
+
+  test('says what went wrong until something else is done', async ({ playwright, arrive }) => {
+    const api = await connect(playwright, OLIVE);
+    const made = await newProject(api, `Alone ${Date.now().toString(36)}`);
+    const { page } = await arrive(OLIVE);
+    await page.route('**/duplicate', (route) => route.fulfill({ status: 500, json: { error: { code: 'internal', message: 'Something went wrong on the server.' } } }));
+    // The list is loaded again by itself after a moment. That is not about this.
+    const opened = Date.now();
+    const again = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/projects' && Date.now() - opened > 3500);
+    await page.goto('/');
+    await page.getByRole('button', { name: `Actions for ${made.title}` }).click();
+    await page.getByRole('menuitem', { name: 'Duplicate' }).click();
+    const error = page.getByRole('main').getByRole('alert');
+    await expect(error).toHaveText('Something went wrong on the server.');
+    await again;
+    await page.waitForTimeout(500);
+    await expect(error).toHaveText('Something went wrong on the server.');
+    await page.getByRole('button', { name: `Actions for ${made.title}` }).click();
+    await page.getByRole('menuitem', { name: 'Rename\u2026' }).click();
+    await expect(error).toHaveCount(0);
+    await archive(api, made.id);
     await api.dispose();
   });
 

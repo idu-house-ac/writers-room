@@ -140,7 +140,7 @@ export function DownloadDialog({ project, script, version, onClose, onTitlePage 
         ...(version && { version: version.id }),
       });
       const { blob, name } = await apiFile(`/projects/${project.id}/export?${choices}`, stop.signal);
-      finish(blob, name ?? fileName({ title: project.title, titlePage: null }, kind, today(), version?.name));
+      if (!stop.signal.aborted) finish(blob, name ?? fileName({ title: project.title, titlePage: null }, kind, today(), version?.name));
     } catch (err) {
       if (stop.signal.aborted) return;
       // What the server itself says about it is meant for people, unless it does not know either.

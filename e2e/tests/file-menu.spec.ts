@@ -41,9 +41,11 @@ test('two people fill in one field of the title page at the same time, and each 
   await expect(theirs).toHaveValue(both);
   expect(await sees(mine)).toBe(both.replace('\n', '|\n'));
   expect(await sees(theirs)).toBe(`${both}|`);
-  // It is on the sheet beside the fields, and stored.
+  // It is on the sheet beside the fields, and stored. Whoever does not trust that presses Ctrl+S.
   await expect(fields(ben.page).locator('.sheet')).toContainText('Tel. 555 1234, ask for Dana');
   await expect(fields(olive.page).getByText('Saved', { exact: true })).toBeVisible();
+  await olive.page.keyboard.press('ControlOrMeta+s');
+  await expect(fields(olive.page).getByText('Saved. Writers Room saves while you type.')).toBeVisible();
   await olive.reads(SCRIPT);
 });
 
@@ -342,12 +344,14 @@ test('the File menu can be reached in a narrow window and in focus mode', async 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Focus', exact: true }).click();
-    await page.locator('.focus-file').getByRole('button', { name: 'File' }).click();
+    // With the keyboard, which goes back to where it was.
+    await page.locator('.focus-file').getByRole('button', { name: 'File' }).press('Enter');
     const entry = page.locator('.focus-file').getByRole('menuitem', { name: 'Download…' });
-    await entry.click();
+    await entry.press('Enter');
     await expect(window_(page, /^Download /)).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(window_(page, /^Download /)).toHaveCount(0);
+    await expect(page.locator('.focus-file').getByRole('button', { name: 'File' })).toBeFocused();
     await expect(page.locator('.focus-mode')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await expect(page.locator('.focus-mode')).toHaveCount(0);

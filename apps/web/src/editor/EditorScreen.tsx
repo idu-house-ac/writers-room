@@ -429,6 +429,10 @@ export function EditorScreen(props: {
   // Whoever prints gets the pages, whatever is on the screen: the toolbar, a window or the draft view. Under the card it is somebody else, perhaps.
   usePrintable(() => (loaded && !covered ? { profile, sheets: sheets(script.script.read(), profile, { title: project.title, titlePage }).sheets } : null));
   const closeWindow = useCallback(() => setFileWindow(null), []);
+  // It would come back by itself if this person may write again later.
+  useEffect(() => {
+    if (!canRename) setFileWindow((open) => (open === 'page setup' ? null : open));
+  }, [canRename]);
   const file = (
     <FileMenu
       loaded={loaded}

@@ -957,6 +957,31 @@ describe('undo', () => {
     expect(ben.picture).toBe('one /  yours|');
   });
 
+  describe('of what somebody has typed without a pause', () => {
+    const typed = (...words: string[]) => {
+      const { ann } = two(['1', '']);
+      ann.goTo(0, 0);
+      for (const each of words) ann.type(each);
+      const texts: string[] = [];
+      while (ann.undo.canUndo) (ann.undo.undo(ann.state), texts.push(ann.picture));
+      const again: string[] = [];
+      while (ann.undo.canRedo) (ann.undo.redo(ann.state), again.push(ann.picture));
+      return { texts, again };
+    };
+    it('goes back sentence by sentence', () => {
+      const { texts, again } = typed('She waits. “Really?” he asks. No.');
+      expect(texts).toEqual(['She waits. “Really?” he asks.|', 'She waits. “Really?”|', 'She waits.|', '|']);
+      expect(again).toEqual(['She waits.|', 'She waits. “Really?”|', 'She waits. “Really?” he asks.|', 'She waits. “Really?” he asks. No.|']);
+    });
+    it('and in a long sentence after some words, never in the middle of one', () => {
+      const { texts } = typed('one two three four five six seven eight nine ten eleven twelve');
+      expect(texts).toEqual(['one two three four five six seven|', '|']);
+    });
+    it('but a few words stay one step', () => {
+      expect(typed('one two three').texts).toEqual(['|']);
+    });
+  });
+
   describe('takes back one thing with one press, also when that has been changed since', () => {
     const start = () => {
       const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three'], ['4', 'four']);

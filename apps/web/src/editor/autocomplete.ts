@@ -1,11 +1,11 @@
 // Autocomplete from the script itself: character names on character lines, places and times of day on scene
 // headings, extensions after "NAME (". It opens because of what this person types and never puts in something
 // that they have not begun or picked.
-import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state';
-import type { EditorView } from '@tiptap/pm/view';
+import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { EXTENSIONS, extractCharacters, extractLocations, extractTimes, SCENE_PREFIX, type FormatProfile } from '@writers-room/shared';
 import { docBlocks } from './blocks';
-import { currentBlock, enterCommand, tabCommand } from './commands';
+import { currentBlock, enterAfterSuggestion, tabCommand } from './commands';
 import { FROM_SCRIPT } from './sync/ids';
 
 export interface Suggestion {
@@ -22,25 +22,31 @@ export interface AutocompleteState {
   items: readonly Suggestion[];
   /** Which one is picked; -1 for none. */
   index: number;
+  /**
+   * Something has been typed since the last Esc in a line where names or places can be offered. Esc means "leave it like
+   * that" there, whether or not there was anything to offer, so nobody has to look before pressing it.
+   */
+  fresh: boolean;
 }
 
 export const autocompleteKey = new PluginKey<AutocompleteState>('autocomplete');
 
 const PREFIXES = ['INT. ', 'EXT. ', 'INT./EXT. ', 'I/E '];
 const MAX = 20;
-const CLOSED: AutocompleteState = { items: [], index: -1 };
+const CLOSED: AutocompleteState = { items: [], index: -1, fresh: false };
+const NOTHING: AutocompleteState = { ...CLOSED, fresh: true };
 
 /** What is known that begins with these words. What is known itself comes first, and what is not known comes last, as it was typed. */
 function matching(known: readonly string[], text: string, replaceFrom: number, part: Suggestion['part']): AutocompleteState {
   const words = text.toUpperCase();
   const item = (label: string, typed: boolean): Suggestion => ({ label, replaceFrom, part, typed });
   const longer = known.filter((label) => label.startsWith(words) && label !== words).slice(0, MAX);
-  if (!longer.length) return CLOSED;
+  if (!longer.length) return NOTHING;
   const items = longer.map((label) => item(label, false));
-  if (!words) return { items, index: -1 };
+  if (!words) return { items, index: -1, fresh: true };
   if (known.includes(words)) items.unshift(item(words, true));
   else if (part !== 'prefix' && part !== 'extension') items.push(item(words, true));
-  return { items, index: 0 };
+  return { items, index: 0, fresh: true };
 }
 
 function suggestionsFor(state: EditorState): AutocompleteState {
@@ -75,6 +81,24 @@ function writing(state: EditorState): { id: unknown; text: string } | null {
   return info?.atEnd ? { id: info.node.attrs.id as unknown, text: info.node.textContent } : null;
 }
 
+/** Whether something was put in, and not only taken out. */
+const putsIn = (tr: Transaction) =>
+  tr.mapping.maps.some((map) => {
+    let more = false;
+    map.forEach((_from, _to, from, to) => void (more ||= to > from));
+    return more;
+  });
+
+/** The rest of what is picked, in grey behind the caret: it shows what Enter would make of the line. */
+function ghost(state: EditorState): DecorationSet | null {
+  const { items, index } = autocompleteKey.getState(state)!;
+  const info = currentBlock(state);
+  const item = items[index];
+  if (!item || item.typed || !info) return null;
+  const typed = info.node.textContent.slice(item.replaceFrom).toUpperCase();
+  return DecorationSet.create(state.doc, [Decoration.node(info.before, info.after, { 'data-rest': item.label.slice(typed.length).trimEnd() })]);
+}
+
 /** `step`: called before each thing that is a step of its own for Undo. */
 export function autocompletePlugin(profile: FormatProfile, step: () => void): Plugin<AutocompleteState> {
   /** Puts in what is picked. In a heading one goes on in the same line until the time of day is there. True when that was all. */
@@ -103,13 +127,14 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
         if (!tr.docChanged && !tr.selectionSet) return prev;
         const [before, now] = [writing(old), writing(state)];
         const sameLine = now !== null && before?.id === now.id;
-        // A colleague, or Undo, has changed something.
+        // Not what a colleague or Undo has changed, and not after letters were only taken out: that is how something is corrected.
         const mine = tr.docChanged && !tr.getMeta(FROM_SCRIPT) && !tr.getMeta('uiEvent');
-        if (mine && now && (tr.getMeta('inputRule') || (currentBlock(old)?.node.attrs.id === now.id && currentBlock(old)!.node.textContent !== now.text))) return suggestionsFor(state);
+        if (mine && putsIn(tr) && now && (tr.getMeta('inputRule') || (currentBlock(old)?.node.attrs.id === now.id && currentBlock(old)!.node.textContent !== now.text))) return suggestionsFor(state);
         return sameLine && before!.text === now.text ? prev : CLOSED;
       },
     },
     props: {
+      decorations: ghost,
       attributes: (state) => {
         const st = autocompleteKey.getState(state)!;
         const list: Record<string, string> = st.items.length ? { 'aria-controls': LIST_ID } : {};
@@ -117,7 +142,12 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
       },
       handleKeyDown(view, event) {
         const st = autocompleteKey.getState(view.state);
-        if (!st?.items.length || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+        if (!st || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+        if (event.key === 'Escape' && st.fresh) {
+          view.dispatch(view.state.tr.setMeta(autocompleteKey, CLOSED));
+          return true;
+        }
+        if (!st.items.length) return false;
         const pick = (index: number) => view.dispatch(view.state.tr.setMeta(autocompleteKey, { ...st, index }));
         const { length } = st.items;
         switch (event.key) {
@@ -134,10 +164,7 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
               accept(view);
               return false;
             }
-            return accept(view) || (event.key === 'Tab' ? tabCommand(profile) : enterCommand(profile))(view.state, view.dispatch);
-          case 'Escape':
-            view.dispatch(view.state.tr.setMeta(autocompleteKey, CLOSED));
-            return true;
+            return accept(view) || (event.key === 'Tab' ? tabCommand(profile) : enterAfterSuggestion(profile))(view.state, view.dispatch);
         }
         return false;
       },
@@ -154,6 +181,8 @@ const GAP = 4;
 
 class AutocompleteView {
   private readonly el: HTMLDivElement;
+  /** Says what is picked to somebody who cannot see the list. */
+  private readonly voice: HTMLDivElement;
   private shown: AutocompleteState = CLOSED;
 
   constructor(
@@ -166,7 +195,10 @@ class AutocompleteView {
     this.el.setAttribute('role', 'listbox');
     this.el.setAttribute('aria-label', 'Suggestions');
     this.el.hidden = true;
-    document.body.appendChild(this.el);
+    this.voice = document.createElement('div');
+    this.voice.className = 'sr-only';
+    this.voice.setAttribute('role', 'status');
+    document.body.append(this.el, this.voice);
     this.el.addEventListener('mousedown', (e) => {
       e.preventDefault();
       const row = (e.target as HTMLElement).closest<HTMLElement>('[role=option]');
@@ -190,6 +222,8 @@ class AutocompleteView {
       if (st.items !== this.shown.items) el.replaceChildren(...st.items.map(row));
       [...el.children].forEach((child, i) => child.setAttribute('aria-selected', String(i === st.index)));
       this.shown = st;
+      const picked = st.items[st.index];
+      this.voice.textContent = picked ? `${picked.label.trim()}, ${st.index + 1} of ${st.items.length}${picked.typed ? '' : '. Enter takes it.'}` : st.items.length ? `${st.items.length} suggestions` : '';
       this.place();
       el.children[st.index]?.scrollIntoView({ block: 'nearest' });
     } else this.place();
@@ -224,6 +258,7 @@ class AutocompleteView {
     this.view.dom.removeEventListener('focus', this.update);
     this.view.dom.removeEventListener('blur', this.update);
     this.el.remove();
+    this.voice.remove();
   }
 }
 

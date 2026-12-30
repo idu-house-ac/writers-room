@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getSchema } from '@tiptap/core';
 import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state';
-import type { EditorView } from '@tiptap/pm/view';
+import type { DecorationSet, EditorView } from '@tiptap/pm/view';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
 import { autocompleteKey, autocompletePlugin } from './autocomplete';
 import { baseExtensions } from './elements';
@@ -21,12 +21,12 @@ const SCRIPT: [ElementType, string][] = [
 ];
 
 /** The script above with one more line, in which somebody is typing. */
-function typing(element: ElementType, text: string) {
+function typing(element: ElementType, text: string, below: [ElementType, string][] = []) {
   const step = vi.fn();
   const plugin = autocompletePlugin(FEATURE_PROFILE, step);
-  const doc = schema.nodes.doc!.create(null, [...SCRIPT, [element, ''] as const].map(([kind, words], i) => schema.nodes.line!.create({ element: kind, id: `l${i}` }, words ? schema.text(words) : null)));
+  const doc = schema.nodes.doc!.create(null, [...SCRIPT, [element, ''] as const, ...below].map(([kind, words], i) => schema.nodes.line!.create({ element: kind, id: `l${i}` }, words ? schema.text(words) : null)));
   const view = {
-    state: EditorState.create({ doc, plugins: [plugin], selection: TextSelection.atEnd(doc) }),
+    state: EditorState.create({ doc, plugins: [plugin], selection: TextSelection.create(doc, doc.content.size - 1 - below.reduce((sum, [, words]) => sum + words.length + 2, 0)) }),
     dispatch: (tr: Transaction): void => {
       view.state = view.state.apply(tr);
     },
@@ -43,6 +43,10 @@ function typing(element: ElementType, text: string) {
     picked: () => {
       const { items, index } = autocompleteKey.getState(view.state)!;
       return items[index]?.label ?? null;
+    },
+    ghost: () => {
+      const found = (plugin.props.decorations!.call(plugin, view.state) as DecorationSet | null)?.find() ?? [];
+      return found.map((each) => (each as unknown as { type: { attrs: Record<string, string> } }).type.attrs['data-rest'])[0] ?? null;
     },
     lines: () => view.state.doc.children.slice(SCRIPT.length).map((line) => [line.attrs.element as string, line.textContent]),
   };
@@ -105,12 +109,32 @@ describe('what is offered', () => {
     expect(t.offered()).toEqual([]);
   });
 
-  it('after a letter is taken back, too', () => {
+  it('not after letters are only taken out, so a corrected name stays what it is', () => {
     const t = typing('character', 'marta');
-    expect(t.offered()).toEqual([]);
     const { from } = t.view.state.selection;
     t.view.dispatch(t.view.state.tr.delete(from - 1, from));
+    expect(t.offered()).toEqual([]);
+    t.type('a');
+    t.view.dispatch(t.view.state.tr.insertText('mart', from - 5, from));
     expect(t.offered()).toEqual(['MARTA', 'MART']);
+  });
+
+  it('Escape only means "leave it like that" once, also when nothing was offered', () => {
+    const t = typing('character', 'Zoe');
+    expect(t.offered()).toEqual([]);
+    expect(t.key('Escape')).toBe(true);
+    expect(t.key('Escape')).toBe(false);
+    expect(typing('action', 'Zoe').key('Escape')).toBe(false);
+  });
+
+  it('shows the rest of what is picked behind the caret', () => {
+    const rest = (t: ReturnType<typeof typing>) => t.ghost();
+    const t = typing('character', 'mart');
+    expect(rest(t)).toBe('A');
+    t.key('ArrowDown');
+    expect(rest(t)).toBeNull();
+    expect(rest(typing('sceneHeading', 'int. ki'))).toBe('TCHEN');
+    expect(rest(typing('sceneHeading', 'int. '))).toBeNull();
   });
 });
 
@@ -166,6 +190,14 @@ describe('picking', () => {
     const time = typing('sceneHeading', 'int. straße - ni');
     time.key('Enter');
     expect(time.lines()).toEqual([['sceneHeading', 'int. straße - NIGHT'], ['action', '']]);
+  });
+
+  it('goes on in the line that follows already when an older one is corrected', () => {
+    const t = typing('character', 'x', [['dialogue', 'Hello.']]);
+    t.view.dispatch(t.view.state.tr.insertText('mart', t.view.state.selection.from - 1, t.view.state.selection.from));
+    expect(t.key('Enter')).toBe(true);
+    expect(t.lines()).toEqual([['character', 'MARTA'], ['dialogue', 'Hello.']]);
+    expect([t.view.state.selection.$from.parent.textContent, t.view.state.selection.$from.parentOffset]).toEqual(['Hello.', 0]);
   });
 
   it('leaves keys with Shift, Ctrl and the like alone', () => {

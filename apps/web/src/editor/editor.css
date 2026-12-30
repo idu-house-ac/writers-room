@@ -30,7 +30,15 @@
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
 .toolbar .sep { width: 1px; height: 22px; background: var(--border-strong); margin: 0 4px; }
 .toolbar .limits { padding: 5px 8px 5px 0; color: var(--muted); }
-.toolbar .select { width: auto; min-width: 170px; padding: 6px 30px 6px 10px; }
+.toolbar .menu-trigger { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); padding: 5px 10px; font-size: 13px; }
+.toolbar .menu { left: 0; right: auto; }
+.toolbar .menu [role='menuitemradio'] { display: flex; justify-content: space-between; gap: 24px; }
+.toolbar .menu [aria-checked='true'] { background: var(--surface-3); font-weight: 600; }
+.toolbar .menu kbd { font: inherit; font-weight: 400; color: var(--muted); }
+.element-picker { display: inline-flex; justify-content: space-between; gap: 10px; min-width: 128px; }
+.mark-bold { font-weight: 700; }
+.mark-italic { font-style: italic; }
+.mark-underline { text-decoration: underline; }
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: transparent; color: var(--muted); padding: 6px 12px; cursor: pointer; font-size: 13px; }
 .seg button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
@@ -86,6 +94,9 @@
 .ac-item:hover { background: var(--surface-3); }
 .ac-item[aria-selected=true] { background: var(--accent); color: var(--accent-ink); }
 .ac-item[aria-selected=true] .note { color: inherit; }
+
+/* The rest of the suggested name, behind the caret. It is no text of the script. */
+.paper .el[data-rest]::after { content: attr(data-rest); color: var(--muted); }
 
 .statusbar { display: flex; align-items: center; gap: 16px; padding: 5px 16px; border-top: 1px solid var(--border); background: var(--surface); font-size: 12.5px; color: var(--muted); }
 .statusbar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; }

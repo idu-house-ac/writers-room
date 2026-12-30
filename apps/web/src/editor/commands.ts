@@ -2,7 +2,7 @@
 // without a DOM, so the transition table from BRIEF.md is unit-tested directly (see commands.test.ts).
 import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model';
-import { ELEMENT_TYPES, SCENE_PREFIX, type ElementType, type FormatProfile } from '@writers-room/shared';
+import { ELEMENT_TYPES, hasTime, SCENE_PREFIX, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
 import { wasAtEnd } from './sync/binding';
 import { FROM_SCRIPT } from './sync/ids';
@@ -73,7 +73,12 @@ export const EMPTY_ENTER_TARGET: Record<ElementType, ElementType> = {
 /** What an empty line is that Enter puts in front of a line with text. Nobody wants a second scene heading or cue there. */
 const LINE_ABOVE: Partial<Record<ElementType, ElementType>> = { sceneHeading: 'action', character: 'action', transition: 'action', shot: 'action', parenthetical: 'dialogue' };
 
-/** The end of an act or of the script. Enter makes a transition of it. FADE IN: stays at the left, as it is printed. */
+/**
+ * Lines that Enter makes a transition of, also in small letters. Not before the line is finished: "Cut to: the kitchen."
+ * is a sentence. FADE IN: stays at the left, as it is printed.
+ */
+const TRANSITION = /^(?:(?:(?:smash|match|jump|hard|quick|time|flash|crash) )?cut(?: back)?|intercut|(?:slow |quick )?(?:dissolve|fade|wipe)|cross ?fade) to:$/i;
+/** After these comes no new scene, but what is heard over black, or THE END. */
 const ENDING = /^(?:fade out|(?:fade|(?:smash )?cut|smash) to black)\s?[.:]?$/i;
 
 /** A dash after the place, with no time of day behind it. */
@@ -97,9 +102,9 @@ function isBracketed(text: string): boolean {
 
 /**
  * Make another element of the line at `pos`. The line itself stays, so nobody else's place in it is lost. A parenthetical
- * has one pair of brackets, whatever it is made from, and takes them away again.
+ * has one pair of brackets, whatever it is made from, and takes them away again, unless they are the line's `own`.
  */
-function convert(tr: Transaction, pos: number, to: ElementType): void {
+function convert(tr: Transaction, pos: number, to: ElementType, own = false): void {
   const node = tr.doc.nodeAt(pos)!;
   const from = elementOf(node);
   if (from === to) return;
@@ -110,15 +115,15 @@ function convert(tr: Transaction, pos: number, to: ElementType): void {
     if (!text.endsWith(')') || text.includes('(')) tr.insertText(')', end);
     if (!text.startsWith('(') || text.includes(')')) tr.insertText('(', start);
   }
-  if (from === 'parenthetical' && isBracketed(text)) tr.delete(end - 1, end).delete(start, start + 1);
+  if (from === 'parenthetical' && !own && isBracketed(text)) tr.delete(end - 1, end).delete(start, start + 1);
 }
 
-/** The same for what is selected, which is what is selected afterwards. */
-function convertLines(tr: Transaction, lines: readonly { pos: number }[], to: ElementType): Transaction {
+/** The same for what is selected, which is what is selected afterwards. `way`: see TabWay. */
+function convertLines(tr: Transaction, lines: readonly { pos: number }[], to: ElementType, way?: TabWay | null): Transaction {
   const { selection } = tr;
   const steps = tr.steps.length;
   // From the last to the first, so that the places of the others stay what they are.
-  for (const { pos } of [...lines].reverse()) convert(tr, pos, to);
+  for (const { pos } of [...lines].reverse()) convert(tr, pos, to, way?.bracketed.has(tr.doc.nodeAt(pos)!.attrs.id as string));
   if (!(selection instanceof TextSelection)) return tr;
   const moved = tr.mapping.slice(steps);
   const { empty, from, to: until, anchor, head } = selection;
@@ -138,17 +143,21 @@ function insertLine(tr: Transaction, pos: number, type: ElementType): Transactio
   return tr.setSelection(TextSelection.create(tr.doc, pos + (inBrackets ? 2 : 1)));
 }
 
-/** Take a line out. The caret goes to the end of the line above. */
-function removeLine(tr: Transaction, { before, after }: BlockInfo): Transaction {
-  return tr.delete(before, after).setSelection(Selection.near(tr.doc.resolve(before), -1));
-}
-
 /** Change the current line, or all selected ones, to another element. */
 export function setElement(type: ElementType): Command {
   return (state, dispatch) => {
-    dispatch?.(convertLines(state.tr, selectedLines(state), type).scrollIntoView());
+    const lines = selectedLines(state);
+    const way = { seen: [type], at: 0, bracketed: bracketedIn(state, lines) };
+    dispatch?.(convertLines(state.tr, lines, type, way).setMeta(tabWayKey, way).scrollIntoView());
     return true;
   };
+}
+
+/** Which of these lines have brackets that were typed: they had them before they became a parenthetical just now, or have them now. */
+function bracketedIn(state: EditorState, lines: readonly { node: PmNode }[]): ReadonlySet<string> {
+  const known = tabWayKey.getState(state)?.bracketed;
+  const isOwn = ({ node }: { node: PmNode }) => (elementOf(node) === 'parenthetical' ? known?.has(node.attrs.id as string) : isBracketed(node.textContent));
+  return new Set(lines.filter(isOwn).map(({ node }) => node.attrs.id as string));
 }
 
 /** What is selected goes first, as in every other editor. */
@@ -156,6 +165,17 @@ function withoutSelected({ tr }: EditorState): { tr: Transaction; block: BlockIn
   if (!tr.selection.empty) tr.deleteSelection();
   if (!tr.selection.$from.depth) tr.setSelection(Selection.atStart(tr.doc));
   return { tr, block: blockAt(tr.selection.$from) };
+}
+
+/** Enter after a suggestion. When an older cue or heading is corrected, what follows stands below it already, and one goes on there. */
+export function enterAfterSuggestion(profile: FormatProfile): Command {
+  return (state, dispatch, view) => {
+    const block = currentBlock(state);
+    const below = block?.atEnd ? state.doc.nodeAt(block.after) : null;
+    if (!below?.content.size || elementOf(below) !== profile.elements[block!.type].enterTo) return enterCommand(profile)(state, dispatch, view);
+    dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, block!.after + 1)).scrollIntoView());
+    return true;
+  };
 }
 
 /** The speech right below a parenthetical, where one goes on after it. */
@@ -185,7 +205,8 @@ export function enterCommand(profile: FormatProfile): Command {
       if (below !== null) tr.setSelection(TextSelection.create(tr.doc, below));
       else moveOn(tr, block, (type) => profile.elements[type].enterTo);
     } else if (block.offset === 0) {
-      tr.insert(block.before, block.node.type.create({ element: LINE_ABOVE[block.type] ?? block.type }));
+      // The line with the text goes on being the same one (see sync/ids.ts).
+      tr.split(tr.selection.from).setNodeAttribute(block.before, 'element', LINE_ABOVE[block.type] ?? block.type);
     } else {
       tr.split(tr.selection.from);
     }
@@ -198,13 +219,13 @@ export function enterCommand(profile: FormatProfile): Command {
 function moveOn(tr: Transaction, block: BlockInfo, next: (type: ElementType) => ElementType): void {
   const text = block.node.textContent;
   let { type, after } = block;
-  if (type === 'action' && ENDING.test(text)) convert(tr, block.before, (type = 'transition'));
+  if (type === 'action' && (TRANSITION.test(text) || ENDING.test(text))) convert(tr, block.before, (type = 'transition'));
   const dash = type === 'sceneHeading' && block.atEnd ? LOOSE_DASH.exec(text) : null;
   if (dash) {
     tr.delete(after - 1 - dash[0].length, after - 1);
     after -= dash[0].length;
   }
-  insertLine(tr, after, next(type));
+  insertLine(tr, after, type === 'transition' && ENDING.test(text) ? 'action' : next(type));
 }
 
 /**
@@ -236,6 +257,8 @@ export function cycleElement(type: ElementType, step: 1 | -1): ElementType {
 interface TabWay {
   seen: readonly ElementType[];
   at: number;
+  /** Lines whose brackets were typed. Going there and back leaves them as they were. */
+  bracketed: ReadonlySet<string>;
 }
 
 export const tabWayKey = new PluginKey<TabWay | null>('tab-way');
@@ -256,7 +279,7 @@ export function tabWayPlugin(): Plugin<TabWay | null> {
 }
 
 /** Tab goes where it is most often wanted first, and then through all the others, so that every element can be reached. Shift+Tab goes back. */
-function onward(state: EditorState, type: ElementType, step: 1 | -1, first: ElementType): TabWay {
+function onward(state: EditorState, type: ElementType, step: 1 | -1, first: ElementType): Pick<TabWay, 'seen' | 'at'> {
   const way = tabWayKey.getState(state);
   const { seen, at } = way?.seen[way.at] === type ? way : { seen: [type], at: 0 };
   const to = at + step;
@@ -273,7 +296,7 @@ function restOfHeading(text: string): string | null {
   if (!prefix) return null;
   const place = text.slice(prefix[0].length);
   if (!place) return /\s$/.test(text) ? null : /\.$|i\/e$/i.test(text) ? ' ' : '. ';
-  return /\s[-–—](\s|$)/.test(place) ? null : place.endsWith(' ') ? '- ' : ' - ';
+  return hasTime(text) || LOOSE_DASH.test(place) ? null : place.endsWith(' ') ? '- ' : ' - ';
 }
 
 /**
@@ -281,7 +304,7 @@ function restOfHeading(text: string): string | null {
  *  - an empty line, a line with the cursor in front of it, or selected lines of the same kind: the next element (see `onward`)
  *  - cursor at the end of a scene heading that lacks something: the dash in front of the time of day
  *  - cursor elsewhere in a filled line: new block after it of the element's `tabTo` type; a filled character cue gets a
- *    parenthetical. Shift+Tab makes the line itself the element before.
+ *    parenthetical. Shift+Tab does nothing there.
  * `onMixed`: told when the selected lines are different elements, and nothing is changed.
  */
 export function tabCommand(profile: FormatProfile, step: 1 | -1 = 1, onMixed?: () => void): Command {
@@ -296,10 +319,11 @@ export function tabCommand(profile: FormatProfile, step: 1 | -1 = 1, onMixed?: (
     const { tr } = state;
     const block = currentBlock(state);
     const text = block?.node.textContent ?? '';
-    if (!block || isBlank(block) || step < 0 || (block.offset === 0 && (selection.empty || selection.$to.parentOffset === text.length))) {
-      const way = onward(state, type, step, profile.elements[type].tabTo);
-      convertLines(tr, lines, way.seen[way.at]!).setMeta(tabWayKey, way);
+    if (!block || isBlank(block) || (block.offset === 0 && (selection.empty || selection.$to.parentOffset === text.length))) {
+      const way = { ...onward(state, type, step, profile.elements[type].tabTo), bracketed: bracketedIn(state, lines) };
+      convertLines(tr, lines, way.seen[way.at]!, way).setMeta(tabWayKey, way);
     } else {
+      if (step < 0) return true;
       const more = type === 'sceneHeading' && block.atEnd && selection.empty ? restOfHeading(text) : null;
       if (more) tr.insertText(more);
       else moveOn(tr, block, (kind) => (kind === 'character' ? 'parenthetical' : profile.elements[kind].tabTo));
@@ -319,13 +343,12 @@ export function typedBracket(state: EditorState, text: string): Transaction | nu
   return state.tr.setSelection(TextSelection.create(state.doc, $from.pos + 1));
 }
 
-/** Backspace between the brackets of a new parenthetical takes the whole line away. */
+/** Backspace between the brackets of a new parenthetical makes an empty speech of it, which the next one takes away. */
 export function backspaceInBrackets(): Command {
   return (state, dispatch) => {
     const block = currentBlock(state);
     if (!block || !state.selection.empty || block.empty || !isBlank(block) || block.offset !== 1) return false;
-    const { tr } = state;
-    dispatch?.((state.doc.childCount > 1 ? removeLine(tr, block) : convertLines(tr, [{ pos: block.before }], 'action')).scrollIntoView());
+    dispatch?.(convertLines(state.tr, [{ pos: block.before }], 'dialogue').scrollIntoView());
     return true;
   };
 }

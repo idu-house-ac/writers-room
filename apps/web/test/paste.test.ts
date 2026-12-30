@@ -1,6 +1,7 @@
 // Pastes every piece of a small script at every place of it, and undoes and redoes each of them.
 import { describe, expect, it } from 'vitest';
 import { L, Room, type Person } from './room';
+import { without, withPasted } from './alone';
 
 /** One line has the text of two, and one stands somewhere else than in the stored text. */
 const start = () => {
@@ -34,7 +35,7 @@ describe('copying and pasting', () => {
           ann.goTo(...place(at));
           ann.insert(slice);
           const told = `${JSON.stringify(text.slice(from, to))} at ${at}`;
-          expect(ann.lines.map((l) => l.text).join('\n'), told).toBe(text.slice(0, at) + text.slice(from, to) + text.slice(at));
+          expect(ann.lines.map((l) => l.text).join('\n'), told).toBe(withPasted(text, at, slice, text.slice(from, to)));
           const after = ann.script.read();
           room.settle();
           expect(room.script.read(), told).toEqual(after);
@@ -65,7 +66,7 @@ describe('cutting and pasting', () => {
     let all = 0;
     for (let from = 0; from < text.length; from++) {
       for (let to = from + 1; to <= text.length; to++) {
-        const left = text.slice(0, from) + text.slice(to);
+        const { text: left } = without(text, from, to);
         for (let at = 0; at <= left.length; at++) {
           const room = new Room(words.map((word, i) => L(`${i + 1}`, word)));
           const ann = room.join('Ann');
@@ -74,17 +75,22 @@ describe('cutting and pasting', () => {
           ann.goTo(...place(text, from), ...place(text, to));
           const cut = ann.cutSelected();
           expect(read(ann), told).toBe(left);
+          const { row: cutRow, offset: cutOffset } = ann.caret;
           states.push(ann.script.read());
           ann.clock += 10_000;
           ann.goTo(...place(left, at));
           ann.insert(cut);
-          expect(read(ann), told).toBe(left.slice(0, at) + text.slice(from, to) + left.slice(at));
+          // Back where it was, everything is as before.
+          const isBack = String([cutRow, cutOffset]) === String(place(left, at));
+          expect(read(ann), told).toBe(isBack ? text : withPasted(left, at, cut, text.slice(from, to)));
           states.push(ann.script.read());
-          for (const row of [1, 0]) {
+          // An empty line in place of an empty one is nothing that anybody would take back by itself.
+          const seen = read(ann) !== left;
+          for (const row of seen ? [1, 0] : [0]) {
             ann.undo.undo(ann.state);
             expect(ann.script.read(), `Undo: ${told}`).toEqual(states[row]);
           }
-          for (const row of [1, 2]) {
+          for (const row of seen ? [1, 2] : [2]) {
             ann.undo.redo(ann.state);
             expect(ann.script.read(), `Redo: ${told}`).toEqual(states[row]);
           }

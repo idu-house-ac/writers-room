@@ -69,12 +69,18 @@ export function extractLocations(blocks: ScriptBlock[]): { location: string; sce
   return [...counts.entries()].map(([location, scenes]) => ({ location, scenes })).sort((a, b) => b.scenes - a.scenes || a.location.localeCompare(b.location));
 }
 
+const TIME_WORD = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[...TIMES_OF_DAY, 'NOON', 'MIDNIGHT', 'SUNRISE', 'SUNSET', 'MAGIC HOUR'].join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+
+/** Whether a heading says when it is: "KITCHEN - THREE DAYS LATER" does, "HOUSE - KITCHEN" does not. */
+export const hasTime = (heading: string) => TIME_WORD.test(parseSceneHeading(heading).time);
+
 /** What the headings of this script end with, the most frequent first, and then the other times of day that are usual. */
 export function extractTimes(blocks: ScriptBlock[]): string[] {
   const counts = new Map<string, number>();
   for (const b of blocks) {
-    const time = b.type === 'sceneHeading' && parseSceneHeading(b.text).time.toUpperCase();
-    if (time) counts.set(time, (counts.get(time) ?? 0) + 1);
+    if (b.type !== 'sceneHeading' || !(hasTime(b.text) || b.text.split(HEADING_DASH).length > 2)) continue;
+    const time = parseSceneHeading(b.text).time.toUpperCase();
+    counts.set(time, (counts.get(time) ?? 0) + 1);
   }
   const used = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([time]) => time);
   return [...used, ...TIMES_OF_DAY.filter((time) => !counts.has(time))];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { characterName, extractCharacters, extractLocations, extractScenes, extractTimes, parseSceneHeading } from '../src/format/script';
+import { characterName, extractCharacters, extractLocations, extractScenes, extractTimes, hasTime, parseSceneHeading } from '../src/format/script';
 
 describe('script helpers', () => {
   it('parses scene headings', () => {
@@ -31,10 +31,15 @@ describe('script helpers', () => {
     ]);
   });
   it('offers the times that the script uses before the others, each once', () => {
-    const times = extractTimes(['INT. A - THREE DAYS LATER', 'INT. B - NIGHT', 'EXT. C - night', 'EXT. D'].map((text) => ({ type: 'sceneHeading' as const, text })));
-    expect(times.slice(0, 4)).toEqual(['NIGHT', 'THREE DAYS LATER', 'DAY', 'CONTINUOUS']);
+    const times = extractTimes(['INT. A - THREE DAYS LATER', 'INT. B - NIGHT', 'EXT. C - night', 'EXT. D', 'INT. HOUSE - KITCHEN', 'INT. HOUSE - ATTIC - HALLOWEEN'].map((text) => ({ type: 'sceneHeading' as const, text })));
+    expect(times.slice(0, 5)).toEqual(['NIGHT', 'THREE DAYS LATER', 'HALLOWEEN', 'DAY', 'CONTINUOUS']);
+    expect(times).not.toContain('KITCHEN');
     expect(times.filter((time) => time === 'NIGHT')).toHaveLength(1);
     expect(times).toContain('SAME');
+  });
+  it('knows whether a heading says when it is', () => {
+    for (const text of ['INT. A - DAY', 'int. a - later that night', 'INT. HOUSE - ATTIC - DAY 2', 'EXT. B - NIGHT (FLASHBACK)', 'EXT. B - SUNSET']) expect(hasTime(text), text).toBe(true);
+    for (const text of ['INT. A', 'INT. HOUSE - KITCHEN', 'INT. DAYCARE', 'INT. A - DAYCARE', 'INT. NIGHT CLUB']) expect(hasTime(text), text).toBe(false);
   });
   it('strips extensions from character names', () => {
     expect(characterName("BOB (V.O.)")).toBe('BOB');

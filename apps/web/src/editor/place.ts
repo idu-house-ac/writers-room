@@ -1,4 +1,5 @@
 // Takes the window to a place in the script: a match, a scene, the words of a comment, what Undo has changed.
+import type { Node as PmNode } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
 
 /** Where in the window a place comes to that could not be seen before, measured from the top. */
@@ -29,4 +30,14 @@ export function showPlace(view: EditorView, from: number, to = from, where: keyo
   const isSeen = start.top >= box.top + (where === 'top' ? 0 : edge) && Math.min(end.bottom, start.top + box.height / 2) <= lowest;
   if (!isSeen) area.scrollTop += start.top - box.top - box.height * HEIGHT[where];
   if (start.left < box.left || end.right > box.right) area.scrollLeft += start.left - box.left - box.width / 4;
+}
+
+/** Shows what is different from what was there before. Undo and Redo can change something far away. */
+export function showChange(view: EditorView, was: PmNode): void {
+  const { doc, selection } = view.state;
+  const from = doc.content.findDiffStart(was.content);
+  if (from === null) return;
+  const to = Math.max(from, doc.content.findDiffEnd(was.content)?.a ?? from);
+  if (selection.head >= from && selection.head <= to) showPlace(view, selection.head);
+  else showPlace(view, from);
 }

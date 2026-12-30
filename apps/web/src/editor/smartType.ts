@@ -11,9 +11,8 @@ import { LINE, elementOf } from './elements';
 const SCENE_START = /^(?:int\.?\s?\/\s?ext|ext\.?\s?\/\s?int|i\/e|int|ext)(?:\.?\s|\.\p{L})$/iu;
 /** Only in capitals: "Est. 1962" is written on a sign. */
 const ESTABLISHING = /^EST\.\s$/;
+/** In small letters it can be the beginning of a sentence: see Enter in commands.ts. */
 const TRANSITION_LINE = /^[A-Z][A-Z0-9 .,'-]*TO:$/;
-/** These are transitions in small letters, too. "He walked to:" is not. */
-const KNOWN_TRANSITION = /^(?:(?:(?:smash|match|jump|hard|quick|time|flash|crash) )?cut(?: back)?|intercut|(?:slow |quick )?(?:dissolve|fade|wipe)|cross ?fade) to:$/i;
 
 /** The missing dots of "int/ext", and the space in "INT.KITCHEN". `from`: where the line begins. `end`: where the caret is. */
 function tidyStart({ tr }: EditorState, from: number, end: number, typed: string): void {
@@ -43,7 +42,6 @@ function smartTypeRules(): InputRule[] {
     becomes('sceneHeading', ['action', 'sceneHeading'], SCENE_START, tidyStart),
     becomes('sceneHeading', ['action'], ESTABLISHING),
     becomes('transition', ['action'], TRANSITION_LINE),
-    becomes('transition', ['action'], KNOWN_TRANSITION),
     new InputRule({
       find: /^\($/,
       handler: ({ state, range: { from, to } }) => {

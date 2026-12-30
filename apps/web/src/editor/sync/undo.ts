@@ -10,8 +10,10 @@ import { nodeRuns } from './lines';
 /** Origin of changes the writer makes outside the text itself: undo, redo, dragging a scene. */
 export const OWN_ACTION = 'own-action';
 
-/** Typing goes into one step until the writer pauses for this long. */
+/** Typing goes into one step until the writer pauses for this long, or has finished a sentence, */
 const STEP_MS = 500;
+/** or a word after so many letters. Whoever writes without a pause would otherwise lose half a page with one key press. */
+const STEP_LETTERS = 30;
 const MAX_STEPS = 500;
 
 interface Step {
@@ -31,6 +33,8 @@ export class ScriptUndo {
   private was: PmNode | null = null;
   /** Told when a key press shows nothing, because what it was about has been changed by somebody else, or by going back to a version. */
   onNothing: ((what: 'undo' | 'redo') => void) | null = null;
+  /** Told what the editor showed before, when something has been taken back or done again. */
+  onChange: ((was: PmNode) => void) | null = null;
 
   constructor(private readonly binding: ScriptBinding) {
     binding.ownOrigins.add(OWN_ACTION);
@@ -80,7 +84,7 @@ export class ScriptUndo {
     if (!deeds.length) return;
     const now = this.binding.now();
     const last = this.done[this.done.length - 1];
-    if (last && this.was && now - this.lastEdit < STEP_MS) {
+    if (last && this.was && now - this.lastEdit < STEP_MS && !endsHere(last.deeds, deeds, was, shown)) {
       for (const deed of deeds) addDeed(last.deeds, deed);
       last.nothing = !last.deeds.length || readsTheSame(this.was, shown);
       this.undone.length = 0;
@@ -124,8 +128,21 @@ export class ScriptUndo {
       }
     });
     if (deeds.length) to.push({ deeds, before, nothing });
-    if (!nothing && !changed) this.onNothing?.(what);
+    if (changed) this.onChange?.(state.doc);
+    else if (!nothing) this.onNothing?.(what);
   }
+}
+
+/** Whether a step is long enough, and what has just been typed is the space behind a word. It belongs to what comes next. */
+function endsHere(step: readonly Deed[], next: readonly Deed[], was: PmNode, shown: PmNode): boolean {
+  if (!next.every((deed) => deed.did === 'write')) return false;
+  const at = shown.content.findDiffStart(was.content);
+  if (at === null) return false;
+  const { parent, parentOffset } = shown.resolve(at);
+  const words = parent.textContent.slice(Math.max(0, parentOffset - 4), parentOffset + 1);
+  if (!/\S\s$/.test(words)) return false;
+  const letters = step.reduce((sum, deed) => sum + (deed.did === 'write' ? countIds(deed.ids) : 0), 0);
+  return letters > STEP_LETTERS || /[.!?…]["'”’)]*\s$/.test(words);
 }
 
 const readTheSame = (a: readonly ScriptLine[], b: readonly ScriptLine[]) =>

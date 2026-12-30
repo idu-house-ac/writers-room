@@ -53,6 +53,25 @@ export function plan(seed: number, kinds: readonly Kind[], steps = 25): Act[] {
 const text = (p: Person) => p.lines.map((l) => l.text).join('\n');
 /** Everything that is to be seen: elements, words, and what is bold, italic or underlined. */
 const look = (doc: PmNode) => doc.content.content.map((line) => `${line.attrs.element}: ${nodeRuns(line).map((run) => (run.marks ? `${run.marks}(${run.text})` : run.text)).join('')}`).join('\n');
+/** A text without what was cut. Several whole lines leave no empty one behind. */
+export function without(all: string, start: number, end: number): { text: string; start: number; end: number } {
+  const lines = start === 0 || all[start - 1] === '\n' ? all.slice(start, end) : '';
+  const leaves = lines.includes('\n') && !lines.endsWith('\n') && (end === all.length || all[end] === '\n');
+  if (leaves && end < all.length) end++;
+  else if (leaves && start) start--;
+  return { text: all.slice(0, start) + all.slice(end), start, end };
+}
+
+/** A text with what was pasted. Several whole lines stay lines of their own, except in the middle of another one. */
+export function withPasted(all: string, at: number, copied: Copied, text: string): string {
+  const lines = wholeLines(copied, text);
+  const [begins, ends] = [at === 0 || all[at - 1] === '\n', at === all.length || all[at] === '\n'];
+  if (lines === null || (!begins && !ends)) return all.slice(0, at) + text + all.slice(at);
+  return all.slice(0, at) + (begins ? (ends ? lines : `${lines}\n`) : `\n${lines}`) + all.slice(at);
+}
+
+/** What the copy of several whole lines consists of, or null when it is something else. The line break behind them is not one of them. */
+const wholeLines = ({ slice, whole }: Copied, text: string) => (whole && slice.content.childCount > 1 ? text.replace(/\n$/, '') : null);
 const isLow = (of: string, at: number) => /^[\udc00-\udfff]/.test(of.slice(at));
 
 /** Play a session. Returns what went wrong, and in which step. `log` gets every step, and the text after it. */
@@ -75,6 +94,8 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
   /** Whether the last step still goes on when something follows at once. */
   let open = false;
   let held: { copied: Copied; text: string } | null = null;
+  /** What is held was cut, so it goes back exactly to where it was. */
+  let wasCut = false;
   let words = 0;
 
   const index = ([row, offset]: Spot) => p.lines.slice(0, row).reduce((n, l) => n + l.text.length + 1, 0) + offset;
@@ -173,6 +194,8 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
     const [row = 0, offset = 0, toRow = row, toOffset = offset, targetRow = 0, targetOffset = 0] = places;
     const [from, to] = [index([row, offset]), index([toRow, toOffset])];
     const put = (words: string, start = from) => (want = was.slice(0, start) + words + was.slice(to));
+    /** What else is right: beside an empty line, where it was cut. */
+    const alsoRight: string[] = [];
 
     if (kind === 'drag') {
       const { scene, rest } = apart(row);
@@ -188,18 +211,32 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
       const piece = was.slice(from, to);
       p.goTo(row, offset, toRow, toOffset);
       if (kind === 'type' || kind === 'over') p.type(string), put(string);
-      else if (kind === 'enter' || kind === 'enterOver') p.enter(), put('\n');
+      else if (kind === 'enter' || kind === 'enterOver') {
+        // An empty line becomes an action first. Only an empty action gets another one below it.
+        const line = p.state.apply(p.state.tr.deleteSelection()).selection.$from.parent;
+        const converts = !line.content.size && line.attrs.element !== 'action';
+        p.enter(), put(converts ? '' : '\n');
+      }
       else if (kind === 'join') p.backspace(), put('', from - 1);
       else if (kind === 'erase') p.backspace(), put('');
       else if (kind === 'element') p.setElement(string as ElementType);
       else if (kind === 'mark') p.mark(string as MarkName);
-      else if (kind === 'copy') held = { copied: p.copy(), text: piece };
-      else if (kind === 'cut') held = { copied: p.cutSelected(), text: piece }, put('');
-      else if (kind === 'paste' || kind === 'pasteOver') p.insert(held!.copied), put(held!.text);
+      else if (kind === 'copy') (held = { copied: p.copy(), text: piece }), (wasCut = false);
+      else if (kind === 'cut') (held = { copied: p.cutSelected(), text: piece }), (wasCut = true), (want = without(was, from, to).text);
+      else if (kind === 'paste' || kind === 'pasteOver') {
+        const rest = was.slice(0, from) + was.slice(to);
+        p.insert(held!.copied);
+        want = withPasted(rest, from, held!.copied, held!.text);
+        const lines = wholeLines(held!.copied, held!.text);
+        if (wasCut && lines !== null && from === to) alsoRight.push(`${rest.slice(0, from)}${lines}\n${rest.slice(from)}`, `${rest.slice(0, from)}\n${lines}${rest.slice(from)}`);
+        wasCut = false;
+      }
       else if (kind === 'drop') {
         const at = index([targetRow, targetOffset]);
+        const copied = p.copy();
         p.drop(targetRow, targetOffset);
-        want = at < from ? was.slice(0, at) + piece + was.slice(at, from) + was.slice(to) : was.slice(0, from) + was.slice(to, at) + piece + was.slice(at);
+        const rest = without(was, from, to);
+        want = withPasted(rest.text, at < from ? Math.min(at, rest.start) : at - (rest.end - rest.start), copied, piece);
       } else if (kind !== 'select') throw new Error(`Nobody knows how to do "${kind}"`);
     }
     room.settle();
@@ -212,7 +249,7 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
     // Also after an edit that nobody sees, such as Enter over a line break.
     if (now !== before || !p.undo.canRedo) future.length = 0;
     // Text from a heading arrives in capitals in other lines.
-    return text(p).toLowerCase() === want.toLowerCase() ? null : `${kind} gave ${JSON.stringify(text(p))} instead of ${JSON.stringify(want)}`;
+    return [want, ...alsoRight].some((each) => text(p).toLowerCase() === each.toLowerCase()) ? null : `${kind} gave ${JSON.stringify(text(p))} instead of ${JSON.stringify(want)}`;
   };
 
   for (let at = 0; at < acts.length; at++) {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
-/** A button that opens a list. What can be chosen in it has the role "menuitem". */
-export function Menu({ label = 'More actions', trigger, children }: { label?: string; trigger?: ReactNode; children: (close: () => void) => ReactNode }) {
+/** A button that opens a list. What can be chosen in it has the role "menuitem", or "menuitemradio" when one of them is what is set now. */
+export function Menu({ label = 'More actions', trigger, disabled, title, children }: { label?: string; trigger?: ReactNode; disabled?: boolean; title?: string; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -11,7 +11,8 @@ export function Menu({ label = 'More actions', trigger, children }: { label?: st
   useEffect(() => {
     if (!open) return;
     list.current?.scrollIntoView({ block: 'nearest' });
-    if (byKeyboard.current) itemsIn(list.current)[0]?.focus({ preventScroll: true });
+    const items = itemsIn(list.current);
+    if (byKeyboard.current) (items.find((item) => item.ariaChecked === 'true') ?? items[0])?.focus({ preventScroll: true });
     const onDoc = (e: MouseEvent) => {
       if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
     };
@@ -57,6 +58,8 @@ export function Menu({ label = 'More actions', trigger, children }: { label?: st
         ref={button}
         className={trigger ? 'btn btn-ghost menu-trigger' : 'btn btn-ghost btn-icon'}
         aria-label={label}
+        title={title}
+        disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={open}
         // A click that comes from a key has no number.
@@ -73,4 +76,4 @@ export function Menu({ label = 'More actions', trigger, children }: { label?: st
   );
 }
 
-const itemsIn = (list: HTMLElement | null) => [...(list?.querySelectorAll<HTMLElement>('[role=menuitem]:not([disabled])') ?? [])];
+const itemsIn = (list: HTMLElement | null) => [...(list?.querySelectorAll<HTMLElement>('[role^=menuitem]:not([disabled])') ?? [])];

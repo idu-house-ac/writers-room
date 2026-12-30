@@ -1,6 +1,7 @@
 import type { Editor } from '@tiptap/core';
 import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
-import { currentBlock } from './commands';
+import { Menu } from '../components/Menu';
+import { selectedElement } from './commands';
 import type { ViewMode } from './pagination';
 import type { ScriptUndo } from './sync/undo';
 import { MAX_ZOOM, MIN_ZOOM, nextZoom } from './zoom';
@@ -33,32 +34,42 @@ export function Toolbar(props: {
     undo[work](editor.state);
     editor.view.focus();
   };
-  const block = editor ? currentBlock(editor.state) : null;
-  const type: ElementType | '' = block?.type ?? '';
+  const type = editor ? selectedElement(editor.state) : null;
+  const label = type ? profile.elements[type].label : 'Several';
+  const choose = (to: ElementType) => editor?.chain().focus().setElement(to).run();
+  const marks = [
+    ['bold', 'B', 'Bold', () => editor?.chain().focus().toggleBold().run()],
+    ['italic', 'I', 'Italic', () => editor?.chain().focus().toggleItalic().run()],
+    ['underline', 'U', 'Underline', () => editor?.chain().focus().toggleUnderline().run()],
+  ] as const;
   return (
     <div className="toolbar" role="toolbar" aria-label="Editor toolbar">
       {props.limits ? (
         <p className="small limits">{props.limits}</p>
       ) : (
         <>
-          <label className="sr-only" htmlFor="element-picker">
-            Element
-          </label>
-          <select
-            id="element-picker"
-            className="select"
-            value={type}
-            disabled={!editor || !canEdit}
-            onChange={(e) => editor?.chain().focus().setElement(e.target.value as ElementType).run()}
+          <Menu
+            label={`Element: ${label}`}
             title="Element of the current line"
+            disabled={!editor || !canEdit}
+            trigger={
+              <span className="element-picker">
+                {label}
+                <span aria-hidden="true">▾</span>
+              </span>
+            }
           >
-            {type === '' && <option value="">—</option>}
-            {ELEMENT_TYPES.map((t, i) => (
-              <option key={t} value={t}>
-                {profile.elements[t].label}  ({MOD}+{i + 1})
-              </option>
-            ))}
-          </select>
+            {(close) =>
+              ELEMENT_TYPES.map((t, i) => (
+                <button key={t} role="menuitemradio" aria-checked={t === type} onClick={() => (close(), choose(t))}>
+                  {profile.elements[t].label}
+                  <kbd>
+                    {MOD}+{i + 1}
+                  </kbd>
+                </button>
+              ))
+            }
+          </Menu>
           <span className="sep" />
           <button className="btn btn-ghost btn-sm" disabled={!canEdit || !undo.canUndo} onClick={() => back('undo')} title={`Undo (${MOD}+Z)`}>
             Undo
@@ -67,15 +78,11 @@ export function Toolbar(props: {
             Redo
           </button>
           <span className="sep" />
-          <button className="btn btn-ghost btn-sm" disabled={!canEdit} aria-pressed={editor?.isActive('bold')} onClick={() => editor?.chain().focus().toggleBold().run()} title={`Bold (${MOD}+B)`}>
-            <b>B</b>
-          </button>
-          <button className="btn btn-ghost btn-sm" disabled={!canEdit} aria-pressed={editor?.isActive('italic')} onClick={() => editor?.chain().focus().toggleItalic().run()} title={`Italic (${MOD}+I)`}>
-            <i>I</i>
-          </button>
-          <button className="btn btn-ghost btn-sm" disabled={!canEdit} aria-pressed={editor?.isActive('underline')} onClick={() => editor?.chain().focus().toggleUnderline().run()} title={`Underline (${MOD}+U)`}>
-            <u>U</u>
-          </button>
+          {marks.map(([mark, letter, name, toggle]) => (
+            <button key={mark} className={`btn btn-ghost btn-sm mark-${mark}`} disabled={!canEdit} aria-label={name} aria-pressed={editor?.isActive(mark) ?? false} onClick={toggle} title={`${name} (${MOD}+${letter})`}>
+              {letter}
+            </button>
+          ))}
           <span className="sep" />
         </>
       )}

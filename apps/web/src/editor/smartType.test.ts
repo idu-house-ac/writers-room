@@ -44,12 +44,12 @@ describe('a line becomes a scene heading', () => {
 });
 
 describe('a line becomes a transition', () => {
-  it.each(['CUT TO:', 'SMASH CUT TO:', "BACK TO ANNA'S ROOM, 10 YEARS AGO. DISSOLVE TO:", 'cut to:', 'Smash cut to:', 'Dissolve to:', 'Slow fade to:', 'Crossfade to:'])('when it reads %s', async (text) => {
+  it.each(['CUT TO:', 'SMASH CUT TO:', "BACK TO ANNA'S ROOM, 10 YEARS AGO. DISSOLVE TO:"])('when it reads %s', async (text) => {
     expect(await typed('action', text)).toEqual([`transition ${text}|`]);
   });
 
-  it('but not when it is a sentence, and only where an action was', async () => {
-    for (const text of ['He walked to:', 'Anna will cut to:', 'Back to:']) expect(await typed('action', text)).toEqual([`action ${text}|`]);
+  it('but not in small letters, where it can be a sentence, and only where an action was', async () => {
+    for (const text of ['He walked to:', 'Cut to: the kitchen.', 'Back to:']) expect(await typed('action', text)).toEqual([`action ${text}|`]);
     expect(await typed('dialogue', 'CUT TO:')).toEqual(['dialogue CUT TO:|']);
   });
 });
@@ -92,6 +92,14 @@ describe('an opening bracket', () => {
     p.type('(beat)');
     expect(p.reads).toEqual(['dialogue Hello.', 'parenthetical (beat)|']);
   });
+});
+
+it('Enter in front of a heading leaves the heading the same line', async () => {
+  const p = await page(['action', 'x'], ['sceneHeading', 'INT. A']);
+  p.goTo(1, 0);
+  p.press('Enter');
+  expect(p.reads).toEqual(['action x', 'action ', 'sceneHeading |INT. A']);
+  expect([p.ids[0], p.ids[2]]).toEqual(['l0', 'l1']);
 });
 
 it('a scene is written with nothing but text, Enter and Tab', async () => {

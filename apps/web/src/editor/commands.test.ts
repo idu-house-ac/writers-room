@@ -169,9 +169,9 @@ describe('Tab at the start of a filled line changes its element', () => {
     expect(ids(s)).toEqual(['l0']);
     expect(tabs(stateAt([['dialogue', 'Bob']], 0, 0), ...EIGHT).seen).toHaveLength(8);
   });
-  it('Shift+Tab cycles backwards, wherever the caret is in the line', () => {
+  it('Shift+Tab cycles backwards, and does nothing further on in the line', () => {
     expect(run(stateAt([['character', 'BOB']], 0, 0), tabCommand(P, -1)).blocks).toEqual([['action', 'BOB']]);
-    expect(run(stateAt([['character', 'BOB']], 0, 2), tabCommand(P, -1))).toMatchObject({ blocks: [['action', 'BOB']], cursorOffset: 2 });
+    for (const offset of [2, 3]) expect(run(stateAt([['character', 'BOB']], 0, offset), tabCommand(P, -1))).toMatchObject({ ok: true, blocks: [['character', 'BOB']], cursorOffset: offset });
   });
   it('and so it does when the whole line is selected', () => {
     const base = stateAt([['action', 'Bob'], ['action', 'x']], 0);
@@ -218,6 +218,7 @@ describe('Tab at the end of a scene heading asks for what is missing', () => {
     ['INT. KITCHEN', 'INT. KITCHEN - '],
     ['INT. KITCHEN ', 'INT. KITCHEN - '],
     ['INT. WELL-KNOWN BAR', 'INT. WELL-KNOWN BAR - '],
+    ['INT. HOUSE - KITCHEN', 'INT. HOUSE - KITCHEN - '],
   ])('"%s" → "%s"', (before, after) => {
     const r = run(stateAt([['sceneHeading', before]]), tabCommand(P));
     expect(r.blocks).toEqual([['sceneHeading', after]]);
@@ -225,7 +226,8 @@ describe('Tab at the end of a scene heading asks for what is missing', () => {
   });
   it.each([
     ['INT. KITCHEN - DAY', 'INT. KITCHEN - DAY'],
-    ['INT. HOUSE - KITCHEN', 'INT. HOUSE - KITCHEN'],
+    ['INT. HOUSE - KITCHEN - THREE DAYS LATER', 'INT. HOUSE - KITCHEN - THREE DAYS LATER'],
+    ['INT. HOUSE - KITCHEN - ', 'INT. HOUSE - KITCHEN'],
     ['MONTAGE', 'MONTAGE'],
     ['INT. ', 'INT. '],
     ['INT. KITCHEN - ', 'INT. KITCHEN'],
@@ -281,7 +283,17 @@ describe('a parenthetical has one pair of brackets', () => {
     const r = run(stateAt([['dialogue', before]]), setElement('parenthetical'));
     expect(r.blocks).toEqual([['parenthetical', after]]);
     expect(r.cursorOffset).toBe(before.endsWith(')') && !before.includes('and') ? after.length : after.length - 1);
-    expect(run(r.state, setElement('dialogue')).blocks).toEqual([['dialogue', before === '(beat)' || /^\(beat$|^beat\)$/.test(before) ? 'beat' : before]]);
+    // Back again it is what it was, also when the brackets were typed.
+    expect(run(r.state, setElement('dialogue')).blocks).toEqual([['dialogue', /^\(beat$|^beat\)$/.test(before) ? 'beat' : before]]);
+  });
+  it('which goes away when it becomes something else later', () => {
+    expect(run(stateAt([['parenthetical', '(beat)']]), setElement('dialogue')).blocks).toEqual([['dialogue', 'beat']]);
+  });
+  it('and brackets that were typed are there again after Tab has been all the way round', () => {
+    const text = '(They all look at each other.)';
+    const { state } = tabs(stateAt([['action', text]], 0, 0), 1, 1, 1);
+    expect(shape(state)).toEqual([['dialogue', text]]);
+    expect(shape(tabs(state, -1, -1, -1).state)).toEqual([['action', text]]);
   });
   it('and nothing else is taken away', () => {
     expect(run(stateAt([['parenthetical', '(softly) and (then)']]), setElement('dialogue')).blocks).toEqual([['dialogue', '(softly) and (then)']]);
@@ -298,11 +310,10 @@ describe('a parenthetical has one pair of brackets', () => {
     expect(typed(stateAt([['parenthetical', '(a)']], 0, 1), '(')).toBeNull();
     expect(typed(stateAt([['dialogue', '()']], 0, 1), '(')).toBeNull();
   });
-  it('Backspace between new brackets takes the line away', () => {
-    const r = run(stateAt([['dialogue', 'Hello.'], ['parenthetical', '()'], ['action', 'x']], 1, 1), backspaceInBrackets());
-    expect(r.blocks).toEqual([['dialogue', 'Hello.'], ['action', 'x']]);
-    expect([r.cursorBlock, r.cursorOffset]).toEqual([0, 6]);
-    expect(run(stateAt([['parenthetical', '()']], 0, 1), backspaceInBrackets()).blocks).toEqual([['action', '']]);
+  it('Backspace between new brackets makes an empty speech of it, so that nobody types into the cue above', () => {
+    const r = run(stateAt([['character', 'ANNA'], ['parenthetical', '()'], ['action', 'x']], 1, 1), backspaceInBrackets());
+    expect(r.blocks).toEqual([['character', 'ANNA'], ['dialogue', ''], ['action', 'x']]);
+    expect([r.cursorBlock, r.cursorOffset]).toEqual([1, 0]);
     expect(run(stateAt([['parenthetical', '(a)']], 0, 2), backspaceInBrackets()).ok).toBe(false);
   });
   it('Enter between new brackets makes a speech of it', () => {
@@ -334,16 +345,18 @@ describe('Enter in front of a line puts an empty one above it', () => {
   ])('%s', (type, text, above) => {
     const r = run(stateAt([['action', 'x'], [type, text]], 1, 0), enterCommand(P));
     expect(r.blocks).toEqual([['action', 'x'], [above, ''], [type, text]]);
-    expect(ids(r.state)).toEqual(['l0', null, 'l1']);
     expect([r.cursorBlock, r.cursorOffset]).toEqual([2, 0]);
   });
 });
 
-describe('Enter after the end of an act', () => {
-  it.each(['FADE OUT.', 'Fade out', 'fade to black.', 'CUT TO BLACK:', 'SMASH CUT TO BLACK', 'Smash to black.'])('"%s" is a transition, and a scene follows', (text) => {
+describe('Enter after a line that is nothing but a transition', () => {
+  it.each(['FADE OUT.', 'Fade out', 'fade to black.', 'CUT TO BLACK:', 'SMASH CUT TO BLACK', 'Smash to black.'])('"%s" is one, and what is heard over black follows', (text) => {
+    expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['transition', text], ['action', '']]);
+  });
+  it.each(['cut to:', 'Smash cut to:', 'Dissolve to:', 'Slow fade to:', 'Crossfade to:', 'Cut back to:'])('"%s" is one, and a scene follows', (text) => {
     expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['transition', text], ['sceneHeading', '']]);
   });
-  it.each(['FADE IN:', 'They fade out.', 'Fade out the lights'])('"%s" is not', (text) => {
+  it.each(['FADE IN:', 'They fade out.', 'Fade out the lights', 'He walked to:', 'Cut to: the kitchen.', 'Anna will cut to:'])('"%s" is not', (text) => {
     expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['action', text], ['action', '']]);
   });
 });

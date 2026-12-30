@@ -7,9 +7,10 @@ import { Fragment, Slice, type Node as PmNode } from '@tiptap/pm/model';
 import * as Y from 'yjs';
 import { Pen, ScriptDoc, isUntidy, runsText, tidy, type MarkName, type ScriptLine } from '@writers-room/shared/script';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
-import { moveSelected, pasteLines } from '../src/editor/clipboard';
+import { clipboardPlugin, isWhole, moveSelected, putIn } from '../src/editor/clipboard';
+import { enterCommand } from '../src/editor/commands';
 import { baseExtensions } from '../src/editor/elements';
-import { ScriptBinding, scriptSyncPlugin, wasAtEnd } from '../src/editor/sync/binding';
+import { ScriptBinding, scriptSyncPlugin } from '../src/editor/sync/binding';
 import { FROM_SCRIPT, lineIdsPlugin } from '../src/editor/sync/ids';
 import { allLines } from '../src/editor/sync/lines';
 import { ScriptUndo } from '../src/editor/sync/undo';
@@ -43,7 +44,7 @@ export class TestView {
   }
 }
 
-/** What is on the clipboard after copying: `whole` = one line from its beginning to its end. */
+/** What is on the clipboard after copying: `whole` = lines from their beginning to their end. */
 export interface Copied {
   slice: Slice;
   whole: boolean;
@@ -79,7 +80,7 @@ export class Person {
     };
     this.binding = new ScriptBinding(this.script, { now: () => this.clock, hear, steady: (_host, work, _next, _isTyping, moved) => ((this.moved = moved), work()) });
     this.undo = new ScriptUndo(this.binding);
-    this.view = new TestView([lineIdsPlugin(this.binding.cutState), scriptSyncPlugin(this.binding)]);
+    this.view = new TestView([lineIdsPlugin(this.binding.cutState), scriptSyncPlugin(this.binding), clipboardPlugin(FEATURE_PROFILE, () => undefined)]);
     this.binding.flush();
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
       if (origin !== 'network' && this.online) this.toServer.push(update);
@@ -155,16 +156,8 @@ export class Person {
   }
 
   enter(): void {
-    const tr = this.state.tr;
-    if (!tr.selection.empty) tr.deleteSelection();
-    const { $from } = tr.selection;
-    if ($from.parentOffset === $from.parent.content.size || wasAtEnd(this.state)) {
-      const after = $from.after(1);
-      tr.insert(after, schema.nodes.line!.create({ element: $from.parent.attrs.element === 'sceneHeading' ? 'action' : $from.parent.attrs.element }));
-      tr.setSelection(TextSelection.create(tr.doc, after + 1));
-    } else tr.split($from.pos);
     this.undo.pause();
-    this.view.dispatch(tr);
+    enterCommand(FEATURE_PROFILE)(this.state, (tr) => this.view.dispatch(tr));
   }
 
   backspace(): void {
@@ -198,14 +191,13 @@ export class Person {
   /** Copy what is selected; the result can be given to `insert`. */
   copy(): Copied {
     this.binding.clip(this.state);
-    const { $from, $to } = this.state.selection;
     const slice = this.state.selection.content();
-    return { slice, whole: slice.content.childCount === 1 && $from.parentOffset === 0 && $to.parentOffset === $to.parent.content.size };
+    return { slice, whole: isWhole(slice, this.state.selection) };
   }
 
   /** Put copied text in place of what is selected. */
   insert({ slice, whole }: Copied): void {
-    this.view.dispatch(pasteLines(this.state, slice, FEATURE_PROFILE, whole));
+    putIn(this.view, slice, FEATURE_PROFILE, whole, false);
   }
 
   /** Cut what is selected, as a browser does it. */

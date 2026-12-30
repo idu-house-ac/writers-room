@@ -95,7 +95,8 @@ describe('the version history', () => {
     const res = await post(owner, '', { name: 'Draft 1 – table read' });
     expect(res.statusCode).toBe(201);
     draft = res.json().snapshots[0];
-    expect(draft).toMatchObject({ kind: 'named', name: 'Draft 1 – table read', createdBy: { name: 'Olive' } });
+    // Will wrote it, Olive only gave it a name.
+    expect(draft).toMatchObject({ kind: 'named', name: 'Draft 1 – table read', createdBy: { name: 'Olive' }, authors: [{ name: 'Will' }] });
     expect(await version(draft.id)).toEqual({
       ...draft,
       blocks: [
@@ -130,14 +131,15 @@ describe('the version history', () => {
     const then = 'INT. START - DAY / First version of the scene. / Written this very moment.';
     await until('both have the draft', () => a.reads === then && b.reads === then);
     const { blocks: _, ...summary } = await version(draft.id);
-    expect(a.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary }]);
-    expect(b.heard('restore')).toEqual(a.heard('restore'));
+    const [before] = res.json().snapshots as SnapshotSummary[];
+    // Whoever went back can take that back, and nobody else is told how.
+    expect(a.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary, before: before!.id }]);
+    expect(b.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary }]);
     // Earlier versions are not for Readers: they hear who it was, not what the version is called.
     expect(r.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: null }]);
     r.close();
     expect(await storedText(ctx, project.id)).toBe(then);
 
-    const [before] = res.json().snapshots as SnapshotSummary[];
     expect(before).toMatchObject({ kind: 'pre_restore', createdBy: { name: 'Olive' }, authors: [{ name: 'Olive' }] });
     expect(await reading(before!.id)).toBe(written);
 
@@ -322,6 +324,114 @@ describe('what somebody wrote without a connection', () => {
   it('can be a very long script', async () => {
     const long = Array.from({ length: 6_000 }, (_, i) => line(`${i} ${'and so on '.repeat(20)}`, `l${i}`));
     expect((await post(writer, '/own', { lines: long })).json()).toEqual({ kept: true });
+  });
+});
+
+describe('who a named draft is credited to', () => {
+  let own: ProjectDetail;
+  let ben: TestUser;
+  let olive: Page;
+  let his: Page;
+  beforeAll(async () => {
+    ben = await makeUser(ctx, 'ben@example.com', 'Ben');
+    own = await createProject(ctx, owner.cookie, 'Credits');
+    await addMember(ctx, own.id, ben.id, 'writer');
+    [olive, his] = [await openPage(ctx, owner.cookie, own), await openPage(ctx, ben.cookie, own)];
+  });
+  afterAll(() => {
+    olive.close();
+    his.close();
+  });
+
+  const writes = async (page: Page, text: string) => {
+    page.add(text);
+    await until('the server has it', async () => (await ctx.live.read(own.id)).lines.some(({ runs }) => runsText(runs) === text));
+  };
+  const call = (method: 'GET' | 'POST', path = '', payload?: object) => ctx.app.inject({ method, url: `/api/projects/${own.id}/snapshots${path}`, headers: { cookie: owner.cookie }, ...(payload && { payload }) });
+  const all = async (): Promise<SnapshotSummary[]> => (await call('GET')).json().snapshots;
+  const names = ({ authors }: SnapshotSummary) => authors.map(({ name }) => name).sort();
+  const drafts = async () => Object.fromEntries((await all()).filter(({ kind }) => kind === 'named').map((draft) => [draft.name, names(draft)]));
+
+  it('is whoever has written since the version before, and not whoever names it', async () => {
+    await writes(his, 'By Ben.');
+    await call('POST', '', { name: 'First' });
+    await writes(olive, 'By Olive.');
+    await call('POST', '', { name: 'Second' });
+    expect(await drafts()).toEqual({ First: ['Ben'], Second: ['Olive'] });
+  });
+
+  it('is whoever wrote the version that reads the same, when nobody has written since', async () => {
+    await call('POST', '', { name: 'Second again' });
+    expect((await drafts())['Second again']).toEqual(['Olive']);
+    const first = (await all()).find(({ name }) => name === 'First')!;
+    await call('POST', `/${first.id}/restore`);
+    await call('POST', '', { name: 'First again' });
+    expect((await drafts())['First again']).toEqual(['Ben']);
+  });
+
+  it('nobody is forgotten when the draft could not be kept', async () => {
+    await writes(his, 'By Ben again.');
+    const repair = refuseQueries(ctx, /insert into snapshots/);
+    expect((await call('POST', '', { name: 'Not kept' })).statusCode).toBe(500);
+    repair();
+    await call('POST', '', { name: 'Kept' });
+    expect((await drafts()).Kept).toEqual(['Ben']);
+  });
+
+  it('and the next automatic version still names them, because their words are new in it as well', async () => {
+    await writes(olive, 'The last words by Olive.');
+    olive.close();
+    his.close();
+    await until('there is an automatic version', async () => (await all())[0]!.kind === 'auto');
+    expect(names((await all())[0]!)).toEqual(['Ben', 'Olive']);
+  });
+});
+
+describe('the lists in History', () => {
+  let own: ProjectDetail;
+  const ask = (query = '', cookie = owner.cookie) => ctx.app.inject({ method: 'GET', url: `/api/projects/${own.id}/snapshots${query}`, headers: { cookie } });
+  const ids = (list: SnapshotSummary[]) => list.map(({ id }) => id);
+  const at = (minutes: number, seconds = 0) => new Date(Date.parse('2026-12-01T10:00:00Z') + (minutes * 60 + seconds) * 1000);
+  beforeAll(async () => {
+    own = await createProject(ctx, owner.cookie, 'Many versions');
+    const insert = (kind: string, name: string | null, when: Date) =>
+      ctx.db.query(`insert into snapshots (project_id, lines, content_hash, kind, name, created_at) values ($1, '', 'x', $2, $3, $4)`, [own.id, kind, name, when]);
+    for (let i = 0; i < 7; i++) await insert('auto', null, at(i * 10));
+    await insert('named', 'Old draft', at(-60));
+    await insert('named', 'New draft', at(500));
+    for (const second of [5, 40]) await insert('pre_restore', null, at(600, second));
+  });
+
+  it('come in pieces, each with the latest first and whether there are older ones', async () => {
+    const everything = (await ask()).json();
+    // Pages from before this ask without saying what, and get all there is.
+    expect(Object.keys(everything)).toEqual(['snapshots']);
+    expect(everything.snapshots).toHaveLength(11);
+    const others = (everything.snapshots as SnapshotSummary[]).filter(({ kind }) => kind !== 'named');
+    for (const limit of [1, 5, 8]) expect((await ask(`?list=others&limit=${limit}`)).json()).toEqual({ snapshots: others.slice(0, limit), more: true });
+    for (const limit of [9, 50]) expect((await ask(`?list=others&limit=${limit}`)).json()).toEqual({ snapshots: others, more: false });
+    // A draft is found however many automatic versions have come since.
+    const named = (await ask('?list=named&limit=50')).json();
+    expect(named.snapshots.map(({ name }: SnapshotSummary) => name)).toEqual(['New draft', 'Old draft']);
+    expect(named.more).toBe(false);
+    for (const wrong of ['?limit=0', '?limit=x', '?list=mine&limit=5']) expect((await ask(wrong)).statusCode, wrong).toBe(400);
+    const reader = await makeUser(ctx, 'another-reader@example.com', 'Rio', 'guest');
+    await addMember(ctx, own.id, reader.id, 'reader');
+    expect((await ask('?list=named&limit=5', reader.cookie)).statusCode).toBe(403);
+  });
+
+  it('say which versions only their seconds tell apart', async () => {
+    const { snapshots } = (await ask()).json() as { snapshots: SnapshotSummary[] };
+    expect(ids(snapshots.filter(({ sameMinute }) => sameMinute))).toEqual(ids(snapshots.filter(({ kind }) => kind === 'pre_restore')));
+  });
+
+  it('are not sent along to a page that does not wait for them', async () => {
+    const send = (path: string, payload?: object) => ctx.app.inject({ method: 'POST', url: `/api/projects/${own.id}/snapshots${path}`, headers: { cookie: owner.cookie }, ...(payload && { payload }) });
+    const named = await send('?brief=1', { name: 'Short' });
+    expect([named.statusCode, named.json()]).toEqual([201, {}]);
+    const [draft] = (await ask('?list=named&limit=1')).json().snapshots as SnapshotSummary[];
+    expect(draft!.name).toBe('Short');
+    expect((await send(`/${draft!.id}/restore?brief=1`)).json()).toEqual({});
   });
 });
 

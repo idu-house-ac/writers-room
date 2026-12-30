@@ -276,6 +276,18 @@ describe('scripts of projects', () => {
     page.close();
   });
 
+  it('everybody who has one open hears of a new title', async () => {
+    const project = await createProject(ctx, owner.cookie, 'Working title');
+    await addMember(ctx, project.id, stranger.id, 'reader');
+    const page = await openPage(ctx, stranger.cookie, project);
+    expect((await patch(`/api/projects/${project.id}`, stranger.cookie, { title: 'Not theirs' })).statusCode).toBe(403);
+    expect(page.heard('project')).toEqual([]);
+    expect((await patch(`/api/projects/${project.id}`, owner.cookie, { title: 'Real title' })).json().project.title).toBe('Real title');
+    await until('the page hears it', () => page.heard('project').length);
+    expect((await get(`/api/projects/${project.id}`, stranger.cookie)).json().project.title).toBe('Real title');
+    page.close();
+  });
+
   it('have one address, however it is written, and no other', async () => {
     expect((await get(`/api/projects/${projectId.toUpperCase()}`, owner.cookie)).json().project.id).toBe(projectId);
     expect((await get('/api/projects/not-an-id', owner.cookie)).statusCode).toBe(404);

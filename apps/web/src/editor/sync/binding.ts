@@ -42,7 +42,7 @@ import {
   type TextPlace,
   type TextRun,
 } from '@writers-room/shared/script';
-import { FROM_SCRIPT, lineIdsKey, type CutState } from './ids';
+import { FROM_SCRIPT, PLACED, lineIdsKey, type CutState } from './ids';
 import { allLines, changedWindow, findLine, lineAt, nodeRuns, positionOf, textNodes, trackText, type EditorLine } from './lines';
 
 /** What the binding needs of an editor; ProseMirror's EditorView has all of it. */
@@ -79,6 +79,7 @@ interface SyncState {
   maps: readonly StepMap[];
   /** Lines that were cut here and have been pasted since. */
   pasted: readonly string[];
+  isPlaced: boolean;
 }
 
 export const syncKey = new PluginKey<SyncState>('script-sync');
@@ -103,7 +104,7 @@ export interface BindingOptions {
    * Runs a change of the page and keeps what somebody is looking at where it is, above all the line they are typing in.
    * `moved` are the lines that have been moved to another place in the script.
    */
-  steady?: (host: Host, work: () => void, next: Transaction, isTyping: boolean, moved: ReadonlySet<string>) => void;
+  steady?: (host: Host, work: () => void, next: Transaction, how: { isTyping: boolean; byUndo: boolean; moved: ReadonlySet<string> }) => void;
 }
 
 export class ScriptBinding {
@@ -227,7 +228,7 @@ export class ScriptBinding {
     // Bold that was chosen for the next words stays chosen while a colleague writes.
     if (!this.byUndo && host.state.storedMarks) tr.setStoredMarks(host.state.storedMarks);
     const bring = () => host.dispatch(tr.setMeta(FROM_SCRIPT, true).setMeta('preventClearDocument', true));
-    if (this.options.steady && !tr.scrolledIntoView) this.options.steady(host, bring, tr, this.isTyping(), moved);
+    if (this.options.steady && !tr.scrolledIntoView) this.options.steady(host, bring, tr, { isTyping: this.isTyping(), byUndo: this.byUndo, moved });
     else bring();
   };
 
@@ -501,7 +502,7 @@ export class ScriptBinding {
     return this.synced;
   }
 
-  private outgoing({ from, maps, pasted }: SyncState, state: EditorState, previous: EditorState, atEnd: boolean): void {
+  private outgoing({ from, maps, pasted, isPlaced }: SyncState, state: EditorState, previous: EditorState, atEnd: boolean): void {
     const { script } = this;
     const window = changedWindow(from, state.doc);
     const now = new Set(window.after.map((l) => l.id));
@@ -522,7 +523,7 @@ export class ScriptBinding {
     const deeds: Deed[] = [];
     this.held++;
     try {
-      script.doc.transact(() => new Pen(script, this.onEdit ? deeds : null).apply(edit), this);
+      script.doc.transact(() => new Pen(script, this.onEdit ? deeds : null, isPlaced ? 'placed' : 'typed').apply(edit), this);
     } finally {
       this.held--;
     }
@@ -680,8 +681,6 @@ export class ScriptBinding {
       set(again);
       this.stay(tr);
       this.atEnd ||= wanted!.atEnd && !again.endGone;
-      // What Undo has changed can be far away.
-      tr.scrollIntoView();
       return;
     }
     const back = this.wayBack();
@@ -824,14 +823,15 @@ export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
     key: syncKey,
     binding,
     state: {
-      init: (_config, state) => ({ from: state.doc, maps: [], pasted: [] }),
+      init: (_config, state) => ({ from: state.doc, maps: [], pasted: [], isPlaced: false }),
       apply(tr, value) {
-        if (tr.getMeta(FROM_SCRIPT)) return { from: tr.doc, maps: [], pasted: [] };
+        if (tr.getMeta(FROM_SCRIPT)) return { from: tr.doc, maps: [], pasted: [], isPlaced: false };
         const pasted = (tr.getMeta(lineIdsKey) as string[] | undefined) ?? [];
+        const isPlaced = Boolean(tr.getMeta(PLACED));
         if (!tr.docChanged) return pasted.length ? { ...value, pasted: [...value.pasted, ...pasted] } : value;
         // Start again from the last document that has been written to the shared script.
-        if (binding.syncedDoc === tr.before) return { from: tr.before, maps: tr.mapping.maps, pasted };
-        return { from: value.from, maps: [...value.maps, ...tr.mapping.maps], pasted: [...value.pasted, ...pasted] };
+        if (binding.syncedDoc === tr.before) return { from: tr.before, maps: tr.mapping.maps, pasted, isPlaced };
+        return { from: value.from, maps: [...value.maps, ...tr.mapping.maps], pasted: [...value.pasted, ...pasted], isPlaced: value.isPlaced || isPlaced };
       },
     },
     props: {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { AllSelection } from '@tiptap/pm/state';
+import { AllSelection, type Command } from '@tiptap/pm/state';
+import { FEATURE_PROFILE } from '@writers-room/shared';
+import { setElement, tabCommand } from '../src/editor/commands';
 import * as Y from 'yjs';
 import { ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
 import { L, Room, schema, type Person } from './room';
@@ -936,6 +938,71 @@ describe('dragging text with the mouse', () => {
     expect(room.text).toBe('INT. BAR / Ann . / Ben singsclaps. / It rains.');
     const { from, to } = ann.state.selection;
     expect(ann.state.doc.textBetween(from, to)).toBe('sings');
+  });
+});
+
+describe('what this person does to a line that a colleague is writing in', () => {
+  const run = (p: Person, command: Command) => (p.undo.alone(), command(p.state, (tr) => p.view.dispatch(tr)));
+  const scenes = () => two(['h1', 'INT. A'], ['a1', 'Rain.'], ['h2', 'INT. B'], ['a2', 'Wind.'], ['h3', 'INT. C'], ['a3', 'Snow.']);
+
+  it('whole lines that are pasted behind it go below it, also when the colleague has written on', () => {
+    const { room, ann, ben } = scenes();
+    ann.goTo(2, 0, 3, 5);
+    const scene = ann.cutSelected();
+    ann.goTo(1, 5);
+    ben.goTo(1, 5);
+    ben.type(' It is');
+    room.settle();
+    ann.insert(scene);
+    room.settle();
+    ben.type(' cold.');
+    room.settle();
+    expect(room.text).toBe('INT. A / Rain. It is cold. / INT. B / Wind. / INT. C / Snow.');
+    expect(ben.picture).toContain('Rain. It is cold.|');
+  });
+
+  it('a scene that was cut at the top goes back to the caret, below what a colleague has put there', () => {
+    const { room, ann, ben } = scenes();
+    ann.goTo(0, 0, 1, 5);
+    const scene = ann.cutSelected();
+    room.settle();
+    ben.goTo(0, 0);
+    ben.enter();
+    ben.goTo(0, 0);
+    ben.type('TITLE');
+    room.settle();
+    ann.insert(scene);
+    room.settle();
+    expect(room.text).toBe('TITLE / INT. A / Rain. / INT. B / Wind. / INT. C / Snow.');
+  });
+
+  it('brackets that come by themselves go around the words that are being typed', () => {
+    for (let i = 0; i < 40; i++) {
+      const { room, ann, ben } = two(['1', 'TOM'], ['2', 'quietly']);
+      ben.goTo(1, 7);
+      ben.type(' an');
+      ann.goTo(1, 0);
+      run(ann, setElement('parenthetical'));
+      room.settle();
+      ben.type('d sadly');
+      room.settle();
+      expect(room.text).toBe('TOM / (quietly and sadly)');
+      ann.undo.undo(ann.state);
+      room.settle();
+      expect(room.text).toBe('TOM / quietly and sadly');
+    }
+  });
+
+  it('Tab leaves a line alone that was still empty when this person went there', () => {
+    const { room, ann, ben } = two(['1', 'one'], ['2', ''], ['3', 'x']);
+    ann.goTo(1, 0);
+    ben.goTo(1, 0);
+    ben.setElement('sceneHeading');
+    ben.type('INT. BAR');
+    room.settle();
+    run(ann, tabCommand(FEATURE_PROFILE));
+    room.settle();
+    expect(ann.lines.map(({ element, text }) => `${element}: ${text}`)).toEqual(['action: one', 'sceneHeading: INT. BAR', 'action: ', 'action: x']);
   });
 });
 

@@ -1,11 +1,12 @@
 // What goes to the clipboard is the text as the page shows it, so that capitals and blank lines
 // arrive in e-mails and other programs too. The text as it was typed travels along, for pasting it
 // into a script again (see `typedContent` in elements.ts).
-import { DOMSerializer, Fragment, type Node as PmNode, type Slice } from '@tiptap/pm/model';
+import { DOMSerializer, Fragment, type Node as PmNode, type ResolvedPos, type Slice } from '@tiptap/pm/model';
 import { Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { shownText, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
+import { wasAtEnd } from './sync/binding';
 
 function linesOf(fragment: Fragment): PmNode[] {
   const lines: PmNode[] = [];
@@ -52,13 +53,14 @@ function contentFor(to: ElementType, line: PmNode, profile: FormatProfile): Frag
  *
  * `whole`: the copied piece is made of lines from their beginning to their end. Several of them, or one with
  * its line break, stay lines of their own: in place of an empty line, above a line with the caret in front of it, and
- * below one with the caret at its end. `back`: it goes back to where it was cut, and then everything has to be as it was.
+ * below one with the caret at its end, also when a colleague has written on there since. `back`: it goes back to where it was cut, and then everything has to be as it was.
  */
 export function pasteLines(state: EditorState, slice: Slice, profile: FormatProfile, whole: boolean, back: LastCut | null = null): Transaction {
   const { tr } = state;
   const lines = linesOf(slice.content);
   if (!lines.length || lines.some((node) => node.type.name !== LINE)) return tr.replaceSelection(slice);
   const { $to, empty } = tr.selection;
+  const atEnd = empty && wasAtEnd(state);
   if (!empty) tr.deleteSelection();
   if (!tr.selection.$from.depth) tr.setSelection(Selection.atStart(tr.doc));
   const { $from: $at } = tr.selection;
@@ -87,7 +89,7 @@ export function pasteLines(state: EditorState, slice: Slice, profile: FormatProf
     const { size } = target.content;
     // The caret goes behind the line break that was copied, too.
     const behind = ends && size > 0 && $at.parentOffset === 0;
-    const place = back?.gap ?? ($at.parentOffset === 0 ? line : $at.parentOffset === size ? $at.after(1) : null);
+    const place = back?.gap ?? (size && (atEnd || $at.parentOffset === size) ? $at.after(1) : $at.parentOffset === 0 ? line : null);
     if (place !== null) {
       if (size || back) tr.insert(place, all);
       else tr.replaceWith(line, $at.after(1), all);
@@ -167,11 +169,15 @@ interface LastCut {
 const cutKey = new PluginKey<LastCut | null>('cut');
 const idsOf = (slice: Slice) => JSON.stringify(linesOf(slice.content).map((line) => line.attrs.id as unknown));
 
+/** Whether the caret is still right in front of the place between two lines, or right behind it. */
+const isBeside = ($caret: ResolvedPos, gap: number) => $caret.depth === 1 && (($caret.parentOffset === 0 && $caret.before(1) === gap) || ($caret.parentOffset === $caret.parent.content.size && $caret.after(1) === gap));
+
 /** Paste lines where the caret is. `select`: they are selected afterwards. */
 export function putIn(page: Page, slice: Slice, profile: FormatProfile, whole: boolean, select: boolean): void {
   const { from, empty, $from } = page.state.selection;
   const cut = cutKey.getState(page.state);
-  const tr = pasteLines(page.state, slice, profile, whole, empty && cut?.pos === from && cut.lines === idsOf(slice) ? cut : null);
+  const isBack = empty && cut?.pos === from && cut.lines === idsOf(slice) && (cut.gap === null || isBeside($from, cut.gap));
+  const tr = pasteLines(page.state, slice, profile, whole, isBack ? cut : null);
   if (select) {
     // Whole lines have gone below the one with the caret at its end.
     const isBelow = $from.parentOffset > 0 && tr.doc.resolve(from).parentOffset === tr.doc.resolve(from).parent.content.size;
@@ -209,7 +215,7 @@ export function clipboardPlugin(profile: FormatProfile, step: () => void): Plugi
         if (next !== undefined) return next;
         if (tr.getMeta('paste')) return null;
         if (tr.getMeta('uiEvent') === 'cut') return { lines: idsOf(selection.content()), pos: tr.selection.from, gap: null, leaves: leavesLine(selection) };
-        return cut && tr.docChanged ? { ...cut, pos: tr.mapping.map(cut.pos), gap: cut.gap && tr.mapping.map(cut.gap) } : cut;
+        return cut && tr.docChanged ? { ...cut, pos: tr.mapping.map(cut.pos), gap: cut.gap === null ? null : tr.mapping.map(cut.gap) } : cut;
       },
     },
     appendTransaction(_transactions, _before, state) {

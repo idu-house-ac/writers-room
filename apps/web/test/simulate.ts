@@ -5,6 +5,7 @@ import { Pen, idAt, indexOfId, joinIds, joinRuns, runsText, sameRuns, sliceIds, 
 import type { ElementType } from '@writers-room/shared';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { allLines, nodeRuns } from '../src/editor/sync/lines';
+import { withPasted } from './alone';
 import { L, Person, Room } from './room';
 
 export interface Weights {
@@ -407,7 +408,9 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       for (const m of wordsIn(text)) if (words.has(m)) words.get(m)!.copied = true;
       p.goTo(...at);
       const { from } = p.state.selection;
-      const expected = p.state.doc.textBetween(0, from, '\n') + text + p.state.doc.textBetween(from, p.state.doc.content.size, '\n');
+      const { doc } = p.state;
+      const before = doc.textBetween(0, from, '\n');
+      const expected = withPasted(before + doc.textBetween(from, doc.content.size, '\n'), before.length, copied, text);
       p.undo.pause();
       p.insert(copied);
       say(`${p.name} copies ${JSON.stringify(text)}: ${picture(p)}`);

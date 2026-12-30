@@ -2,11 +2,12 @@
 // Text is kept as it was typed; capitals are only shown (see shownText in the shared package).
 import { describe, expect, it, vi } from 'vitest';
 import { getSchema } from '@tiptap/core';
-import { AllSelection, EditorState, TextSelection, type Command } from '@tiptap/pm/state';
+import { AllSelection, EditorState, Plugin, TextSelection, type PluginKey, type Command } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
 import { baseExtensions } from './elements';
-import { backspaceAtTop, backspaceInBrackets, enterCommand, sameElementCommand, selectedElement, setElement, tabCommand, tabWayPlugin, typedBracket } from './commands';
+import { presenceKey } from './presence';
+import { backspaceAtTop, backspaceInBrackets, enterCommand, sameElementCommand, selectedElement, readsLikeTransition, setElement, tabCommand, tabWayPlugin, typedBracket } from './commands';
 
 const schema = getSchema(baseExtensions);
 const P = FEATURE_PROFILE;
@@ -349,15 +350,22 @@ describe('Enter in front of a line puts an empty one above it', () => {
   });
 });
 
-describe('Enter after a line that is nothing but a transition', () => {
-  it.each(['FADE OUT.', 'Fade out', 'fade to black.', 'CUT TO BLACK:', 'SMASH CUT TO BLACK', 'Smash to black.'])('"%s" is one, and what is heard over black follows', (text) => {
-    expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['transition', text], ['action', '']]);
+it('Enter leaves the dash of a heading when a colleague is in it, who may be about to write the time of day', () => {
+  const people = [{ pos: 5 }];
+  const presence = new Plugin<unknown>({ key: presenceKey as PluginKey<unknown>, state: { init: () => ({ people }), apply: (_tr, value) => value } });
+  const { doc, selection } = stateAt([['sceneHeading', 'INT. BAR - ']]);
+  const at = (plugins: Plugin[]) => run(EditorState.create({ doc, selection, plugins }), enterCommand(P)).blocks[0];
+  expect(at([])).toEqual(['sceneHeading', 'INT. BAR']);
+  expect(at([presence])).toEqual(['sceneHeading', 'INT. BAR - ']);
+});
+
+describe('a line that is nothing but a transition', () => {
+  it.each(['FADE OUT.', 'Fade out', 'fade to black.', 'CUT TO BLACK:', 'SMASH CUT TO BLACK', 'Smash to black.', 'cut to:', 'Smash cut to:', 'Dissolve to:', 'Slow fade to:', 'Crossfade to:', 'Cut back to:'])('"%s"', (text) => {
+    expect(readsLikeTransition(stateAt([['action', text]]))).toBe('l0');
+    expect(readsLikeTransition(stateAt([['dialogue', text]]))).toBeNull();
   });
-  it.each(['cut to:', 'Smash cut to:', 'Dissolve to:', 'Slow fade to:', 'Crossfade to:', 'Cut back to:'])('"%s" is one, and a scene follows', (text) => {
-    expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['transition', text], ['sceneHeading', '']]);
-  });
-  it.each(['FADE IN:', 'They fade out.', 'Fade out the lights', 'He walked to:', 'Cut to: the kitchen.', 'Anna will cut to:'])('"%s" is not', (text) => {
-    expect(run(stateAt([['action', text]]), enterCommand(P)).blocks).toEqual([['action', text], ['action', '']]);
+  it.each(['FADE IN:', 'They fade out.', 'Fade out the lights', 'He walked to:', 'Cut to: the kitchen.', 'Anna will cut to:'])('but not "%s"', (text) => {
+    expect(readsLikeTransition(stateAt([['action', text]]))).toBeNull();
   });
 });
 

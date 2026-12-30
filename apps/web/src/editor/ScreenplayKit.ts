@@ -1,7 +1,8 @@
 import { Extension } from '@tiptap/core';
 import { Plugin, TextSelection, type Command, type Transaction } from '@tiptap/pm/state';
 import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
-import { backspaceAtTop, backspaceInBrackets, enterCommand, sameElementCommand, setElement, tabCommand, tabWayPlugin } from './commands';
+import { backspaceAtTop, backspaceInBrackets, enterCommand, sameElementCommand, readsLikeTransition, setElement, tabCommand, tabWayPlugin, transitionAbove } from './commands';
+import { Leaving } from './leaving';
 import type { ScriptUndo } from './sync/undo';
 
 declare module '@tiptap/core' {
@@ -15,8 +16,7 @@ declare module '@tiptap/core' {
 export interface ScreenplayOptions {
   profile: FormatProfile;
   undo: ScriptUndo;
-  /** Tab leaves the script this time, because Esc was pressed just before. */
-  leaving: () => boolean;
+  leaving: Leaving;
   /** Tab was pressed with lines selected that are different elements. */
   onMixed: () => void;
 }
@@ -25,7 +25,7 @@ export interface ScreenplayOptions {
 export const ScreenplayKit = Extension.create<ScreenplayOptions>({
   name: 'screenplayKit',
   addOptions() {
-    return { profile: undefined, undo: undefined, leaving: () => false, onMixed: () => undefined } as unknown as ScreenplayOptions;
+    return { profile: undefined, undo: undefined, leaving: new Leaving(), onMixed: () => undefined } as unknown as ScreenplayOptions;
   },
   addCommands() {
     const { undo } = this.options;
@@ -51,7 +51,14 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
       };
       return command(view.state, dispatch, view);
     };
-    const tab = (step: 1 | -1) => () => !leaving() && run(tabCommand(profile, step, onMixed))();
+    const tab = (step: 1 | -1) => () => !leaving.get() && run(tabCommand(profile, step, onMixed))();
+    /** "Cut to:" becomes a transition when it is finished. Undo takes back only that, and not the new line. */
+    const enter = () => {
+      const line = readsLikeTransition(editor.state);
+      const isDone = run(enterCommand(profile))();
+      if (line) run(transitionAbove(line))();
+      return isDone;
+    };
     /** Take back what the last letter has set off by itself (see smartType.ts). The caret goes behind that letter again. */
     const takeBack = () => {
       const last = editor.state.plugins.find(({ spec }) => spec.isInputRules as unknown)?.getState(editor.state) as { to: number } | null | undefined;
@@ -60,7 +67,7 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
     const back = () => (editor.isEditable && undo.undo(editor.state), true);
     const again = () => (editor.isEditable && undo.redo(editor.state), true);
     const shortcuts: Record<string, () => boolean> = {
-      Enter: run(enterCommand(profile)),
+      Enter: enter,
       'Shift-Enter': run(sameElementCommand(profile)),
       Tab: tab(1),
       'Shift-Tab': tab(-1),
@@ -75,8 +82,9 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
     return shortcuts;
   },
   addProseMirrorPlugins() {
-    const { undo } = this.options;
+    const { undo, leaving } = this.options;
     return [
+      leaving.plugin(),
       tabWayPlugin(),
       new Plugin({
         props: {

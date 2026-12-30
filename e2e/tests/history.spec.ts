@@ -48,8 +48,8 @@ test('a scene that was cut before somebody goes back to a draft can still be pas
   await olive.click('You will have to read it');
   await olive.page.keyboard.press('Enter');
   await olive.page.keyboard.press('ControlOrMeta+v');
-  // The draft keeps its scene, and what was cut is there as it was when it was cut.
-  const both = [...SCRIPT, ...scene, 'action: '];
+  // The draft keeps its scene, and what was cut is there as it was when it was cut, in place of the empty line.
+  const both = [...SCRIPT, ...scene];
   await Promise.all([olive.reads(both), ben.reads(both)]);
   await expect(olive.status).toHaveText('Saved');
 });

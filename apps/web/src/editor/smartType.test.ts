@@ -94,6 +94,24 @@ describe('an opening bracket', () => {
   });
 });
 
+describe('Enter behind a line that reads like a transition', () => {
+  it.each([
+    ['Cut to:', 'sceneHeading'],
+    ['Cut to black.', 'action'],
+  ])('makes one of "%s", and one Undo takes back only that', async (text, next) => {
+    const p = await page(['action', 'x']);
+    p.press('Enter');
+    p.type(text);
+    p.pause();
+    p.press('Enter');
+    expect(p.reads).toEqual(['action x', `transition ${text}`, `${next} |`]);
+    p.undo();
+    expect(p.reads).toEqual(['action x', `action ${text}`, 'action |']);
+    p.undo();
+    expect(p.reads).toEqual(['action x', `action ${text}|`]);
+  });
+});
+
 it('Enter in front of a heading leaves the heading the same line', async () => {
   const p = await page(['action', 'x'], ['sceneHeading', 'INT. A']);
   p.goTo(1, 0);

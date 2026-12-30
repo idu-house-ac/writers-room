@@ -78,7 +78,7 @@ export class Person {
       this.selecting = null;
       selecting?.();
     };
-    this.binding = new ScriptBinding(this.script, { now: () => this.clock, hear, steady: (_host, work, _next, _isTyping, moved) => ((this.moved = moved), work()) });
+    this.binding = new ScriptBinding(this.script, { now: () => this.clock, hear, steady: (_host, work, _next, { moved }) => ((this.moved = moved), work()) });
     this.undo = new ScriptUndo(this.binding);
     this.view = new TestView([lineIdsPlugin(this.binding.cutState), scriptSyncPlugin(this.binding), clipboardPlugin(FEATURE_PROFILE, () => undefined)]);
     this.binding.flush();

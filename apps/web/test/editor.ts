@@ -7,6 +7,7 @@ import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
 import { Pen, runsText, ScriptDoc } from '@writers-room/shared/script';
 import { baseExtensions } from '../src/editor/elements';
 import { EditorPlugins } from '../src/editor/extensions';
+import { Leaving } from '../src/editor/leaving';
 import { ScreenplayKit } from '../src/editor/ScreenplayKit';
 import { SmartType } from '../src/editor/smartType';
 import { ScriptBinding } from '../src/editor/sync/binding';
@@ -23,6 +24,7 @@ export async function page(...lines: [ElementType, string][]) {
   let now = 0;
   const binding = new ScriptBinding(script, { now: () => now });
   const undo = new ScriptUndo(binding);
+  const leaving = new Leaving();
   const presence = { clientID: 1, getStates: () => new Map(), setLocalStateField: () => undefined, on: () => undefined, off: () => undefined };
   const editor = new Editor({
     element: document.body.appendChild(document.createElement('div')),
@@ -30,7 +32,7 @@ export async function page(...lines: [ElementType, string][]) {
     editorProps: { handleScrollToSelection: () => true },
     extensions: [
       ...baseExtensions,
-      ScreenplayKit.configure({ profile: FEATURE_PROFILE, undo }),
+      ScreenplayKit.configure({ profile: FEATURE_PROFILE, undo, leaving }),
       SmartType.configure({ step: () => undo.pause() }),
       EditorPlugins.configure({ profile: FEATURE_PROFILE, mode: 'draft', binding, undo, presence }),
     ],
@@ -45,6 +47,7 @@ export async function page(...lines: [ElementType, string][]) {
   };
   return {
     view,
+    leaving,
     press,
     type(text: string) {
       for (const char of text) {

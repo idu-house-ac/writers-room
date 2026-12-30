@@ -16,8 +16,22 @@ export function Menu({ label = 'More actions', trigger, disabled, title, childre
     const onDoc = (e: MouseEvent) => {
       if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
     };
+    // A click can leave the keyboard where it was, in the script. It belongs to the open list all the same.
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (!wrap.current || wrap.current.contains(e.target as Node) || ['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      const to = { ArrowDown: 0, ArrowUp: -1 }[e.key];
+      if (to === undefined) setOpen(false);
+      else itemsIn(list.current).at(to)?.focus();
+      if (to === undefined && e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
     document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey, true);
+    };
   }, [open]);
 
   const show = (keyboard: boolean) => {

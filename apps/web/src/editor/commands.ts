@@ -4,8 +4,9 @@ import { Plugin, PluginKey, Selection, TextSelection, type Command, type EditorS
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model';
 import { ELEMENT_TYPES, hasTime, SCENE_PREFIX, type ElementType, type FormatProfile } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
+import { collaborators } from './presence';
 import { wasAtEnd } from './sync/binding';
-import { FROM_SCRIPT } from './sync/ids';
+import { FROM_SCRIPT, PLACED } from './sync/ids';
 
 export interface BlockInfo {
   type: ElementType;
@@ -123,6 +124,7 @@ function convertLines(tr: Transaction, lines: readonly { pos: number }[], to: El
   const { selection } = tr;
   const steps = tr.steps.length;
   // From the last to the first, so that the places of the others stay what they are.
+  if (to === 'parenthetical') tr.setMeta(PLACED, true);
   for (const { pos } of [...lines].reverse()) convert(tr, pos, to, way?.bracketed.has(tr.doc.nodeAt(pos)!.attrs.id as string));
   if (!(selection instanceof TextSelection)) return tr;
   const moved = tr.mapping.slice(steps);
@@ -203,7 +205,7 @@ export function enterCommand(profile: FormatProfile): Command {
       else insertLine(tr, block.after, target);
     } else if (atLogicalEnd(block) || wasAtEnd(state)) {
       if (below !== null) tr.setSelection(TextSelection.create(tr.doc, below));
-      else moveOn(tr, block, (type) => profile.elements[type].enterTo);
+      else moveOn(state, tr, block, profile.elements[block.type].enterTo);
     } else if (block.offset === 0) {
       // The line with the text goes on being the same one (see sync/ids.ts).
       tr.split(tr.selection.from).setNodeAttribute(block.before, 'element', LINE_ABOVE[block.type] ?? block.type);
@@ -216,16 +218,37 @@ export function enterCommand(profile: FormatProfile): Command {
 }
 
 /** Go on in a new line below a finished one. */
-function moveOn(tr: Transaction, block: BlockInfo, next: (type: ElementType) => ElementType): void {
-  const text = block.node.textContent;
-  let { type, after } = block;
-  if (type === 'action' && (TRANSITION.test(text) || ENDING.test(text))) convert(tr, block.before, (type = 'transition'));
-  const dash = type === 'sceneHeading' && block.atEnd ? LOOSE_DASH.exec(text) : null;
+function moveOn(state: EditorState, tr: Transaction, block: BlockInfo, next: ElementType): void {
+  const { type, before } = block;
+  let { after } = block;
+  // A colleague may be about to write the time of day.
+  const isAlone = !collaborators(state).some(({ pos }) => pos !== null && pos > before && pos < after);
+  const dash = type === 'sceneHeading' && block.atEnd && isAlone ? LOOSE_DASH.exec(block.node.textContent) : null;
   if (dash) {
     tr.delete(after - 1 - dash[0].length, after - 1);
     after -= dash[0].length;
   }
-  insertLine(tr, after, type === 'transition' && ENDING.test(text) ? 'action' : next(type));
+  insertLine(tr, after, type === 'transition' && ENDING.test(block.node.textContent) ? 'action' : next);
+}
+
+/** The line with the caret at its end, when it is an action that reads like a transition. */
+export function readsLikeTransition(state: EditorState): string | null {
+  const block = state.selection.empty ? currentBlock(state) : null;
+  const text = block?.node.textContent ?? '';
+  return block?.type === 'action' && block.atEnd && (TRANSITION.test(text) || ENDING.test(text)) ? (block.node.attrs.id as string | null) : null;
+}
+
+/** After Enter behind such a line: make a transition of it, and what follows a transition of the new line. */
+export function transitionAbove(id: string): Command {
+  return (state, dispatch) => {
+    const block = currentBlock(state);
+    const above = block && state.doc.resolve(block.before).nodeBefore;
+    if (!block?.empty || above?.attrs.id !== id) return false;
+    const tr = state.tr.setNodeAttribute(block.before - above.nodeSize, 'element', 'transition');
+    if (!ENDING.test(above.textContent)) tr.setNodeAttribute(block.before, 'element', 'sceneHeading');
+    dispatch?.(tr);
+    return true;
+  };
 }
 
 /**
@@ -319,14 +342,14 @@ export function tabCommand(profile: FormatProfile, step: 1 | -1 = 1, onMixed?: (
     const { tr } = state;
     const block = currentBlock(state);
     const text = block?.node.textContent ?? '';
-    if (!block || isBlank(block) || (block.offset === 0 && (selection.empty || selection.$to.parentOffset === text.length))) {
+    if (!block || isBlank(block) || (block.offset === 0 && (selection.empty ? !wasAtEnd(state) : selection.$to.parentOffset === text.length))) {
       const way = { ...onward(state, type, step, profile.elements[type].tabTo), bracketed: bracketedIn(state, lines) };
       convertLines(tr, lines, way.seen[way.at]!, way).setMeta(tabWayKey, way);
     } else {
       if (step < 0) return true;
       const more = type === 'sceneHeading' && block.atEnd && selection.empty ? restOfHeading(text) : null;
       if (more) tr.insertText(more);
-      else moveOn(tr, block, (kind) => (kind === 'character' ? 'parenthetical' : profile.elements[kind].tabTo));
+      else moveOn(state, tr, block, block.type === 'character' ? 'parenthetical' : profile.elements[block.type].tabTo);
     }
     dispatch?.(tr.scrollIntoView());
     return true;

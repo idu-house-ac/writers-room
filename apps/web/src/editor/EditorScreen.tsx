@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useSearchParams } from 'react-router';
 import { can, FORMAT_LABELS, getProfile, ROLE_LABELS, type CommentThread, type ProjectDetail } from '@writers-room/shared';
@@ -27,7 +27,9 @@ import { NotificationBell } from '../components/NotificationBell';
 import { HistoryPanel } from '../history/HistoryPanel';
 import { snapshotLabel } from '../history/names';
 import { Ended } from './Ended';
+import { Leaving } from './leaving';
 import { Notices } from './Notices';
+import { showChange } from './place';
 import { Sidebar } from './Sidebar';
 import { keepSteady } from './steady';
 import { SmartType } from './smartType';
@@ -61,6 +63,13 @@ const NOTHING_TO = {
   undo: 'Nothing to undo here: what you did has already been changed or removed.',
   redo: 'Nothing to redo here: this has been changed since.',
 };
+
+const MIXED = 'The selected lines are different elements. Choose one in the list above the script.';
+
+const KEYS_ID = 'script-keys';
+
+/** So much of the script stays in view below and above the line that is being written, in pixels. */
+const ROOM = { scrollThreshold: { top: 48, bottom: 96, left: 0, right: 0 }, scrollMargin: { top: 48, bottom: 96, left: 5, right: 5 } };
 
 /** So many faces fit into the header. Share shows them all. */
 const FACES = 5;
@@ -111,6 +120,10 @@ export function EditorScreen(props: {
   /** A card lies over the script, and nothing behind it can be used. */
   const covered = refusal !== null && refusal !== 'not-converted';
   const scroller = useRef<HTMLDivElement>(null);
+  const [leaving] = useState(() => new Leaving());
+  const tabLeaves = useSyncExternalStore(leaving.subscribe, leaving.get);
+  /** What is said in passing: set further below. */
+  const tell = useRef<(text: string) => void>(() => undefined);
 
   useEffect(() => applyTheme(theme), [theme]);
 
@@ -120,13 +133,13 @@ export function EditorScreen(props: {
       enableCoreExtensions: { delete: false },
       extensions: [
         ...baseExtensions,
-        ScreenplayKit.configure({ profile, undo: script.undo }),
+        ScreenplayKit.configure({ profile, undo: script.undo, leaving, onMixed: () => tell.current(MIXED) }),
         SmartType.configure({ step: () => script.undo.pause() }),
         EditorPlugins.configure({ profile, mode: 'page', binding: script.binding, undo: script.undo, presence: script.presence }),
       ],
       editable: canEdit,
       autofocus: false,
-      editorProps: { attributes: { class: 'paper', spellcheck: 'true', 'aria-label': 'Script' } },
+      editorProps: { attributes: { class: 'paper', spellcheck: 'true', 'aria-label': 'Script', 'aria-describedby': KEYS_ID }, ...ROOM },
     },
     [script, profile],
   );
@@ -163,6 +176,7 @@ export function EditorScreen(props: {
     toastTimer.current = setTimeout(() => setToast(null), 8000);
   }, []);
   useEffect(() => () => clearTimeout(toastTimer.current), []);
+  tell.current = say;
   useEffect(() => {
     // "Amadin restored Draft 2"
     const stop = script.onLive((message) => {
@@ -176,6 +190,11 @@ export function EditorScreen(props: {
       script.undo.onNothing = null;
     };
   }, [script, say]);
+  useEffect(() => {
+    if (!editor) return;
+    script.undo.onChange = (was) => showChange(editor.view, was);
+    return () => void (script.undo.onChange = null);
+  }, [script, editor]);
 
   // The address from the bell, ?thread=<id>, opens the comments at that thread. It goes away once that has happened, so the
   // same thread can be asked for again. When comments could not be loaded, this waits until they are there.
@@ -249,11 +268,15 @@ export function EditorScreen(props: {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const find = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f';
-      if (find) e.preventDefault();
+      const mod = e.metaKey || e.ctrlKey;
+      const find = mod && e.key.toLowerCase() === 'f';
+      const save = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's';
+      if (find || save) e.preventDefault();
       if (covered) return;
       if (find) setFindOpen(true);
-      if ((e.metaKey || e.ctrlKey) && e.altKey && e.key.toLowerCase() === 'm') {
+      if (save) say(status === 'saved' ? 'Saved. Writers Room saves while you type.' : statusText(state));
+      // On a Mac the Option key makes another sign of the letter.
+      if (mod && e.altKey && (e.key.toLowerCase() === 'm' || (e.metaKey && e.code === 'KeyM'))) {
         e.preventDefault();
         startComment();
       }
@@ -266,11 +289,12 @@ export function EditorScreen(props: {
       if (e.key === 'Escape') {
         if (findOpen) setFindOpen(false);
         else if (focus) setFocus(false);
+        else if (e.target instanceof Node && editor?.view.dom.contains(e.target)) leaving.next();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [findOpen, focus, startComment, editor, canEdit, script, covered]);
+  }, [findOpen, focus, startComment, editor, canEdit, script, covered, leaving, say, state, status]);
 
   const people = editor ? collaborators(editor.state) : [];
 
@@ -306,7 +330,7 @@ export function EditorScreen(props: {
   const blocks = editor ? docBlocks(editor.state.doc).blocks : [];
   const hasText = blocks.some((b) => b.text.trim() !== '');
   const pageCount = hasText && pagination ? pagination.pages.length : 0;
-  const sceneCount = blocks.filter((b) => b.type === 'sceneHeading').length;
+  const sceneCount = blocks.filter((b) => b.type === 'sceneHeading' && b.text.trim()).length;
 
   async function saveTitle() {
     const next = title.trim();
@@ -328,8 +352,14 @@ export function EditorScreen(props: {
     setHistoryKey((k) => k + 1);
   };
 
+  /** A click on a button around the script leaves the keyboard in it, so one can go on writing. */
+  const keepWriting = (e: MouseEvent) => {
+    const target = e.target as Element;
+    if (editor?.view.hasFocus() && target.closest('button, a, summary') && !target.closest('[role=dialog], [draggable=true]')) e.preventDefault();
+  };
+
   return (
-    <div className={`editor-screen${focus ? ' focus-mode' : ''}${mode === 'draft' ? ' draft-mode' : ''}${commentsOpen || historyShown ? ' with-comments' : ''}`}>
+    <div onMouseDown={keepWriting} className={`editor-screen${focus ? ' focus-mode' : ''}${mode === 'draft' ? ' draft-mode' : ''}${commentsOpen || historyShown ? ' with-comments' : ''}`}>
       <style>{profileCss(profile)}</style>
       <header className="project-head" inert={covered}>
         <Wordmark />
@@ -490,11 +520,20 @@ export function EditorScreen(props: {
           </>
         )}
         <div className="grow" />
-        {focus && <span>Esc leaves focus mode</span>}
-        {can(project.myRole, 'edit') && <span className="keys">Enter and Tab move between elements</span>}
+        {can(project.myRole, 'edit') && (
+          <span className="keys" id={KEYS_ID}>
+            Enter and Tab move between elements. Esc, then Tab leaves the script.
+          </span>
+        )}
+        <span role="status">{tabLeaves && 'Tab now leaves the script'}</span>
         <span>{mode === 'page' ? 'Page view' : 'Draft view'}</span>
       </footer>
 
+      {focus && !covered && (
+        <button className="btn btn-sm leave-focus" onClick={() => setFocus(false)} title="Leave focus mode (Esc)">
+          Leave focus mode
+        </button>
+      )}
       {refusal && refusal !== 'not-converted' && <Ended script={script} refusal={refusal} />}
       {sharing && !covered && <ShareDialog project={project} onClose={() => setSharing(false)} onChange={onProjectChange} onLeft={props.onLeft} />}
       {toast && !covered && (

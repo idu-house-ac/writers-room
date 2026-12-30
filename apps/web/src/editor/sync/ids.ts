@@ -9,6 +9,9 @@ import { allLines, changedWindow, keptText } from './lines';
 /** Set on transactions that bring a change of the shared script into the editor. */
 export const FROM_SCRIPT = 'from-script';
 
+/** Set on transactions that put in letters which nobody has typed: what a colleague is typing at the same place stays in front of them. */
+export const PLACED = 'placed';
+
 /**
  * Whether a line that is being pasted is one that was cut here. 'gone': it is not in the script.
  * 'returned': it is, because somebody wrote in it after it had been cut.

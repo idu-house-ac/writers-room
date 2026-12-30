@@ -6,6 +6,7 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { EXTENSIONS, extractCharacters, extractLocations, extractTimes, SCENE_PREFIX, type FormatProfile } from '@writers-room/shared';
 import { docBlocks } from './blocks';
 import { currentBlock, enterAfterSuggestion, tabCommand } from './commands';
+import { collaborators } from './presence';
 import { FROM_SCRIPT } from './sync/ids';
 
 export interface Suggestion {
@@ -49,13 +50,14 @@ function matching(known: readonly string[], text: string, replaceFrom: number, p
   return { items, index: 0, fresh: true };
 }
 
-function suggestionsFor(state: EditorState): AutocompleteState {
+/** `unfinished`: the lines in which colleagues are. A name can be only half written there. */
+function suggestionsFor(state: EditorState, unfinished: ReadonlySet<unknown>): AutocompleteState {
   const info = state.selection.empty ? currentBlock(state) : null;
   if (!info?.atEnd || info.empty) return CLOSED;
   const text = info.node.textContent;
   // The line that is being written is not known yet.
   const here = state.selection.$from.index(0);
-  const blocks = docBlocks(state.doc).blocks.filter((_, i) => i !== here);
+  const blocks = docBlocks(state.doc).blocks.filter((_, i) => i !== here && !unfinished.has(state.doc.child(i).attrs.id));
 
   if (info.type === 'character') {
     const paren = text.lastIndexOf('(');
@@ -74,6 +76,9 @@ function suggestionsFor(state: EditorState): AutocompleteState {
   }
   return CLOSED;
 }
+
+/** The carets of colleagues are only known for the script as it was before this change. */
+const linesOfColleagues = (state: EditorState) => new Set(collaborators(state).flatMap(({ pos }) => (pos === null ? [] : [state.doc.resolve(pos).parent.attrs.id as unknown])));
 
 /** The line that the caret is at the end of, with its words. */
 function writing(state: EditorState): { id: unknown; text: string } | null {
@@ -129,7 +134,7 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
         const sameLine = now !== null && before?.id === now.id;
         // Not what a colleague or Undo has changed, and not after letters were only taken out: that is how something is corrected.
         const mine = tr.docChanged && !tr.getMeta(FROM_SCRIPT) && !tr.getMeta('uiEvent');
-        if (mine && putsIn(tr) && now && (tr.getMeta('inputRule') || (currentBlock(old)?.node.attrs.id === now.id && currentBlock(old)!.node.textContent !== now.text))) return suggestionsFor(state);
+        if (mine && putsIn(tr) && now && (tr.getMeta('inputRule') || (currentBlock(old)?.node.attrs.id === now.id && currentBlock(old)!.node.textContent !== now.text))) return suggestionsFor(state, linesOfColleagues(old));
         return sameLine && before!.text === now.text ? prev : CLOSED;
       },
     },
@@ -144,6 +149,8 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
         const st = autocompleteKey.getState(view.state);
         if (!st || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
         if (event.key === 'Escape' && st.fresh) {
+          // The rest of the page would take it for "close Find", or "leave focus mode".
+          event.stopPropagation();
           view.dispatch(view.state.tr.setMeta(autocompleteKey, CLOSED));
           return true;
         }

@@ -3,6 +3,8 @@
 
 .editor-screen { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--bg); }
 .editor-screen.focus-mode .project-head, .editor-screen.focus-mode .toolbar, .editor-screen.focus-mode .sidebar, .editor-screen.focus-mode .statusbar:not(.alert) { display: none; }
+.leave-focus { position: fixed; top: 12px; right: 24px; z-index: 30; opacity: 0.6; }
+.leave-focus:is(:hover, :focus-visible) { opacity: 1; }
 .editor-screen.focus-mode .editor-body { grid-template-columns: 1fr; }
 .editor-screen.focus-mode .paper-scroll { padding-top: 60px; }
 

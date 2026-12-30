@@ -1,9 +1,10 @@
 // What is offered while somebody types a name, a place or a time of day; on ProseMirror state without a DOM.
 import { describe, expect, it, vi } from 'vitest';
 import { getSchema } from '@tiptap/core';
-import { EditorState, TextSelection, type Transaction } from '@tiptap/pm/state';
+import { EditorState, Plugin, TextSelection, type PluginKey, type Transaction } from '@tiptap/pm/state';
 import type { DecorationSet, EditorView } from '@tiptap/pm/view';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
+import { presenceKey } from './presence';
 import { autocompleteKey, autocompletePlugin } from './autocomplete';
 import { baseExtensions } from './elements';
 import { FROM_SCRIPT } from './sync/ids';
@@ -37,7 +38,7 @@ function typing(element: ElementType, text: string, below: [ElementType, string]
     view,
     step,
     type,
-    key: (key: string, more = {}) => Boolean(plugin.props.handleKeyDown!.call(plugin, view as unknown as EditorView, { key, ...more } as KeyboardEvent)),
+    key: (key: string, more = {}) => Boolean(plugin.props.handleKeyDown!.call(plugin, view as unknown as EditorView, { key, stopPropagation: () => undefined, ...more } as KeyboardEvent)),
     offered: () => autocompleteKey.getState(view.state)!.items.map(({ label }) => label),
     /** What Enter would put in. */
     picked: () => {
@@ -125,6 +126,19 @@ describe('what is offered', () => {
     expect(t.key('Escape')).toBe(true);
     expect(t.key('Escape')).toBe(false);
     expect(typing('action', 'Zoe').key('Escape')).toBe(false);
+  });
+
+  it('never a name that a colleague has only half written', () => {
+    const line = (id: string, text: string) => schema.nodes.line!.create({ element: 'character', id }, text ? schema.text(text) : null);
+    const doc = schema.nodes.doc!.create(null, [line('a', 'TOMAS'), line('b', 'TOMA'), line('me', '')]);
+    const plugin = autocompletePlugin(FEATURE_PROFILE, () => undefined);
+    const offered = (people: { pos: number }[]) => {
+      const presence = new Plugin<unknown>({ key: presenceKey as PluginKey<unknown>, state: { init: () => ({ people }), apply: (_tr, value) => value } });
+      const state = EditorState.create({ doc, plugins: [plugin, presence], selection: TextSelection.atEnd(doc) });
+      return autocompleteKey.getState(state.apply(state.tr.insertText('to')))!.items.map(({ label }) => label);
+    };
+    expect(offered([])).toEqual(['TOMA', 'TOMAS', 'TO']);
+    expect(offered([{ pos: 7 + 5 }])).toEqual(['TOMAS', 'TO']);
   });
 
   it('shows the rest of what is picked behind the caret', () => {

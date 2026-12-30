@@ -6,6 +6,7 @@ import { Plugin, TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { ElementType } from '@writers-room/shared';
 import { typedBracket } from './commands';
 import { LINE, elementOf } from './elements';
+import { PLACED } from './sync/ids';
 
 /** As soon as a space follows, or the first letter of the place. The dots may be missing; they are put in. */
 const SCENE_START = /^(?:int\.?\s?\/\s?ext|ext\.?\s?\/\s?int|i\/e|int|ext)(?:\.?\s|\.\p{L})$/iu;
@@ -50,7 +51,7 @@ function smartTypeRules(): InputRule[] {
         if (!line) return null;
         // In front of a speech it is a line of its own above it. The speech stays what it is.
         if (line.content.size > to - from) tr.delete(from, to).insert(from - 1, line.type.create({ element: 'parenthetical' }, line.type.schema.text('()')));
-        else tr.setNodeAttribute(from - 1, 'element', 'parenthetical').insertText(')', to);
+        else tr.setNodeAttribute(from - 1, 'element', 'parenthetical').insertText(')', to).setMeta(PLACED, true);
         tr.setSelection(TextSelection.create(tr.doc, from + 1));
       },
     }),

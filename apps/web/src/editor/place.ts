@@ -1,6 +1,8 @@
 // Takes the window to a place in the script: a match, a scene, the words of a comment, what Undo has changed.
 import type { Node as PmNode } from '@tiptap/pm/model';
 import type { EditorView } from '@tiptap/pm/view';
+import { linesIn } from './steady';
+import { allLines, type EditorLine } from './sync/lines';
 
 /** Where in the window a place comes to that could not be seen before, measured from the top. */
 const HEIGHT = { third: 1 / 3, top: 1 / 10 };
@@ -32,12 +34,23 @@ export function showPlace(view: EditorView, from: number, to = from, where: keyo
   if (start.left < box.left || end.right > box.right) area.scrollLeft += start.left - box.left - box.width / 4;
 }
 
-/** Shows what is different from what was there before. Undo and Redo can change something far away. */
+/** Shows what is different from what was there before, unless some of it can be seen already. Undo and Redo can change something far away. */
 export function showChange(view: EditorView, was: PmNode): void {
+  const area = view.dom.closest<HTMLElement>('.paper-scroll');
   const { doc, selection } = view.state;
-  const from = doc.content.findDiffStart(was.content);
-  if (from === null) return;
-  const to = Math.max(from, doc.content.findDiffEnd(was.content)?.a ?? from);
-  if (selection.head >= from && selection.head <= to) showPlace(view, selection.head);
-  else showPlace(view, from);
+  const first = doc.content.findDiffStart(was.content);
+  if (!area || first === null) return;
+  const before = new Map(allLines(was).map(({ id, node }, i, all) => [id, { node, above: all[i - 1]?.id }]));
+  const lines = allLines(doc);
+  /** Whether a line is new, reads differently, or stands below another one than before. */
+  const isChanged = ({ id, node }: EditorLine, i: number) => {
+    const had = before.get(id);
+    return !had || had.above !== lines[i - 1]?.id || !had.node.eq(node);
+  };
+  const seen = linesIn(view, area.getBoundingClientRect());
+  const changed = lines.filter(isChanged);
+  const isSeen = changed.some(({ id }) => seen.has(id));
+  const caret = changed.find(({ pos, node }) => selection.head > pos && selection.head < pos + node.nodeSize);
+  if (caret && (!isSeen || seen.has(caret.id))) showPlace(view, selection.head);
+  else if (!isSeen) showPlace(view, first);
 }

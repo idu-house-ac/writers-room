@@ -118,7 +118,8 @@ export class ScriptPage {
 
   /** Chooses the element of the line that the caret is in. */
   async setElement(element: string): Promise<void> {
-    await this.page.getByLabel('Element').selectOption(element);
+    await this.page.getByRole('button', { name: /^Element: / }).click();
+    await this.page.getByRole('menuitemradio', { name: element }).click();
   }
 
   /** Types at the speed of a quick writer. */

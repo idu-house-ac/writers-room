@@ -37,6 +37,9 @@ describe('script helpers', () => {
     expect(times.filter((time) => time === 'NIGHT')).toHaveLength(1);
     expect(times).toContain('SAME');
   });
+  it('leaves out a dash that nothing stands behind yet', () => {
+    for (const text of ['INT. BAR - ', 'INT. BAR -']) expect(parseSceneHeading(text)).toMatchObject({ location: 'BAR', time: '' });
+  });
   it('knows whether a heading says when it is', () => {
     for (const text of ['INT. A - DAY', 'int. a - later that night', 'INT. HOUSE - ATTIC - DAY 2', 'EXT. B - NIGHT (FLASHBACK)', 'EXT. B - SUNSET']) expect(hasTime(text), text).toBe(true);
     for (const text of ['INT. A', 'INT. HOUSE - KITCHEN', 'INT. DAYCARE', 'INT. A - DAYCARE', 'INT. NIGHT CLUB']) expect(hasTime(text), text).toBe(false);

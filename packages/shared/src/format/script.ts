@@ -35,7 +35,8 @@ export function parseSceneHeading(text: string): ParsedHeading {
   const m = text.match(SCENE_PREFIX);
   const prefix = m ? m[1]!.toUpperCase() : '';
   const rest = m ? text.slice(m[0].length) : text;
-  const parts = rest.split(HEADING_DASH);
+  // A dash with nothing behind it yet is not a part of the place.
+  const parts = rest.replace(/\s+[-–—]\s*$/, '').split(HEADING_DASH);
   const location = (parts[0] ?? '').trim();
   const time = parts.length > 1 ? parts[parts.length - 1]!.trim() : '';
   return { prefix, location, time };

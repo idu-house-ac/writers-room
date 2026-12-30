@@ -160,7 +160,7 @@ export function staysWith(
 }
 
 /** The lines in the window, and how high they are. */
-function linesIn(view: EditorView, { top, bottom }: DOMRect): Map<LineId, number> {
+export function linesIn(view: EditorView, { top, bottom }: DOMRect): Map<LineId, number> {
   const lines = allLines(view.state.doc);
   let low = 0;
   let high = lines.length;
@@ -182,15 +182,17 @@ function linesIn(view: EditorView, { top, bottom }: DOMRect): Map<LineId, number
 const lastLines = new WeakMap<EditorView, { line: LineId; scrollTop: number }>();
 
 /** The caret when it can be seen, or else a line, see `staysWith`. */
-function landmark(view: EditorView, area: HTMLElement, next: Next, isTyping: boolean, moved: ReadonlySet<LineId>): Landmark | null {
-  const { doc } = view.state;
+function landmark(view: EditorView, area: HTMLElement, next: Next, { isTyping, byUndo, moved }: Required<How>): Landmark | null {
+  const { doc, selection } = view.state;
   // While the script is empty there is nothing to look at, except for somebody who is about to write.
   // What comes in now is seen from its beginning.
   if (doc.content.size <= 2 && !view.hasFocus()) return null;
   const window = area.getBoundingClientRect();
   const caret = caretBox(view);
   const middle = caret && (caret.top + caret.bottom) / 2;
-  const canSee = middle !== null && middle >= window.top && middle <= window.bottom;
+  // Undo puts the caret back to where it was, which can be somewhere else in the script.
+  const goesAway = byUndo && selection.$head.parent.attrs.id !== next.selection.$head.parent.attrs.id;
+  const canSee = !goesAway && middle !== null && middle >= window.top && middle <= window.bottom;
   const byCaret = () => ({ top: caret!.top, again: () => caretBox(view)?.top ?? null });
   const isSame = sameLines(doc, next.doc);
   if (canSee && (isTyping || held.has(view) || isSame)) return byCaret();
@@ -217,14 +219,22 @@ function landmark(view: EditorView, area: HTMLElement, next: Next, isTyping: boo
 /** What the editor is about to show. */
 type Next = Pick<EditorState, 'doc' | 'selection'>;
 
+interface How {
+  isTyping?: boolean;
+  /** This person takes something back, or does it again. */
+  byUndo?: boolean;
+  /** Lines that a colleague has moved to another place. */
+  moved?: ReadonlySet<LineId>;
+}
+
 /**
  * Do something that can change the height of the page above the place somebody is looking at. `next` is the script as it
- * will be then. The window does not follow the lines that a colleague has `moved` to another place, except for the one
+ * will be then. The window does not follow the lines that a colleague has moved to another place, except for the one
  * that this person is typing in, or has the mouse in while selecting.
  */
-export function keepSteady(view: EditorView, work: () => void, next: Next = view.state, isTyping = false, moved: ReadonlySet<LineId> = new Set()): void {
+export function keepSteady(view: EditorView, work: () => void, next: Next = view.state, { isTyping = false, byUndo = false, moved = new Set() }: How = {}): void {
   const area = view.dom.closest<HTMLElement>('.paper-scroll');
-  const mark = area && landmark(view, area, next, isTyping, moved);
+  const mark = area && landmark(view, area, next, { isTyping, byUndo, moved });
   if (!mark) return work();
   // Some browsers do something like it themselves, but only for the line at the very top.
   area.style.overflowAnchor = 'none';

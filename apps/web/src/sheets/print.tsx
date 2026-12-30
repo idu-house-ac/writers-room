@@ -12,13 +12,14 @@ export interface Printable {
   watermark?: string | null;
 }
 
-/** What can be printed at the moment. What was opened last lies on top, and is what gets printed. */
+/** What can be printed at the moment. What was opened last lies on top, and is what gets printed. When that has nothing to print yet, it is what lies below it. */
 const open: (() => Printable | null)[] = [];
 let shown: { root: Root; host: HTMLElement; paper: HTMLStyleElement } | null = null;
 
 function begin(): void {
   end();
-  const what = open.at(-1)?.();
+  let what: Printable | null = null;
+  for (let i = open.length; !what && i--; ) what = open[i]!();
   if (!what) return;
   const { widthIn, heightIn } = what.profile.page;
   const paper = document.createElement('style');

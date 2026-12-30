@@ -14,6 +14,7 @@ import { NOT_IN_IT, notInIt, ownersOf } from '../components/sharing';
 import { lostScripts } from '../components/LostScript';
 import { LastBackup, ServerProblems, useServerStatus } from '../components/ServerNotes';
 import { TopBar } from '../components/TopBar';
+import { DownloadDialog } from '../files/DownloadDialog';
 import { keptScripts, type KeptScript } from '../editor/browserCopy';
 import { focusAgain, inView } from '../lib/focus';
 
@@ -119,8 +120,8 @@ export function DashboardPage() {
   const withArchived = useRef(showArchived);
   withArchived.current = showArchived;
   const [creating, setCreating] = useState(false);
-  /** The project that somebody is sharing, leaving or archiving, or is not in any more, as it turned out. */
-  const [doing, setDoing] = useState<{ what: 'share' | 'rename' | 'leave' | 'archive' | 'gone'; project: ProjectSummary } | null>(null);
+  /** The project that somebody is sharing, downloading, leaving or archiving, or is not in any more, as it turned out. */
+  const [doing, setDoing] = useState<{ what: 'share' | 'rename' | 'download' | 'leave' | 'archive' | 'gone'; project: ProjectSummary } | null>(null);
   const [presence, setPresence] = useState<Record<string, UserSummary[]>>({});
 
   useEffect(() => {
@@ -214,7 +215,7 @@ export function DashboardPage() {
     void load(true);
   }
 
-  function begin(what: 'share' | 'rename' | 'leave' | 'archive', project: ProjectSummary) {
+  function begin(what: 'share' | 'rename' | 'download' | 'leave' | 'archive', project: ProjectSummary) {
     setError(null);
     setDone(null);
     setDoing({ what, project });
@@ -352,6 +353,7 @@ export function DashboardPage() {
                 waiting={waiting.has(p.id)}
                 onShare={() => begin('share', p)}
                 onRename={() => begin('rename', p)}
+                onDownload={() => begin('download', p)}
                 onLeave={() => begin('leave', p)}
                 onArchive={() => begin('archive', p)}
                 onUnarchive={() => act(p, 'unarchive')}
@@ -375,6 +377,17 @@ export function DashboardPage() {
         />
       )}
       {doing?.what === 'rename' && <RenameProject project={doing.project} onClose={() => setDoing(null)} onRenamed={showOne} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
+      {doing?.what === 'download' && (
+        <DownloadDialog
+          project={doing.project}
+          script={null}
+          version={null}
+          onClose={(done) => {
+            setDoing(null);
+            if (done) setDone(done);
+          }}
+        />
+      )}
       {doing?.what === 'leave' && <LeaveProject project={doing.project} onClose={() => setDoing(null)} onLeft={oneLess} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
       {doing?.what === 'archive' && <ArchiveProject project={doing.project} onClose={() => setDoing(null)} onDone={oneLess} onGone={() => gone(doing.project)} signInEnds={signInEnds} />}
       {doing?.what === 'gone' && (

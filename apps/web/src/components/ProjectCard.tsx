@@ -13,6 +13,7 @@ export function ProjectCard({
   waiting = false,
   onShare,
   onRename,
+  onDownload,
   onDuplicate,
   onLeave,
   onArchive,
@@ -25,6 +26,7 @@ export function ProjectCard({
   waiting?: boolean;
   onShare: () => void;
   onRename: () => void;
+  onDownload: () => void;
   onDuplicate: () => void;
   onLeave: () => void;
   onArchive: () => void;
@@ -64,6 +66,7 @@ export function ProjectCard({
                   </Link>
                   {item('Share…', onShare)}
                   {can(project.myRole, 'edit') && item('Rename…', onRename)}
+                  {item('Download…', onDownload)}
                   {can(project.myRole, 'duplicate') && onTeam(user?.standing) && item('Duplicate', onDuplicate)}
                   {item('Leave…', onLeave)}
                   {can(project.myRole, 'archive') && (archived ? item('Bring back', onUnarchive) : item('Archive…', onArchive, 'danger'))}

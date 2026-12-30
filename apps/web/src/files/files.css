@@ -1,0 +1,11 @@
+/* Things of which one is chosen, and ticks: in the windows for a file and for the page setup. */
+.choices { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.choices legend { padding: 0 0 8px; font-weight: 600; }
+.choice { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 8px; cursor: pointer; }
+.choice:hover { background: var(--surface-2); }
+.choice:has(:checked) { border-color: var(--accent); background: var(--surface-2); }
+.choice span span { display: block; }
+.choice input, .tick input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.tick { display: inline-flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.tick:has(:disabled) { color: var(--muted); cursor: default; }
+.dialog .btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }

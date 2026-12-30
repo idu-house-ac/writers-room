@@ -83,6 +83,13 @@ describe('words that are behind when somebody signs out', () => {
     expect(await whatIsBehind(look, { online: () => false, wait })).toEqual({ titles: [], inPage: true });
     expect(look).toHaveBeenCalledTimes(1);
   });
+  it('do not wait for a comment that is still being written', async () => {
+    const half = { ...nothing, comment: 'How many boxes?' };
+    const look = looks(half);
+    expect(await whatIsBehind(look, { online: () => true, wait })).toEqual(half);
+    expect(look).toHaveBeenCalledTimes(1);
+    expect(await whatIsBehind(looks({ ...nothing, comment: '' }), { online: () => true, wait })).toBeNull();
+  });
 });
 
 describe('what an administrator reads before a change', () => {

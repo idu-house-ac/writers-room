@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { Editor } from '@tiptap/core';
+import { Selection } from '@tiptap/pm/state';
 import { can, getProfile, type CommentThread, type MemberSummary, type ProjectDetail } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
@@ -11,7 +12,7 @@ import { timeAgo } from '../lib/time';
 import { anchorsOf, type Anchors } from './anchors';
 import { commentMarksKey } from './commentMarks';
 import { MentionInput } from './MentionInput';
-import { isUnsent, NOTHING, orphans, type Field, type Unsent } from './useUnsent';
+import { isNew, isUnsent, NOTHING, orphans, type Field, type Unsent } from './useUnsent';
 
 type Filter = 'open' | 'resolved' | 'mine';
 
@@ -57,17 +58,18 @@ export function CommentsPanel(props: {
   onApply: (thread: CommentThread | null, removedId?: string) => void;
   /** What is half-written here. It stays when this panel is closed. */
   unsent: Unsent;
+  /** Says something in passing to somebody who has closed this panel. */
+  say: (text: string) => void;
   onClose: () => void;
 }) {
   const { project, editor, threads, activeId, unsent } = props;
-  const { fields, place } = unsent;
+  const { fields, closed } = unsent;
   const { user } = useAuth();
   const canComment = can(project.myRole, 'comment');
   const [filter, setFilter] = useState<Filter>('open');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  /** The field whose words are on their way to the server. */
-  const [sending, setSending] = useState<Field | null>(null);
+  useEffect(() => closed, [closed]);
 
   const ranges = editor && props.loaded ? commentMarksKey.getState(editor.state)?.ranges : undefined;
 
@@ -87,7 +89,8 @@ export function CommentsPanel(props: {
   }, [threads, ranges, filter, user?.id, fields]);
 
   useEffect(() => {
-    if (activeId) document.getElementById(`thread-${activeId}`)?.scrollIntoView({ block: 'nearest' });
+    // One that was sent before can arrive while the next one is being written. That stays in view.
+    if (activeId && !document.activeElement?.matches('.comments-panel textarea')) document.getElementById(`thread-${activeId}`)?.scrollIntoView({ block: 'nearest' });
   }, [activeId, filter]);
   const { wanted, onSeen } = props;
   useEffect(() => {
@@ -124,28 +127,56 @@ export function CommentsPanel(props: {
     if (e.target instanceof Element && !e.target.closest('button, a, input, textarea')) goTo(t, e);
   };
 
-  /** A field is gone. Whoever used the keyboard in it goes on in the thread that it was in, or in the script. */
-  const leave = (field: Field, threadId?: string) => {
-    unsent.drop(field);
-    const script = editor?.isEditable ? editor.view.dom : null;
-    setTimeout(() => focusAgain(...(field === 'new' ? [script] : []), document.querySelector(`#thread-${threadId} button`), script, document.querySelector('.comments-panel button')));
+  // Whoever used the keyboard in a field that is gone now goes on in the thread that it was in, or in the script.
+  const before = useRef(fields);
+  useEffect(() => {
+    const gone = [...before.current.keys()].find((field) => !fields.has(field));
+    before.current = fields;
+    if (!gone) return;
+    const thread = isNew(gone) ? activeId : threads.find((t) => gone === `reply:${t.id}` || t.comments.some((c) => gone === `edit:${c.id}`))?.id;
+    const places = [document.querySelector(`#thread-${thread} button`), editor?.isEditable ? editor.view.dom : null];
+    focusAgain(...(isNew(gone) ? places.reverse() : places), document.querySelector('.comments-panel button'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fields]);
+
+  /** Whoever has written a comment goes on in the script at once, and behind the words that are selected there: the next letters must not replace them. */
+  const writeOn = () => {
+    if (!editor?.isEditable) return;
+    const { state, view } = editor;
+    view.dispatch(state.tr.setSelection(Selection.near(state.selection.$to, -1)));
+    view.focus();
+    // Whoever is still holding down Enter does not mean the script.
+    const hold = (e: KeyboardEvent) => {
+      if (!e.repeat) return window.removeEventListener('keydown', hold, true);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', hold, true);
   };
 
-  const send = (field: Field, path: string, method: 'POST' | 'PATCH', threadId?: string) =>
-    run(async () => {
-      const written = fields.get(field);
-      if (!written?.text.trim()) return;
-      const body = { body: written.text, mentions: written.mentions };
-      setSending(field);
-      try {
-        const { thread } = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments${path}`, { method, body: field === 'new' ? { ...body, ...anchorsIn(place!) } : body });
-        props.onApply(thread);
-        leave(field, threadId ?? thread.id);
-        if (field === 'new') props.onActive(thread.id);
-      } finally {
-        setSending(null);
-      }
-    });
+  /** This panel can be closed, and opened again, before the answer comes. So everything about it is kept with the words. */
+  const send = async (field: Field, path: string, method: 'POST' | 'PATCH') => {
+    const written = fields.get(field);
+    if (!written?.text.trim() || written.sending) return;
+    // It reads as before. It can have been changed in another window since, and that is not put back.
+    if (!isUnsent(written)) return unsent.drop(field);
+    unsent.write(field, { sending: true, error: undefined });
+    if (isNew(field)) writeOn();
+    const { text, mentions, place } = written;
+    try {
+      const { thread } = await api<{ thread: CommentThread }>(`/projects/${project.id}/comments${path}`, { method, body: { body: text, mentions, ...(place && anchorsIn(place)) } });
+      props.onApply(thread);
+      unsent.drop(field);
+      if (!isNew(field)) return;
+      setFilter((now) => (now === 'resolved' ? 'open' : now));
+      props.onActive(thread.id);
+    } catch (err) {
+      unsent.write(field, { sending: false, error: errorMessage(err) });
+      if (!document.querySelector('aside[aria-label=Comments]')) props.say(`Your comment has not been sent, it is still in Comments. ${errorMessage(err)}`);
+      // The button that was pressed has been off in the meantime, and has lost the keyboard.
+      else if ((document.activeElement ?? document.body) === document.body) unsent.open(field);
+    }
+  };
 
   const setStatus = (t: CommentThread, status: 'open' | 'resolved') =>
     run(async () => {
@@ -169,32 +200,39 @@ export function CommentsPanel(props: {
     });
 
   const lost = orphans(fields, threads).filter((field) => isUnsent(fields.get(field)!));
+  /** The new comments. The last one is on top, so that it does not move when those before it have arrived. */
+  const begun = canComment ? [...fields].reverse().flatMap(([field, { place }]) => (place ? [{ field, place }] : [])) : [];
 
   /** A field for writing with its two buttons. */
-  const writing = (field: Field, onSend: () => void, button: string, threadId: string | undefined, texts: { label?: string; describedBy?: string; placeholder?: string }) => {
-    const written = fields.get(field) ?? NOTHING;
+  const writing = (field: Field, onSend: () => void, button: string, texts: { label?: string; describedBy?: string; placeholder?: string }) => {
+    const { text, mentions, sending, error: failed } = fields.get(field) ?? NOTHING;
     return (
-      <>
+      <div className="writing">
         <MentionInput
           {...texts}
           members={project.members}
-          value={written.text}
-          mentions={written.mentions}
-          onChange={(text, mentions) => unsent.write(field, { ...written, text, mentions })}
-          onSubmit={() => busy || onSend()}
-          readOnly={sending === field}
+          value={text}
+          mentions={mentions}
+          onChange={(text, mentions) => unsent.write(field, { text, mentions })}
+          onSubmit={onSend}
+          readOnly={sending}
           fresh={unsent.fresh === field}
           onTaken={unsent.taken}
         />
-        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
-          <button className="btn btn-ghost btn-sm" onClick={() => leave(field, threadId)}>
+        {failed && (
+          <p className="error" role="alert">
+            {failed}
+          </p>
+        )}
+        <div className="row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
+          <button className="btn btn-ghost btn-sm" disabled={sending} onClick={() => unsent.drop(field)}>
             Cancel
           </button>
-          <button className="btn btn-primary btn-sm" disabled={busy || !written.text.trim()} onClick={onSend}>
-            {button}
+          <button className="btn btn-primary btn-sm" disabled={sending || !text.trim()} onClick={onSend}>
+            {sending ? 'Sending…' : button}
           </button>
         </div>
-      </>
+      </div>
     );
   };
 
@@ -235,26 +273,26 @@ export function CommentsPanel(props: {
             <div className="thread composing" key={field}>
               <p className="small">Somebody has deleted the comment that you were writing this for. Copy it if you want to keep it.</p>
               <Words text={fields.get(field)!.text} />
-              <button className="btn btn-ghost btn-sm" onClick={() => leave(field)}>
+              <button className="btn btn-ghost btn-sm" onClick={() => unsent.drop(field)}>
                 Throw it away
               </button>
             </div>
           ))}
-        {place && canComment && (
-          <div className="thread composing">
+        {begun.map(({ field, place }) => (
+          <div className="thread composing" key={field}>
             {place.moved && <p className="small muted">{MOVED}:</p>}
-            <blockquote className="quote" id="new-comment-words">
+            <blockquote className="quote" id={`words-${field}`}>
               {place.quotedText || '(selection)'}
             </blockquote>
-            {writing('new', () => send('new', '', 'POST'), 'Comment', undefined, {
+            {writing(field, () => send(field, '', 'POST'), 'Comment', {
               label: place.moved ? MOVED : undefined,
-              describedBy: 'new-comment-words',
+              describedBy: `words-${field}`,
               placeholder: 'Comment on this selection. Type @ to mention someone.',
             })}
           </div>
-        )}
+        ))}
 
-        {visible.length === 0 && !(place && canComment) && !props.failed && (
+        {visible.length === 0 && !begun.length && !props.failed && (
           <p className="hint">
             {filter === 'open' ? (canComment ? 'No open comments. Select some text and press Comment.' : 'No open comments.') : filter === 'resolved' ? 'Nothing resolved yet.' : 'No comments involve you yet.'}
           </p>
@@ -306,7 +344,7 @@ export function CommentsPanel(props: {
                     )}
                   </div>
                   {canComment && fields.has(`edit:${c.id}`) ? (
-                    <div style={{ marginTop: 6 }}>{writing(`edit:${c.id}`, () => send(`edit:${c.id}`, `/${t.id}/replies/${c.id}`, 'PATCH', t.id), 'Save', t.id, { label: 'Change this comment' })}</div>
+                    <div style={{ marginTop: 6 }}>{writing(`edit:${c.id}`, () => send(`edit:${c.id}`, `/${t.id}/replies/${c.id}`, 'PATCH'), 'Save', { label: 'Change this comment' })}</div>
                   ) : (
                     <p className="comment-body">
                       <Body text={c.body} members={project.members} />
@@ -319,7 +357,7 @@ export function CommentsPanel(props: {
                   {/* Somebody has done that while this person is still answering. Otherwise it is not in this list. */}
                   {t.status === 'resolved' && filter === 'open' && <p className="small muted">{t.resolvedBy ? `${t.resolvedBy.name} has resolved this.` : 'This has been resolved.'}</p>}
                   {fields.has(`reply:${t.id}`) ? (
-                    <div>{writing(`reply:${t.id}`, () => send(`reply:${t.id}`, `/${t.id}/replies`, 'POST', t.id), 'Reply', t.id, {
+                    <div>{writing(`reply:${t.id}`, () => send(`reply:${t.id}`, `/${t.id}/replies`, 'POST'), 'Reply', {
                         label: `Reply to ${t.createdBy.name}`,
                         placeholder: 'Reply. Type @ to mention someone.',
                       })}</div>

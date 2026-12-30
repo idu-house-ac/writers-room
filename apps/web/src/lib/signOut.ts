@@ -9,16 +9,27 @@ const LAST_PERSON = 'wr-last-person';
 const CLEARING_MS = 4_000;
 
 /** Words that have not reached the server when somebody wants to sign out. */
-export interface Behind {
+export interface Behind extends PageBehind {
   /** The scripts of which this browser keeps such words. */
   titles: string[];
+}
+export interface PageBehind {
   /** The open page has some that nothing keeps, so they are lost when it is left. */
   inPage: boolean;
+  /** What is half-written in its comments. It is lost as well, and nobody but its writer can send it. */
+  comment?: string;
 }
 
-/** An open script can object to being left, see `Behind.inPage`: it listens for this event on the window and prevents it. */
+/**
+ * An open script can object to being left: it listens for this event on the window and prevents it, see `inPage`. What is
+ * half-written in its comments goes into `detail.comment`.
+ */
 export const LEAVING = 'wr:leaving';
-const onlyInPage = () => !window.dispatchEvent(new Event(LEAVING, { cancelable: true }));
+function onlyInPage(): PageBehind {
+  const event = new CustomEvent<PageBehind>(LEAVING, { cancelable: true, detail: { inPage: false } });
+  const inPage = !window.dispatchEvent(event);
+  return { ...event.detail, inPage };
+}
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
@@ -26,7 +37,8 @@ const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 export async function whatIsBehind(look: () => Promise<Behind>, { online = () => navigator.onLine, wait = pause } = {}): Promise<Behind | null> {
   for (let left = ON_THEIR_WAY_MS; ; left -= LOOK_AGAIN_MS) {
     const behind = await look();
-    if (!behind.titles.length && !behind.inPage) return null;
+    // Waiting does not help a comment that nobody has sent.
+    if (!behind.titles.length && !behind.inPage) return behind.comment ? behind : null;
     if (left <= 0 || !online()) return behind;
     await wait(LOOK_AGAIN_MS);
   }
@@ -38,7 +50,7 @@ export async function whatIsBehind(look: () => Promise<Behind>, { online = () =>
  * asked before, while they are signed in. But signing out can fail, and then nothing may have changed.
  */
 export async function readyToLeave(person: string, ask: (behind: Behind) => Promise<boolean>): Promise<(() => Promise<void>) | null> {
-  const look = async () => ({ titles: await leaveBrowser(person, { look: true }).then((r) => r.unsent, () => []), inPage: onlyInPage() });
+  const look = async () => ({ titles: await leaveBrowser(person, { look: true }).then((r) => r.unsent, () => []), ...onlyInPage() });
   const behind = await whatIsBehind(look);
   if (behind && !(await ask(behind))) return null;
   const sent = await sentCopies(await keptScripts());

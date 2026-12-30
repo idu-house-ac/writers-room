@@ -176,10 +176,10 @@ button.quote:hover { color: var(--text); }
 .comment-actions { visibility: hidden; display: inline-flex; }
 .comment:hover .comment-actions, .thread:focus-within .comment-actions { visibility: visible; }
 .thread-foot { margin-top: 6px; }
+.writing .error { margin-top: 6px; }
 .mention { color: var(--link); font-weight: 600; }
-.mention-input { position: relative; }
-.mention-input textarea { resize: vertical; min-height: 64px; font-size: 13.5px; }
-.mention-list { position: absolute; left: 0; right: 0; top: 100%; z-index: 30; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px; box-shadow: var(--shadow); }
+.mention-input textarea { display: block; resize: vertical; min-height: 64px; font-size: 13.5px; }
+.mention-list { position: fixed; z-index: 30; overflow-y: auto; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px; box-shadow: var(--shadow); }
 .mention-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; color: var(--text); padding: 6px 8px; border-radius: 6px; cursor: pointer; text-align: left; }
 .mention-item.active, .mention-item:hover { background: var(--accent); color: var(--accent-ink); }
 .comment-mark { background: rgba(224, 176, 74, 0.28); border-bottom: 2px solid rgba(224, 176, 74, 0.8); cursor: pointer; }

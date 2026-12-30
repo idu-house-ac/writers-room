@@ -481,6 +481,7 @@ export function EditorScreen(props: {
             onShowWords={comments.showWords}
             onApply={comments.apply}
             unsent={unsent}
+            say={say}
             onClose={() => setCommentsOpen(false)}
           />
         )}

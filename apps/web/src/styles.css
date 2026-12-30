@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #121110;
   --surface: #1b1917;
   --surface-2: #242120;
@@ -183,6 +184,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* Light theme */
 :root[data-theme='light'] {
+  color-scheme: light;
   --bg: #efebe4;
   --surface: #faf8f4;
   --surface-2: #f1ede6;

@@ -89,7 +89,7 @@ export function RenameCharacter(props: {
         <p className="small muted" id={`${field}-cues`}>
           {!cues.length
             ? `Nobody in the script is called ${name} any more. A colleague has changed it meanwhile.`
-            : `${cues.length === 1 ? 'The one cue changes' : `All ${cues.length} cues change`}.`}
+            : `${cues.length === 1 ? 'The one cue changes' : cues.length === 2 ? 'Both cues change' : `All ${cues.length} cues change`}.`}
           {isNew && cues.length > 0 && ` ${name} becomes ${to.capitals}${old === name ? '' : `, and ${old} becomes ${to.name}`}.`}
         </p>
         <div className="stack said" role="status">

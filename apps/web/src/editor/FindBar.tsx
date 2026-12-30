@@ -1,84 +1,225 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Editor } from '@tiptap/core';
-import type { Transaction } from '@tiptap/pm/state';
-import { replaceAll, replaceCurrent, searchKey, setSearch, stepSearch } from './search';
+import type { EditorState, Transaction } from '@tiptap/pm/state';
+import { goIntoScript, showPlace } from './place';
+import { aimSearch, chooseCurrent, currentMatch, replaceAll, replaceCurrent, searchKey, setSearch, stepSearch, type SearchChoices } from './search';
 import type { ScriptUndo } from './sync/undo';
 
-export function FindBar({ editor, undo, canEdit, onClose }: { editor: Editor | null; undo: ScriptUndo; canEdit: boolean; onClose: () => void }) {
-  const [query, setQuery] = useState('');
+/** What is selected, if it is in one line. */
+const chosenWords = ({ doc, selection: { $from, $to } }: EditorState): string =>
+  $from.parent.isTextblock && $from.sameParent($to) ? doc.textBetween($from.pos, $to.pos).trim() : '';
+
+/** How often Replace was pressed just now, and how often that was taken back. */
+const NONE = { done: 0, undone: 0 };
+
+export function FindBar(props: {
+  editor: Editor | null;
+  undo: ScriptUndo;
+  canEdit: boolean;
+  /** Another number each time that Find is asked for, also when it is open already. */
+  asked: number;
+  onClose: () => void;
+  /** The window goes to a match. */
+  onGo: () => void;
+}) {
+  const { editor, undo, canEdit, asked, onClose, onGo } = props;
+  const [query, setQuery] = useState(() => (editor ? chosenWords(editor.state) : ''));
   const [replacement, setReplacement] = useState('');
+  const [said, setSaid] = useState('');
+  const bar = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  /** As long as nothing else is done, Undo in here is about these. */
+  const replaced = useRef(NONE);
+
+  /** As it is by now. What is drawn below can be a moment older. */
+  const found = () => (editor && searchKey.getState(editor.state)) ?? { matches: [], current: 0, choices: { matchCase: false, wholeWords: false } };
+  const { matches, current, choices } = found();
+  const total = matches.length;
+
+  const dispatch = (tr: Transaction) => editor?.view.dispatch(tr);
+  const show = () => {
+    const match = editor && currentMatch(editor.state);
+    if (!match) return;
+    onGo();
+    showPlace(editor.view, match.from, match.to);
+  };
+  const look = (words: string, how: SearchChoices = found().choices) => {
+    if (!editor) return;
+    setQuery(words);
+    setSaid('');
+    dispatch(setSearch(editor.state.tr, words, how));
+    show();
+  };
+
   useEffect(() => {
-    input.current?.focus();
+    if (!editor) return;
+    if (query) look(query);
     return () => {
-      if (editor && !editor.isDestroyed) editor.view.dispatch(setSearch(editor.state.tr, ''));
+      if (!editor.isDestroyed) editor.view.dispatch(setSearch(editor.state.tr, ''));
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor]);
 
-  const st = editor ? searchKey.getState(editor.state) : undefined;
-  const total = st?.matches.length ?? 0;
+  // Asked again from inside the bar, it is about the words that are there.
+  const [answered, setAnswered] = useState(asked);
+  useEffect(() => {
+    if (asked === answered) return;
+    const words = editor && !bar.current!.contains(document.activeElement) ? chosenWords(editor.state) : '';
+    if (words) look(words);
+    setAnswered(asked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
+  useEffect(() => {
+    input.current!.focus();
+    input.current!.select();
+  }, [answered]);
 
-  const update = (q: string) => {
-    setQuery(q);
-    if (editor) editor.view.dispatch(setSearch(editor.state.tr, q));
+  // Whatever is done elsewhere, Undo in here is not about Replace any more.
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (!bar.current?.contains(e.target as Node)) replaced.current = NONE;
+    };
+    document.addEventListener('mousedown', onDown, true);
+    return () => document.removeEventListener('mousedown', onDown, true);
+  }, []);
+
+  const step = (n: 1 | -1) => {
+    if (!editor || !currentMatch(editor.state)) return;
+    setSaid('');
+    dispatch(stepSearch(editor.state, n));
+    show();
   };
-  const step = (n: number) => editor && editor.view.dispatch(stepSearch(editor.state, n));
+  const toggle = (choice: keyof SearchChoices) => look(query, { ...found().choices, [choice]: !found().choices[choice] });
+
   /** Each press of Replace is one step for Undo. */
   const replace = (tr: Transaction | null | undefined) => {
-    if (!editor || !tr) return;
+    if (!tr) return false;
     undo.pause();
-    editor.view.dispatch(tr);
+    dispatch(tr);
     undo.pause();
+    replaced.current = { done: replaced.current.done + 1, undone: 0 };
+    return true;
+  };
+  const replaceOne = () => {
+    if (!editor || !replace(replaceCurrent(editor.state, replacement))) return;
+    setSaid('Replaced.');
+    dispatch(chooseCurrent(editor.state));
+    show();
+  };
+  const replaceEvery = () => {
+    const { length } = found().matches;
+    if (editor && replace(replaceAll(editor.state, replacement))) setSaid(`Replaced ${length}.`);
+  };
+
+  /** Undo right after Replace is about the script, and not about what is typed in here. */
+  const takeBack = (e: KeyboardEvent): boolean => {
+    const key = e.key.toLowerCase();
+    if (!editor || !(e.metaKey || e.ctrlKey) || e.altKey || (key !== 'z' && key !== 'y')) return false;
+    const what = key === 'y' || e.shiftKey ? 'redo' : 'undo';
+    const { done, undone } = replaced.current;
+    if (!canEdit || !(done || undone)) return false;
+    if (!(what === 'undo' ? done : undone)) {
+      // The browser would take back something that was typed in one of the fields now.
+      setSaid(what === 'undo' ? 'Nothing more to take back.' : 'Nothing more to replace again.');
+      return true;
+    }
+    replaced.current = what === 'undo' ? { done: done - 1, undone: undone + 1 } : { done: done + 1, undone: undone - 1 };
+    const { doc } = editor.state;
+    undo[what](editor.state);
+    // When a colleague has changed it since, nothing happens, and the page says so.
+    setSaid(editor.state.doc.eq(doc) ? '' : what === 'undo' ? 'Taken back.' : 'Replaced again.');
+    dispatch(aimSearch(editor.state));
+    show();
+    return true;
+  };
+
+  const close = () => {
+    const at = document.activeElement ?? document.body;
+    // Whoever has gone back to the script already goes on writing where they are.
+    if (editor && (at === document.body || bar.current?.contains(at))) {
+      dispatch(chooseCurrent(editor.state));
+      goIntoScript(editor.view);
+      show();
+    }
+    onClose();
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') close();
+    else if (!takeBack(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  /** Enter in a field. The one that ends a letter from an input method does not count. */
+  const onEnter = (work: (e: KeyboardEvent) => void) => (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    work(e);
   };
 
   return (
-    <div className="findbar" role="search">
+    // The mouse on a button leaves the keyboard in the field, or in the script.
+    <div
+      className="findbar"
+      role="search"
+      ref={bar}
+      onKeyDown={onKeyDown}
+      onMouseDown={(e) => (e.target as Element).closest('button') && e.preventDefault()}
+      onBlur={(e) => {
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) replaced.current = NONE;
+      }}
+    >
       <input
         ref={input}
         className="input"
         placeholder="Find"
         value={query}
-        onChange={(e) => update(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            step(e.shiftKey ? -1 : 1);
-          }
-          if (e.key === 'Escape') onClose();
+        onChange={(e) => {
+          replaced.current = NONE;
+          look(e.target.value);
         }}
+        onKeyDown={onEnter((e) => step(e.shiftKey ? -1 : 1))}
         aria-label="Find"
       />
-      <span className="count" aria-live="polite">
-        {query ? (total ? `${(st?.current ?? 0) + 1} of ${total}` : 'No matches') : ''}
-      </span>
-      <button className="btn btn-ghost btn-sm" onClick={() => step(-1)} disabled={!total} aria-label="Previous match">
+      <button className="btn btn-ghost btn-sm" onClick={() => step(-1)} aria-disabled={!total} aria-label="Previous match" title="Previous match (Shift+Enter)">
         ↑
       </button>
-      <button className="btn btn-ghost btn-sm" onClick={() => step(1)} disabled={!total} aria-label="Next match">
+      <button className="btn btn-ghost btn-sm" onClick={() => step(1)} aria-disabled={!total} aria-label="Next match" title="Next match (Enter)">
         ↓
+      </button>
+      <button className="btn btn-ghost btn-sm" aria-pressed={choices.matchCase} onClick={() => toggle('matchCase')} aria-label="Match case" title="Match case: capitals and small letters have to be the same">
+        Aa
+      </button>
+      <button className="btn btn-ghost btn-sm" aria-pressed={choices.wholeWords} onClick={() => toggle('wholeWords')} title="Do not find it inside other words">
+        Whole words
       </button>
       {canEdit && (
         <>
           <span className="sep" />
-          <input className="input" placeholder="Replace with" value={replacement} onChange={(e) => setReplacement(e.target.value)} aria-label="Replace with" />
-          <button
-            className="btn btn-sm"
-            disabled={!total}
-            onClick={() => replace(editor && replaceCurrent(editor.state, replacement))}
-          >
+          <input
+            className="input"
+            placeholder="Replace with"
+            value={replacement}
+            onChange={(e) => {
+              replaced.current = NONE;
+              setReplacement(e.target.value);
+            }}
+            onKeyDown={onEnter(replaceOne)}
+            aria-label="Replace with"
+          />
+          <button className="btn btn-sm" aria-disabled={!total} onClick={replaceOne}>
             Replace
           </button>
-          <button
-            className="btn btn-sm"
-            disabled={!total}
-            onClick={() => replace(editor && replaceAll(editor.state, replacement))}
-          >
+          <button className="btn btn-sm" aria-disabled={!total} onClick={replaceEvery}>
             Replace all
           </button>
         </>
       )}
+      <span className="count" role="status">
+        {said} {total ? `${current + 1} of ${total}` : query && (said ? 'No more matches' : 'No matches')}
+      </span>
       <div className="grow" />
-      <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close find">
+      <button className="btn btn-ghost btn-sm" onClick={close} aria-label="Close find" title="Close (Esc)">
         ✕
       </button>
     </div>

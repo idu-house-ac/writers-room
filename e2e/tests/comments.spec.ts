@@ -283,7 +283,7 @@ test('nobody loses half a comment without a question', async ({ room, newcomer }
 });
 
 test('the question before leaving is a window of its own, and shows nothing once somebody is signed out', async ({ room, newcomer }) => {
-  const { project } = await room();
+  const { project, olive } = await room();
   const dana = await newcomer('Dana', project);
   const { page } = dana;
   const question = page.getByRole('dialog', { name: 'Your comment has not been sent' });
@@ -296,6 +296,10 @@ test('the question before leaving is a window of its own, and shows nothing once
   await page.getByRole('button', { name: 'Share', exact: true }).click();
   await back();
   await expect(question.getByRole('textbox')).toHaveValue('half of a thought');
+  // Everything is drawn again when a colleague writes.
+  await olive.click('Rain. Tomas');
+  await olive.type(' He sits.');
+  await dana.shows('He sits.');
   await page.keyboard.press('Escape');
   await expect(question).toHaveCount(0);
   await expect(share).toBeFocused();
@@ -413,6 +417,17 @@ test('whoever has sent a comment writes on behind its words, and the words stay'
   await button('Comment').click();
   await ben.type(' or bar');
   const all = rainWith(' or two').map((line) => line.replace('awning', 'awning, red').replace('kitchen', 'kitchen or bar'));
+  await ben.reads(all);
+
+  // An Enter soon after a click is meant for the script.
+  await begin(ben, 'bar', 'Or both?', 'Unpacked');
+  await button('Comment').click();
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Enter');
+  await ben.type('A mug.');
+  const parted = all.flatMap((line) => (line.includes(' or bar') ? [line.slice(0, line.indexOf(' or bar') + 7), `action: A mug.${line.slice(line.indexOf(' or bar') + 7)}`] : [line]));
+  await ben.reads(parted);
+  for (let i = 0; i < 9 && (await ben.read()).length > all.length; i++) await page.keyboard.press('ControlOrMeta+z');
   await ben.reads(all);
 
   // Whoever has thought better of it has the words selected as before.

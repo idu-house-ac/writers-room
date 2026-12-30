@@ -1055,6 +1055,22 @@ describe('lines that are selected to the end while a colleague goes on writing t
     expect(ann.lines[2]!.element).toBe('sceneHeading');
   });
 
+  it('also when they are selected from the end of the line above', () => {
+    const { room, ann, ben } = start();
+    ann.goTo(0, 8, 2, 15);
+    ben.goTo(2, 15);
+    ben.type(' Har');
+    room.settle();
+    const copied = ann.cutSelected();
+    room.settle();
+    ann.goTo(ann.lines.length - 1, 9);
+    ann.insert(copied);
+    ben.type('d.');
+    room.settle();
+    expect(room.text).toBe('INT. BAR / INT. HALL / It rains. / Ann sings. / Ben claps. Loud Hard.');
+    expect(ben.lines).toEqual(ann.lines);
+  });
+
   it('but not with the line above that a colleague has joined the first one to', () => {
     const { room, ann, ben } = start();
     ann.goTo(1, 0, 2, 15);

@@ -416,11 +416,12 @@ export function EditorScreen(props: {
 
   /**
    * A click on a button around the script leaves the keyboard in it, so one can go on writing. A click on a tool also leaves
-   * it in Find, a comment or the name of a draft. The title is saved when one leaves its field, so that does not count.
+   * it in Find, a comment or the name of a draft, and so does one in the header. Not on Comments and History, which can take
+   * that field away. The title is saved when one leaves its field, so that does not count.
    */
   const keepWriting = (e: MouseEvent) => {
     const target = e.target as Element;
-    const isInField = document.activeElement?.matches(':is(.findbar, .comments-panel) :is(input, textarea)') && target.closest('.toolbar, .leave-focus');
+    const isInField = document.activeElement?.matches(':is(.findbar, .comments-panel) :is(input, textarea)') && target.closest('.toolbar, .leave-focus, .project-head > :not([aria-pressed])');
     if ((editor?.view.hasFocus() || isInField) && target.closest('button, a, summary') && !target.closest('[role=dialog], [draggable=true]')) e.preventDefault();
   };
 

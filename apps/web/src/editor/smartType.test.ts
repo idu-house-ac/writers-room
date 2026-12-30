@@ -256,6 +256,18 @@ describe('a line that was left for a moment before it was finished', () => {
     p.press('Enter');
     expect(p.reads.slice(1, 4)).toEqual(['sceneHeading int. barn - NIGHT', 'action |', 'action The door opens.']);
   });
+
+  it('and neither has an older line that is made a heading first and then typed over', async () => {
+    const p = await page(...SCENE);
+    p.goTo(1, 0);
+    const { state } = p.view;
+    p.view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, state.selection.from, state.selection.from + 'A tap drips.'.length)));
+    p.press('1', { ctrlKey: true });
+    p.type('int. barn - n');
+    p.press('Enter');
+    p.type('She waits.');
+    expect(p.reads.slice(1, 4)).toEqual(['sceneHeading int. barn - NIGHT', 'action She waits.|', 'action The door opens.']);
+  });
 });
 
 describe('a parenthetical that is put into a speech written a moment ago', () => {
@@ -386,6 +398,40 @@ describe('the brackets of a parenthetical', () => {
       p.press('Enter');
       expect(p.reads).toEqual([`parenthetical ${then}`, 'dialogue |']);
     }
+  });
+  it('stay one pair in "(beat) " with a space behind it, as it is left when a speech is taken apart', async () => {
+    const p = await page(['character', 'ANN'], ['dialogue', 'Hi. (beat) Bye.']);
+    p.goTo(1, 'Hi. (beat) '.length);
+    p.press('Enter');
+    p.goTo(1, 'Hi. '.length);
+    p.press('Enter');
+    p.press('4', { ctrlKey: true });
+    expect(p.reads).toEqual(['character ANN', 'dialogue Hi. ', 'parenthetical |(beat) ', 'dialogue Bye.']);
+  });
+  it('do not come around the speech that Enter parts from "(beat)"', async () => {
+    const p = await page(['parenthetical', '(beat) I did!']);
+    p.goTo(0, '(beat) '.length);
+    p.press('Enter');
+    expect(p.reads).toEqual(['parenthetical (beat) ', 'dialogue |I did!']);
+    // The speech was joined to the line above by mistake.
+    const q = await page(['parenthetical', '(low)'], ['dialogue', 'Yes.']);
+    q.goTo(1, 0);
+    q.press('Backspace');
+    expect(q.reads).toEqual(['parenthetical (low)|Yes.']);
+    q.press('Enter');
+    expect(q.reads).toEqual(['parenthetical (low)', 'dialogue |Yes.']);
+  });
+  it('are the old ones again after Enter by mistake and Backspace', async () => {
+    for (const more of [{}, { shiftKey: true }])
+      for (const offset of [0, 1, 6, 7]) {
+        const p = await page(['parenthetical', '(calm, to Tom)'], ['dialogue', 'Yes.']);
+        p.goTo(0, offset);
+        const before = p.reads;
+        p.press('Enter', more);
+        expect(p.reads).not.toEqual(before);
+        p.press('Backspace');
+        expect(p.reads).toEqual(before);
+      }
   });
   it('are around both halves when Enter splits it, in one step for Undo', async () => {
     const p = await page(['parenthetical', '(calm, to Tom)'], ['dialogue', 'Yes.']);

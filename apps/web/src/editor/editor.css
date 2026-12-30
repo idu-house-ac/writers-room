@@ -32,6 +32,8 @@
 @media (max-width: 1400px) {
   .project-head .presence-name { display: none; }
   .project-head .presence-chip { padding: 2px; }
+  /* Without names they cannot give way: the title does, also while it is a field. */
+  .project-head .presence { flex: none; }
 }
 @media (max-width: 1250px) {
   .project-head { gap: 9px; padding: 10px 16px; }

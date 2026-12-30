@@ -10,8 +10,10 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
   const [before] = useState(() => document.activeElement);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Another window can lie over this one: the question before leaving.
-      if (e.key === 'Escape' && [...document.querySelectorAll('.dialog')].at(-1) === box.current) onClose();
+      // Another window can lie over this one: the question before leaving. It is gone by the time this one hears of the same key.
+      if (e.key !== 'Escape' || [...document.querySelectorAll('.dialog')].at(-1) !== box.current) return;
+      e.stopImmediatePropagation();
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

@@ -112,7 +112,7 @@ function convert(tr: Transaction, pos: number, to: ElementType, own = false): vo
   const text = node.textContent;
   const [start, end] = [pos + 1, pos + 1 + node.content.size];
   tr.setNodeAttribute(pos, 'element', to);
-  if (to === 'parenthetical' && !isBracketed(text)) {
+  if (to === 'parenthetical' && !isBracketed(text.trim())) {
     if (!text.endsWith(')') || text.includes('(')) tr.insertText(')', end);
     if (!text.startsWith('(') || text.includes(')')) tr.insertText('(', start);
   }
@@ -224,8 +224,8 @@ export function writingPlugin(): Plugin<Writing> {
         if (was.line === null && !isSame) return { ...was, line: id, begun: new Set([...was.begun].map((each) => each ?? id)) };
         const before = lineOf(old);
         const isAnother = !isSame || (line && before && elementOf(line) !== elementOf(before));
-        // An older line that a heading is typed over begins a new scene.
-        const isTypedOver = isSame && line && elementOf(line) === 'sceneHeading' && tr.getMeta('inputRule');
+        // An older line that is made a heading begins a new scene, whether "int." is typed over it or its element is changed first.
+        const isTypedOver = isSame && line && elementOf(line) === 'sceneHeading';
         // A parenthetical that is put in front of a speech belongs to it, however new the two are.
         const isInFront = !isSame && was.line !== null && idBelow(state) === was.line;
         const isBegun = line && isAnother && (isSpeech(line) ? was.begun.has(was.line) && !isInFront : !line.content.size || isTypedOver);
@@ -263,6 +263,12 @@ export function enterAfterSuggestion(profile: FormatProfile): Command {
 export function hasCorrectedName(state: EditorState): boolean {
   const block = state.selection.empty ? currentBlock(state) : null;
   return block?.type === 'character' && !block.empty && Boolean(writingKey.getState(state)?.isChanged) && isOlder(state);
+}
+
+/** Whether Enter would split a parenthetical here. */
+export function isInBrackets(state: EditorState): boolean {
+  const block = state.selection.empty ? currentBlock(state) : null;
+  return block?.type === 'parenthetical' && !isBlank(block) && !atLogicalEnd(block) && !wasAtEnd(state);
 }
 
 /** The speech right below a parenthetical, where one goes on after it. */
@@ -317,9 +323,13 @@ export function enterCommand(profile: FormatProfile): Command {
       tr.split(tr.selection.from);
       const { $from } = tr.selection;
       if (block.type === 'parenthetical') {
-        // Each half has its own brackets.
-        closeBrackets(tr, blockAt($from)!);
-        closeBrackets(tr, blockAt(tr.doc.resolve(block.before + 1))!);
+        const above = blockAt(tr.doc.resolve(block.before + 1))!;
+        // What stands behind "(beat)" is the speech. Otherwise each half has its own brackets.
+        if (isBracketed(above.node.textContent.trim())) tr.setNodeAttribute($from.before(1), 'element', 'dialogue');
+        else {
+          closeBrackets(tr, blockAt($from)!);
+          closeBrackets(tr, above);
+        }
       }
       if (block.type === 'sceneHeading' || block.type === 'transition') tr.setNodeAttribute($from.before(1), 'element', SCENE_PREFIX.test($from.parent.textContent) ? 'sceneHeading' : 'action');
     }

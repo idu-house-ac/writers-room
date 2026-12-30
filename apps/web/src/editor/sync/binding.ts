@@ -458,8 +458,11 @@ export class ScriptBinding {
   toEnd(view: Pick<Host, 'state' | 'dispatch'>): void {
     const { state } = view;
     const { $from, $to, anchor, head } = state.selection;
-    if ($from.index(0) === $to.index(0) || !this.isAllOf(state)) return;
-    const [from, to] = [$from.start(), $to.parentOffset ? $to.end() : $to.pos];
+    if ($from.index(0) === $to.index(0)) return;
+    // From the end of the line above it is the same lines, with the break in front of them.
+    const isBelow = $from.parentOffset > 0 && isAtEnd($from) && this.wasAtEnd(state);
+    if (!isBelow && !this.isAllOf(state)) return;
+    const [from, to] = [isBelow ? $from.pos : $from.start(), $to.parentOffset ? $to.end() : $to.pos];
     if (from === $from.pos && to === $to.pos) return;
     view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, anchor < head ? from : to, anchor < head ? to : from)));
   }

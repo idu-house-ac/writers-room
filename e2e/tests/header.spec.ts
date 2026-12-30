@@ -60,6 +60,21 @@ test('nothing in the header is pushed out of the window by a long title and many
       .toEqual({ outside: [], isWide: false, some: true });
   }
   await expect(page.getByRole('button', { name: 'Share' })).toBeVisible();
+
+  // The faces have no names there that could give way, so the field does.
+  const gap = () =>
+    page.evaluate(() => {
+      const { right } = [...document.querySelectorAll('.presence-chip')].at(-1)!.getBoundingClientRect();
+      const beside = [...document.querySelectorAll('.presence ~ *')].find((each) => each.getClientRects().length)!;
+      return beside.getBoundingClientRect().left - right;
+    });
+  for (const width of [1366, 1280, 1100]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.getByRole('heading', { level: 1 }).click();
+    await expect(page.getByLabel('Project title')).toBeFocused();
+    expect(await gap(), String(width)).toBeGreaterThan(4);
+    await page.keyboard.press('Escape');
+  }
 });
 
 test('nothing moves when the title becomes a field', async ({ room }) => {
@@ -77,7 +92,7 @@ test('nothing moves when the title becomes a field', async ({ room }) => {
 });
 
 test('a click on a tool leaves the keyboard in Find, in a comment and in the name of a draft', async ({ room }) => {
-  const { olive } = await room();
+  const { olive, ben } = await room();
   const { page } = olive;
   const { keyboard } = page;
   const comment = page.locator('.comments-panel textarea');
@@ -94,8 +109,19 @@ test('a click on a tool leaves the keyboard in Find, in a comment and in the nam
   await button(page, 'Bold').click();
   await keyboard.type('of ');
   await olive.setElement('Dialogue');
-  await keyboard.type('tea?');
-  await expect(comment).toHaveValue('Is it a cup of tea?');
+  await keyboard.type('tea');
+  // The same with what stands in the header.
+  await ben.click('Twelve');
+  await button(page, /is here$/).click();
+  await keyboard.type(', ');
+  await button(page, 'Share').click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await keyboard.press('Escape');
+  await keyboard.type('or ');
+  await button(page, /^Notifications/).click();
+  await button(page, /^Notifications/).click();
+  await keyboard.type('soup?');
+  await expect(comment).toHaveValue('Is it a cup of tea, or soup?');
   const changed = SCRIPT.map((line) => line.replace('action: Unpacked', 'dialogue: Unpacked'));
   await olive.reads(changed);
   await keyboard.press('ControlOrMeta+Enter');
@@ -119,6 +145,33 @@ test('a click on a tool leaves the keyboard in Find, in a comment and in the nam
   await keyboard.type('two');
   await expect(page.getByLabel('Draft name')).toHaveValue('Draft two');
   await olive.reads(changed);
+});
+
+test('Enter twice behind a title or the name of a draft, or held down there, does nothing in the script', async ({ room }) => {
+  const { olive } = await room();
+  const { page } = olive;
+  const { keyboard } = page;
+  await olive.select('chair', 'Rain. Tomas');
+  for (const then of ['twice', 'held'])
+    for (const what of ['title', 'draft']) {
+      if (what === 'title') await page.getByRole('heading', { level: 1 }).click();
+      else {
+        await button(page, 'History').click();
+        await button(page, 'Name the current version').click();
+      }
+      await expect(page.getByLabel(what === 'title' ? 'Project title' : 'Draft name')).toBeFocused();
+      await keyboard.type(`${what} ${then}`);
+      await keyboard.press('Enter');
+      await expect(olive.paper).toBeFocused();
+      if (then === 'twice') await keyboard.press('Enter');
+      else {
+        for (let i = 0; i < 3; i++) await keyboard.down('Enter');
+        await keyboard.up('Enter');
+      }
+      await page.waitForTimeout(600);
+      expect(await olive.read(), `${what}, ${then}`).toEqual(SCRIPT);
+      if (what === 'draft') await button(page, 'Close history').click();
+    }
 });
 
 test('the button Comment stays above the selected words when the page around them changes', async ({ room }) => {
@@ -404,6 +457,19 @@ test.describe('the tools above the script', () => {
     await expect(olive.paper.locator('strong')).toHaveCount(0);
     while (!(await button(page, 'Zoom in').isDisabled())) await button(page, 'Zoom in').press('Enter');
     await expect(button(page, 'Zoom in')).toBeFocused();
+  });
+
+  test('let somebody go on with Enter who has just chosen an element with it', async ({ room }) => {
+    const { olive } = await room();
+    const { page } = olive;
+    await olive.click('Unpacked boxes');
+    await page.getByRole('button', { name: /^Element: / }).click();
+    await page.getByRole('menuitemradio', { name: 'Shot' }).press('Enter');
+    await expect(olive.paper).toBeFocused();
+    await page.keyboard.press('Enter');
+    await olive.type('He reads.');
+    const line = SCRIPT.findIndex((each) => each.startsWith('action: Unpacked'));
+    await olive.reads([...SCRIPT.slice(0, line), SCRIPT[line]!.replace('action', 'shot'), 'action: He reads.', ...SCRIPT.slice(line + 1)]);
   });
 });
 

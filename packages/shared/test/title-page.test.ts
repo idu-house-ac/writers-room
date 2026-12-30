@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import * as Y from 'yjs';
+import { ScriptDoc } from '../src/script/index';
 import { EMPTY_TITLE_PAGE, getProfile, isEmptyTitlePage, linesPerPage, TITLE_PAGE_FIELDS, TITLE_PAGE_LIMITS, titlePageLines, titlePageOf, titlePageText, type TitlePage } from '../src/index';
 
 const profile = getProfile({ formatProfile: 'feature' });
@@ -68,5 +70,66 @@ describe('title page', () => {
     expect(titlePageText('title', '😀'.repeat(150))).toBe('😀'.repeat(100));
     expect(isEmptyTitlePage(titlePageOf({ title: ' ', other: 'x' } as never))).toBe(true);
     expect(isEmptyTitlePage(titlePageOf(null))).toBe(true);
+  });
+});
+
+describe('the title page in the shared script', () => {
+  const open = () => new ScriptDoc(new Y.Doc());
+  const meet = (a: ScriptDoc, b: ScriptDoc) => {
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
+  };
+
+  it('is there as soon as somebody has written in one, and not before', () => {
+    const script = open();
+    expect(script.titlePage()).toBeNull();
+    script.setTitlePage({ title: '' });
+    expect(script.titlePage()).toBeNull();
+    script.setTitlePage({ title: 'A' });
+    expect(script.titlePage()).toEqual(page({ title: 'A' }));
+    script.setTitlePage({ title: '' });
+    // Somebody has emptied it. That is something else than never having had one, also for whoever opens the script later.
+    const later = open();
+    Y.applyUpdate(later.doc, Y.encodeStateAsUpdate(script.doc));
+    expect([script.titlePage(), later.titlePage()]).toEqual([EMPTY_TITLE_PAGE, EMPTY_TITLE_PAGE]);
+  });
+
+  it('keeps the space and the new line that somebody has just typed, but not on paper', () => {
+    const script = open();
+    let typed = '';
+    for (const letter of 'The Long ') script.setTitlePage({ title: (typed += letter) });
+    expect([script.titleField('title'), script.titlePage()!.title]).toEqual(['The Long ', 'The Long']);
+    script.setTitlePage({ contact: 'Agency\n' });
+    expect([script.titleField('contact'), script.titlePage()!.contact]).toEqual(['Agency\n', 'Agency']);
+  });
+
+  it('keeps the words of two people who write in the same field, in whichever order they arrive', () => {
+    for (let round = 0; round < 20; round++) {
+      const [ann, ben] = [open(), open()];
+      ann.setTitlePage({ contact: 'Agency:\nTel.' });
+      meet(ann, ben);
+      for (const letter of ' Long & Co') ann.setTitlePage({ contact: ann.titleField('contact').replace('\n', `${letter}\n`) });
+      for (const letter of ' 555 1234') ben.setTitlePage({ contact: ben.titleField('contact') + letter });
+      meet(ann, ben);
+      expect([ann, ben].map((script) => script.titlePage()!.contact)).toEqual(Array(2).fill('Agency: Long & Co\nTel. 555 1234'));
+    }
+  });
+
+  it('knows whose letters they are, and tells of every change', () => {
+    const [ann, ben] = [open(), open()];
+    ann.setTitlePage({ draft: 'Second' });
+    meet(ann, ben);
+    let heard = 0;
+    const stop = ann.onTitlePage(() => heard++);
+    ben.setTitlePage({ draft: 'Second draft 😀' });
+    meet(ann, ben);
+    expect(heard).toBe(1);
+    expect(ann.titlePieces('draft').map(({ client, text }) => [ann.isOwn(client), text])).toEqual([
+      [true, 'Second'],
+      [false, ' draft 😀'],
+    ]);
+    stop();
+    ann.setTitlePage({ draft: 'Third draft 😁' });
+    expect([heard, ann.titleField('draft')]).toEqual([1, 'Third draft 😁']);
   });
 });

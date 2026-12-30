@@ -22,7 +22,7 @@ const lineKey = ({ element, runs }: VersionLine) => JSON.stringify([element, run
 /** What a version is made of. */
 export interface Reading {
   lines: readonly VersionLine[];
-  /** Null in versions from before there were title pages. */
+  /** Null when nobody had written one by then, and in versions from before there were title pages. */
   titlePage: TitlePage | null;
 }
 

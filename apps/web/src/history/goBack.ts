@@ -7,7 +7,7 @@ export const goBackTo = (projectId: string, versionId: string): Promise<unknown>
 /** Tells the reader once, as soon as the script reads differently from now. */
 export function onceChanged(script: ScriptDoc, reader: () => void): () => void {
   const { doc } = script;
-  const words = () => JSON.stringify(script.read());
+  const words = () => JSON.stringify([script.read(), script.titlePage()]);
   const now = words();
   const look = () => {
     if (words() === now) return;

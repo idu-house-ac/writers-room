@@ -32,9 +32,9 @@ export const LARGE = { bodyLimit: 16 * 1024 * 1024 };
 
 export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Keep what somebody had written as a version of its own. Says whether it is not the script as it is now anyway. */
-  const keepOwn = async (projectId: string, userId: string, lines: readonly VersionLine[], theirs?: TitlePage): Promise<boolean> => {
+  const keepOwn = async (projectId: string, userId: string, lines: readonly VersionLine[], theirs?: TitlePage | null): Promise<boolean> => {
     const now = await ctx.live.read(projectId);
-    // A page from before an update says nothing about it.
+    // A page from before an update says nothing about it, and one on which nobody has written a title page has none.
     const reading = { lines, titlePage: theirs ?? now.titlePage };
     if (hashOf(reading) === hashOf(now)) return false;
     // Others can have had the same. Then it is in History already.
@@ -80,7 +80,7 @@ export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post<P>('/projects/:id/snapshots/own', LARGE, async (request) => {
     const user = requireUser(request);
     await requireAction(ctx.db, request.params.id, user.id, 'edit');
-    const { lines, titlePage } = parseBody(z.object({ lines: linesSchema, titlePage: titlePageSchema.optional() }), request.body);
+    const { lines, titlePage } = parseBody(z.object({ lines: linesSchema, titlePage: titlePageSchema.nullish() }), request.body);
     return { kept: await keepOwn(request.params.id, user.id, lines, titlePage) };
   });
 

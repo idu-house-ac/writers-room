@@ -6,7 +6,7 @@ import { Hocuspocus, isTransactionOrigin, OutgoingMessage, type Connection, type
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { z } from 'zod';
-import { can, type LiveMessage, type LiveRefusal, type PageSetup, type Role, type UserSummary } from '@writers-room/shared';
+import { can, countedAs, PAGE_RULES, type LiveMessage, type LiveRefusal, type PageSetup, type Role, type UserSummary } from '@writers-room/shared';
 import { isUntidy, Pen, SCRIPT_FORMAT, ScriptDoc, tidy } from '@writers-room/shared/script';
 import { CommentKeeper } from './anchors';
 import type { Db } from './db';
@@ -104,7 +104,7 @@ const TIDYING: LocalTransactionOrigin = { source: 'local', skipStoreHooks: true 
 /** The same for what another server has stored: it is stored again together with the rest. */
 const FROM_ANOTHER_SERVER: LocalTransactionOrigin = { source: 'local', skipStoreHooks: true };
 
-const helloSchema = z.object({ v: z.number(), edition: z.string().max(100), user: z.string().max(100).optional() });
+const helloSchema = z.object({ v: z.number(), rules: z.number().optional(), edition: z.string().max(100), user: z.string().max(100).optional() });
 const markSchema = z.object({ mark: z.int().nonnegative(), written: z.array(z.tuple([z.int().nonnegative(), z.int().nonnegative()])).max(20) });
 const charSchema = z.tuple([z.int().nonnegative(), z.int().nonnegative()]).nullable();
 const pointSchema = z.object({ left: charSchema, right: charSchema });
@@ -137,6 +137,8 @@ const send = (page: Page, message: LiveMessage): void => page.sendStateless(JSON
 export class LiveScripts {
   private readonly server: Hocuspocus<Seat>;
   private readonly rooms = new WeakMap<Y.Doc, Room>();
+  /** Called when a number of pages may have been stored that was counted with another page setup than the project has now. */
+  onMiscounted: () => void = () => {};
   private readonly opts: LiveOptions;
   private readonly timer: NodeJS.Timeout;
   private looking = false;
@@ -210,7 +212,7 @@ export class LiveScripts {
   private async letIn(projectId: string, token: string, { sessionId }: Seat, connection: { readOnly: boolean }): Promise<Pick<Seat, 'user' | 'role' | 'edition'>> {
     // Pages from before an update say something else here, and must not write in the way they know.
     const hello = readJson(helloSchema, token);
-    if (hello?.v !== SCRIPT_FORMAT) throw refuse('update-required');
+    if (hello?.v !== SCRIPT_FORMAT || hello.rules !== PAGE_RULES) throw refuse('update-required');
     const { rows } = await this.db.query<UserSummary & { role: Role | null; edition: string; format: number }>(
       `select u.id, u.name, u.avatar_url as "avatarUrl", u.colour, m.role, d.format, d.edition
          from sessions s join users u on u.id = s.user_id
@@ -400,7 +402,7 @@ export class LiveScripts {
       const there = await storeScript(this.db, document.name, room, stateOf(script), pages, room.editor);
       room.failures = 0;
       if (!there) return this.putAside(room);
-      if (there !== 'stored') {
+      if ('state' in there) {
         // Another server is running as well, as in the middle of some updates. What people have written there belongs in here, too.
         room.revision = there.revision;
         Y.applyUpdate(document, there.state, FROM_ANOTHER_SERVER);
@@ -408,6 +410,11 @@ export class LiveScripts {
       }
       room.revision++;
       room.stored = count;
+      // Somebody has changed how the pages are laid out while this script was being opened or stored.
+      if (countedAs(there.setup) !== countedAs(room.setup)) {
+        room.setup = there.setup;
+        this.onMiscounted();
+      }
     } catch (error) {
       const wait = this.opts.retries[Math.min(room.failures++, this.opts.retries.length - 1)]!;
       this.opts.log(`The script of project ${document.name} could not be stored. The next try is in ${wait / 1000} s.`, error);

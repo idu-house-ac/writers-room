@@ -15,12 +15,13 @@
 // two programs can never keep correcting each other.
 import * as Y from 'yjs';
 import { ELEMENT_TYPES, type ElementType } from '../format/elements';
-import { TITLE_PAGE_FIELDS, titlePageOf, titlePageText, type TitlePage } from '../format/titlePage';
+import { TITLE_PAGE_FIELDS, titlePageOf, titlePageTyped, type TitlePage, type TitlePageField } from '../format/titlePage';
 import { Copies } from './copies';
 import { pushIds } from './ids';
 import { LayoutKeeper, isStart, type Layout, type Line, type Segment } from './layout';
 import { eachPiece } from './raw';
 import { type MarkName, type TextRun } from './runs';
+import { diffText } from './text';
 
 export * from './runs';
 
@@ -114,6 +115,8 @@ export function newLineId(): string {
   return id;
 }
 
+const startOfText = (text: Y.Text) => (text as unknown as { _start: Y.Item | null })._start;
+
 let lastStamp = 0;
 
 /** Typed access to a Yjs document that holds a script. To change it, use a `Pen` (pen.ts). */
@@ -121,7 +124,7 @@ export class ScriptDoc {
   readonly text: Y.Text;
   readonly moves: Y.Array<Move>;
   readonly copied: Y.Array<Copy>;
-  private readonly titleFields: Y.Map<unknown>;
+  private readonly titleFields: Record<TitlePageField, Y.Text>;
   private readonly clients: Partial<Record<Writing, number>> = {};
   private readonly keeper: LayoutKeeper;
   private knownCopies: Copies | null = null;
@@ -132,7 +135,7 @@ export class ScriptDoc {
     this.text = doc.getText('text');
     this.moves = doc.getArray('moves');
     this.copied = doc.getArray('copies');
-    this.titleFields = doc.getMap('titlePage');
+    this.titleFields = Object.fromEntries(TITLE_PAGE_FIELDS.map((field) => [field, doc.getText(`titlePage.${field}`)])) as Record<TitlePageField, Y.Text>;
     this.keeper = new LayoutKeeper(this);
     // Yjs remembers positions in the text to find them faster. Edits by number would leave those behind.
     (this.text as unknown as { _searchMarker: null })._searchMarker = null;
@@ -186,25 +189,50 @@ export class ScriptDoc {
     return this.lines.map(({ id, element, runs, ids }) => ({ id, element, runs, ids }));
   }
 
-  titlePage(): TitlePage {
-    return titlePageOf(this.titleFields.toJSON());
+  /** The title page as it goes onto paper; null as long as nobody has ever written in one. */
+  titlePage(): TitlePage | null {
+    if (TITLE_PAGE_FIELDS.every((field) => !startOfText(this.titleFields[field]))) return null;
+    return titlePageOf(Object.fromEntries(TITLE_PAGE_FIELDS.map((field) => [field, this.titleField(field)])));
   }
 
-  /** Write in some of its fields. Those that stay the same are not touched, so what a colleague writes in them meanwhile stays. */
-  setTitlePage(fields: Partial<TitlePage>): void {
-    const now = this.titlePage();
+  /** One of its fields as it was typed. */
+  titleField(field: TitlePageField): string {
+    return this.titlePieces(field)
+      .map(({ text }) => text)
+      .join('');
+  }
+
+  /** The letters of a field, with their numbers. */
+  titlePieces(field: TitlePageField): { client: number; clock: number; text: string }[] {
+    const pieces = [];
+    for (let item = startOfText(this.titleFields[field]); item; item = item.right) {
+      if (!item.deleted && item.content instanceof Y.ContentString) pieces.push({ client: item.id.client, clock: item.id.clock, text: item.content.str });
+    }
+    return pieces;
+  }
+
+  /** Write in some of its fields. Only what is different is touched, so what a colleague writes there at the same time stays. */
+  setTitlePage(fields: Partial<TitlePage>, origin: unknown = null): void {
     this.doc.transact(() => {
       for (const field of TITLE_PAGE_FIELDS) {
-        const text = fields[field] === undefined ? now[field] : titlePageText(field, fields[field]);
-        if (text !== now[field]) this.titleFields.set(field, text);
+        const value = fields[field];
+        if (value === undefined) continue;
+        const change = diffText(this.titleField(field), titlePageTyped(field, value));
+        if (change?.removed) this.titleFields[field].delete(change.start, change.removed);
+        if (change?.inserted) this.titleFields[field].insert(change.start, change.inserted);
       }
-    });
+    }, origin);
+  }
+
+  /** The shared texts of the title page, for an Undo of their own. */
+  get titleTexts(): Y.Text[] {
+    return Object.values(this.titleFields);
   }
 
   /** Hear of every change of the title page. Returns how to stop that. */
   onTitlePage(tell: () => void): () => void {
-    this.titleFields.observe(tell);
-    return () => this.titleFields.unobserve(tell);
+    for (const text of this.titleTexts) text.observe(tell);
+    return () => this.titleTexts.forEach((text) => text.unobserve(tell));
   }
 
   /** The piece of the shared text that holds a character, also when it has been erased since. */

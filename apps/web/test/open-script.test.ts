@@ -6,10 +6,10 @@ import 'fake-indexeddb/auto';
 import { Hocuspocus } from '@hocuspocus/server';
 import * as Y from 'yjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CurrentUser, LiveHello, LiveMessage, LiveRefusal, ProjectDetail, Role } from '@writers-room/shared';
+import { EMPTY_TITLE_PAGE, PAGE_RULES, type CurrentUser, type LiveHello, type LiveMessage, type LiveRefusal, type ProjectDetail, type Role, type TitlePage } from '@writers-room/shared';
 import { Pen, ScriptDoc, newLineId, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { BrowserCopy, keptScripts, leaveBrowser, strayCopies, type Unsent } from '../src/editor/browserCopy';
-import { OpenScript, changedByBoth, contentsOf, unsentWords, type Notice } from '../src/editor/collab';
+import { OpenScript, changedByBoth, contentsOf, titleChangedByBoth, unsentWords, type Notice } from '../src/editor/collab';
 import { clearCopies } from '../src/components/leftCopies';
 import { LEAVING, afterTheLastPerson, readyToLeave } from '../src/lib/signOut';
 import { random } from './simulate';
@@ -22,7 +22,7 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const reads = (script: ScriptDoc) => script.lines.map((line) => runsText(line.runs));
 
 /** Everything that the page asks the server for besides the script itself. */
-let asked: { path: string; body: { lines?: ScriptLine[]; update?: string } }[];
+let asked: { path: string; body: { lines?: ScriptLine[]; titlePage?: TitlePage | null; update?: string } }[];
 /** The edition that the server has, as far as it says so. */
 let current: string | null;
 /** Whether pages can reach the server. */
@@ -467,6 +467,23 @@ describe('without a connection', () => {
     expect(first).toContain('All day.');
   });
 
+  it('says the same of the title page, and keeps what both have written in it', async () => {
+    const page = await openPage();
+    page.write('Rain.');
+    page.script.setTitlePage({ title: 'Night Shift', contact: 'Agency.' });
+    await until(() => page.status() === 'saved');
+    await lose(page);
+    page.script.setTitlePage({ contact: 'Agency. Tel. 555 1234' });
+    await office.colleague((_pen, script) => script.setTitlePage({ title: 'Night Shift Two', contact: 'Long & Co. Agency.' }));
+    later(60_000);
+    cut = false;
+    page.reconnect();
+    await until(() => page.notices.length);
+    expect(page.notices[0]!.text).toBe('While you were offline, somebody else changed the title page that you changed too. The script has the changes of both of you, so please read it again. Your own copy is in History.');
+    expect(asked[0]!.body.titlePage).toEqual({ ...EMPTY_TITLE_PAGE, title: 'Night Shift', contact: 'Agency. Tel. 555 1234' });
+    expect(page.script.titlePage()).toEqual({ ...EMPTY_TITLE_PAGE, title: 'Night Shift Two', contact: 'Long & Co. Agency. Tel. 555 1234' });
+  });
+
   it('also compares the words that were on their way when the connection broke', async () => {
     const page = await openPage();
     page.write('Rain.');
@@ -620,6 +637,22 @@ describe('when the server does not let a page in any more', () => {
     expect(unsentWords(copy!, 'ann')).toBe('Rain.');
   });
 
+  it('shows the words of the title page that the server never got to somebody who has to go', async () => {
+    const page = await openPage();
+    page.write('Rain.');
+    page.script.setTitlePage({ title: 'Night Shift', authors: 'Ann' });
+    await until(() => page.status() === 'saved');
+    office.storing = false;
+    page.script.setTitlePage({ authors: 'Ann Example', contact: 'Tel. 555 1234 ' });
+    await until(() => page.status() === 'saving');
+    const words = 'Title page, Names: Ann Example\nTitle page, Contact: Tel. 555 1234';
+    expect(page.unsent()).toBe(words);
+    await pause(30);
+    await leave(page);
+    const [copy] = await strayCopies(PROJECT, '');
+    expect(unsentWords(copy!, 'ann')).toBe(words);
+  });
+
   it.each<LiveRefusal>(['no-access', 'account-closed'])('leaves no copy of the script with somebody who has to go, when all of it is saved (%s)', async (reason) => {
     const page = await openPage();
     page.write('Rain.');
@@ -670,7 +703,7 @@ describe('when the server does not let a page in any more', () => {
   it('says which kind of page it is and which edition it has', async () => {
     const page = await openPage({ edition: 'two' });
     await until(() => page.status() === 'saved');
-    expect(office.hellos).toEqual([{ v: 2, edition: 'two', user: 'ann' }]);
+    expect(office.hellos).toEqual([{ v: 2, rules: PAGE_RULES, edition: 'two', user: 'ann' }]);
   });
 });
 
@@ -1490,6 +1523,19 @@ describe('two tabs and a colleague at random', () => {
     const all = await office.reads();
     await until(() => tabs.every((tab) => JSON.stringify(reads(tab.script)) === JSON.stringify(all)), 20_000);
   }, 60_000);
+});
+
+describe('titleChangedByBoth', () => {
+  const page = (contact: string): TitlePage => ({ ...EMPTY_TITLE_PAGE, contact });
+  it.each<[string, TitlePage | null, TitlePage | null, TitlePage | null, boolean]>([
+    ['nobody has written one', null, null, null, false],
+    ['only I have', null, page('A'), page('A'), false],
+    ['only others have', page('A'), page('A'), page('B'), false],
+    ['both have', page('A'), page('AB'), page('CAB'), true],
+    ['both have written the first one', null, page('A'), page('AB'), true],
+  ])('when %s', (_when, base, mine, merged, both) => {
+    expect(titleChangedByBoth(base, mine, merged)).toBe(both);
+  });
 });
 
 describe('changedByBoth', () => {

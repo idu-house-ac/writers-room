@@ -25,7 +25,7 @@ const newProjectSchema = z.object({
   formatProfile: z.enum(FORMAT_PROFILES),
   headingSpace: headingSpaceSchema.default(USUAL_HEADING_SPACE),
   lines: linesSchema.optional(),
-  titlePage: titlePageSchema.optional(),
+  titlePage: titlePageSchema.nullish(),
 });
 
 const teamOnly = (message: string) => new HttpError(403, 'team_only', message);
@@ -184,7 +184,7 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
       ctx.live.setUp(project.id, project);
       ctx.recounter.start();
     }
-    ctx.live.tell(project.id, { type: 'project' });
+    ctx.live.tell(project.id, { type: 'project', ...(headingSpace && { pagesBy: user.name }) });
     return { project };
   });
 

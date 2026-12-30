@@ -4,7 +4,7 @@
 import * as Y from 'yjs';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import type { EditorView } from '@tiptap/pm/view';
-import { can, getProfile, shownText, type CurrentUser, type LiveHello, type LiveMark, type LiveMessage, type LiveRefusal, type PageSetup, type ProjectDetail, type Role, type TitlePage } from '@writers-room/shared';
+import { can, getProfile, PAGE_RULES, shownText, TITLE_PAGE_FIELDS, TITLE_PAGE_LABELS, titlePageOf, titlePageText, type CurrentUser, type LiveHello, type LiveMark, type LiveMessage, type LiveRefusal, type PageSetup, type ProjectDetail, type Role, type TitlePage, type TitlePageField } from '@writers-room/shared';
 import { SCRIPT_FORMAT, ScriptDoc, runsText, type ScriptLine } from '@writers-room/shared/script';
 import { api } from '../api';
 import { lastPersonIsGone, LEAVING } from '../lib/signOut';
@@ -86,13 +86,22 @@ export function changedByBoth(base: readonly ScriptLine[], mine: readonly Script
   return mine.filter((line) => !same(line, was.get(line.id)) && !same(line, now.get(line.id))).length + base.filter(({ id }) => !left.has(id) && now.has(id)).length;
 }
 
-/** The lines with letters of this kind, as they are shown. */
-function linesWith(script: ScriptDoc, setup: PageSetup, letters: (client: number, end: number) => boolean): string {
+/** Whether a field of the title page reads differently from what this person had made of it, because others have changed it too. */
+export const titleChangedByBoth = (base: TitlePage | null, mine: TitlePage | null, merged: TitlePage | null): boolean =>
+  TITLE_PAGE_FIELDS.some((field) => {
+    const [was, had, is] = [base, mine, merged].map((page) => page?.[field] ?? '');
+    return had !== was && had !== is;
+  });
+
+/** The fields of the title page and the lines with letters of this kind, as they are shown. */
+function wordsWith(script: ScriptDoc, setup: PageSetup, letters: (client: number, end: number) => boolean): string {
   const profile = getProfile(setup);
-  return script.lines
-    .filter(({ ids }) => ids.some(([client, clock, length]) => letters(client, clock + length)))
-    .map(({ element, runs }) => shownText(profile, element, runsText(runs)))
-    .join('\n');
+  const fields = TITLE_PAGE_FIELDS.filter((field) => script.titlePieces(field).some(({ client, clock, text }) => letters(client, clock + text.length)));
+  const lines = script.lines.filter(({ ids }) => ids.some(([client, clock, length]) => letters(client, clock + length)));
+  return [
+    ...fields.map((field) => `Title page, ${TITLE_PAGE_LABELS[field]}: ${titlePageText(field, script.titleField(field))}`),
+    ...lines.map(({ element, runs }) => shownText(profile, element, runsText(runs))),
+  ].join('\n');
 }
 
 function scriptIn({ update }: StrayCopy): ScriptDoc {
@@ -101,31 +110,40 @@ function scriptIn({ update }: StrayCopy): ScriptDoc {
   return new ScriptDoc(doc);
 }
 
+const readingOf = (script: ScriptDoc): Contents => ({ lines: script.version(), titlePage: script.titlePage() });
+
 /** The whole script of a copy, and its title page. */
-export function contentsOf(copy: StrayCopy): Contents {
-  const script = scriptIn(copy);
-  return { lines: script.version(), titlePage: script.titlePage() };
-}
+export const contentsOf = (copy: StrayCopy): Contents => readingOf(scriptIn(copy));
 
 /** The lines in a copy with words of this person that the server may not have. */
 export function unsentWords(copy: StrayCopy, by: string): string {
   const stored = new Map(copy.unsent.flatMap((note) => (note.by === by ? note.stored : [])));
-  return stored.size ? linesWith(scriptIn(copy), copy.project, (client, end) => end > (stored.get(client) ?? Infinity)) : '';
+  return stored.size ? wordsWith(scriptIn(copy), copy.project, (client, end) => end > (stored.get(client) ?? Infinity)) : '';
 }
 
 /** What a script reads like. */
 export interface Contents {
   lines: ScriptLine[];
-  titlePage: TitlePage;
+  /** Null as long as nobody has written in one. */
+  titlePage: TitlePage | null;
 }
 
 interface Away {
   /** When this page last heard from the server. */
   since: number;
   /** The script as both sides had it then. */
-  base: ScriptLine[];
+  base: Contents;
   /** What this person had made of it when it returned. */
-  mine?: ScriptLine[];
+  mine?: Contents;
+}
+
+/** Such a note as this browser keeps it. Before there were title pages, only the lines were in it. */
+type AwayNote = Omit<Away, 'base' | 'mine'> & { base: Contents | ScriptLine[]; mine?: Contents | ScriptLine[] };
+
+function awayOf(note: AwayNote | null): Away | null {
+  if (!note) return null;
+  const whole = (contents: Contents | ScriptLine[]): Contents => (Array.isArray(contents) ? { lines: contents, titlePage: null } : contents);
+  return { since: note.since, base: whole(note.base), ...(note.mine && { mine: whole(note.mine) }) };
 }
 
 export class OpenScript {
@@ -194,8 +212,8 @@ export class OpenScript {
     this.inherited = Boolean(copy?.hadPending);
     this.awayKept = Boolean(away);
     // Until the server answers, this page does not know what others have written since.
-    if (this.inCopy) this.away ??= { since: Date.now(), base: this.script.version() };
-    const hello: LiveHello = { v: SCRIPT_FORMAT, edition: project.edition, user: user.id };
+    if (this.inCopy) this.away ??= { since: Date.now(), base: readingOf(this.script) };
+    const hello: LiveHello = { v: SCRIPT_FORMAT, rules: PAGE_RULES, edition: project.edition, user: user.id };
     this.provider = new PatientProvider(
       {
         url: collabUrl(),
@@ -257,7 +275,7 @@ export class OpenScript {
         return null;
       }
     };
-    open = new OpenScript(doc, project, user, project.myRole, copy, await note<Away>('away'), held);
+    open = new OpenScript(doc, project, user, project.myRole, copy, awayOf(await note<AwayNote>('away')), held);
     for (const notice of (await note<Notice[]>('untold')) ?? []) open.tell(notice);
     void copy?.note(noteOf('untold', user), null);
     return open;
@@ -327,7 +345,7 @@ export class OpenScript {
   private onStatus(connected: boolean): void {
     if (connected) {
       // What others have written in the meantime is not in here yet.
-      if (this.away && !this.synced) this.away.mine = Date.now() - this.away.since >= AWAY_MS ? this.script.version() : undefined;
+      if (this.away && !this.synced) this.away.mine = Date.now() - this.away.since >= AWAY_MS ? readingOf(this.script) : undefined;
       return;
     }
     if (!this.synced) return;
@@ -376,7 +394,7 @@ export class OpenScript {
     if (this.noted !== this.script.own.length) this.noteUnsent();
     if (!this.synced && this.away) {
       // Connected, but still without what the others have written.
-      if (this.away.mine) this.away.mine = this.script.version();
+      if (this.away.mine) this.away.mine = readingOf(this.script);
       if (!this.awayKept) void this.copy?.note(noteOf('away', this.user), JSON.stringify(this.away));
       this.awayKept = true;
     }
@@ -455,18 +473,22 @@ export class OpenScript {
   // --- What was written here --------------------------------------------------------------------------
 
   /** The script without the words from here that the server may not have. */
-  private agreed(): ScriptLine[] {
+  private agreed(): Contents {
     const { sent, script } = this;
-    return script.lines.map(({ id, element, runs, ids }) => {
+    const known = (client: number, clock: number, length: number) => (script.isOwn(client) ? Math.min(length, Math.max(0, (sent.get(client) ?? 0) - clock)) : length);
+    const field = (name: TitlePageField) => titlePageText(name, script.titlePieces(name).map(({ client, clock, text }) => text.slice(0, known(client, clock, text.length))).join(''));
+    const titlePage = script.titlePage() && titlePageOf(Object.fromEntries(TITLE_PAGE_FIELDS.map((name) => [name, field(name)])));
+    const lines = script.lines.map(({ id, element, runs, ids }) => {
       const text = runsText(runs);
       let at = 0;
-      const known = ids.map(([client, clock, length]) => {
+      const parts = ids.map(([client, clock, length]) => {
         const from = at;
         at += length;
-        return text.slice(from, script.isOwn(client) ? from + Math.min(length, Math.max(0, (sent.get(client) ?? 0) - clock)) : at);
+        return text.slice(from, from + known(client, clock, length));
       });
-      return { id, element, runs: [{ text: known.join('') }] };
+      return { id, element, runs: [{ text: parts.join('') }] };
     });
+    return { lines, titlePage };
   }
 
   /** Whether there are words in here, from this page or an earlier one in this browser, that are not known to be stored. */
@@ -485,11 +507,11 @@ export class OpenScript {
     return new Map(this.script.own.map((client) => [client, Y.getState(store, client)]));
   }
 
-  /** The lines with words from this page that the server may not have, as they are shown. */
+  /** The fields of the title page and the lines with words from this page that the server may not have, as they are shown. */
   unsent(): string {
     if (!this.unsaved) return '';
     const { sent, script } = this;
-    return linesWith(script, this.project, (client, end) => script.isOwn(client) && end > (sent.get(client) ?? 0));
+    return wordsWith(script, this.project, (client, end) => script.isOwn(client) && end > (sent.get(client) ?? 0));
   }
 
   /** What another page in this browser had not sent when it was closed goes in with what is written here. */
@@ -542,8 +564,8 @@ export class OpenScript {
    * here, even if all of it had been saved. Says whether there was something to keep.
    */
   async keepOwn(): Promise<boolean> {
-    const lines = this.script.version();
-    const kept = can(this.role, 'edit') && lines.length > 0 && (await this.keep({ lines, titlePage: this.script.titlePage() }));
+    const now = readingOf(this.script);
+    const kept = can(this.role, 'edit') && now.lines.length > 0 && (await this.keep(now));
     await this.forget();
     return kept;
   }
@@ -564,12 +586,16 @@ export class OpenScript {
     if (this.awayKept) void this.copy?.note(noteOf('away', this.user), null);
     this.awayKept = false;
     if (!away?.mine) return;
-    const count = changedByBoth(away.base, away.mine, this.script.version());
-    if (!count) return;
-    const inHistory = await this.keep({ lines: away.mine, titlePage: this.script.titlePage() }).catch(() => false);
-    const lines = count === 1 ? 'one line' : `${count} lines`;
+    const { base, mine } = away;
+    const merged = readingOf(this.script);
+    const count = changedByBoth(base.lines, mine.lines, merged.lines);
+    const title = titleChangedByBoth(base.titlePage, mine.titlePage, merged.titlePage);
+    if (!count && !title) return;
+    const inHistory = await this.keep(mine).catch(() => false);
+    const lines = count && (count === 1 ? 'one line' : `${count} lines`);
+    const what = [lines, title && 'the title page'].filter(Boolean).join(' and ');
     this.tell({
-      text: `While you were offline, somebody else changed ${lines} that you changed too. The script has the changes of both of you, so please read ${count === 1 ? 'it' : 'them'} again.${inHistory ? ' Your own copy is in History.' : ''}`,
+      text: `While you were offline, somebody else changed ${what} that you changed too. The script has the changes of both of you, so please read ${count > 1 || (count && title) ? 'them' : 'it'} again.${inHistory ? ' Your own copy is in History.' : ''}`,
       inHistory,
     });
   }
@@ -606,7 +632,7 @@ export class OpenScript {
     else if (held.copy.ofSomebodyElse) {
       this.tell({ text: 'Somebody else has used this browser and has written words in this script that never reached the server. They go in when that person signs in here and opens it.' });
     } else {
-      const words = linesWith(new ScriptDoc(held.doc), this.project, (client, end) => end > Y.getState(this.doc.store, client));
+      const words = wordsWith(new ScriptDoc(held.doc), this.project, (client, end) => end > Y.getState(this.doc.store, client));
       this.tell({
         text: `This browser has ${words ? 'words' : 'changes'} of yours that never reached the server, and you can no longer edit this script. They stay in this browser and go in if you can edit it again.`,
         ...(words && { words }),

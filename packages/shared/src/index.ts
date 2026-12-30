@@ -346,7 +346,7 @@ export interface SnapshotPage {
 export interface SnapshotDetail extends SnapshotSummary {
   blocks: ScriptBlock[];
   lines: Pick<ScriptLine, 'element' | 'runs'>[];
-  /** Null in versions from before there were title pages. */
+  /** Null when nobody had written one by then, and in versions from before there were title pages. Going back leaves the title page alone then. */
   titlePage: TitlePage | null;
 }
 
@@ -384,6 +384,8 @@ export type LiveRefusal =
 export interface LiveHello {
   /** `SCRIPT_FORMAT` that the page works with. */
   v: number;
+  /** `PAGE_RULES` by which it breaks pages. Otherwise its page numbers would not be those that everybody else sees. */
+  rules?: number;
   edition: string;
   /** The id of the person whose page this is. The session can be somebody else's by now. */
   user?: string;
@@ -403,8 +405,10 @@ export type LiveMessage =
    * `before` is the id of the copy from before. Only whoever went back gets it, to take that back.
    */
   | { type: 'restore'; by: string; version: SnapshotSummary | null; before?: string }
-  /** The title, the page setup, the members or their roles have changed. */
-  | { type: 'project' }
+  /** The title, the page setup, the members or their roles have changed. `pagesBy` is the name of whoever has just changed the page setup. */
+  | { type: 'project'; pagesBy?: string }
+  /** The numbers of pages in History have been counted anew. */
+  | { type: 'counted' }
   | { type: 'comments' };
 
 /**

@@ -52,7 +52,8 @@ const CONTD = /\s*\(\s*CONT(?:['’]?D|INUED|INUING)?\.?\s*\)/giu;
  */
 export function contdCue(cue: string, profile: FormatProfile): string | null {
   const { page, elements, continuation } = profile;
-  const name = shownText(profile, 'character', cue).replace(CONTD, '').replace(/\s+/g, ' ').trim();
+  // One line of it is shown. A damaged file can have a name of a million letters.
+  const name = shownText(profile, 'character', cue.slice(0, 500)).replace(CONTD, '').replace(/\s+/g, ' ').trim();
   if (!characterName(name)) return null;
   const room = Math.floor((page.widthIn - page.rightIn - elements.character.leftIn) * page.charsPerInch) - 1 - cellsOf(continuation.contd);
   const fits = (text: string) => cellsOf(text) <= room;

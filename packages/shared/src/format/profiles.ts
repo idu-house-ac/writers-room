@@ -32,6 +32,6 @@ export function getProfile({ formatProfile, headingSpace = USUAL_HEADING_SPACE }
  * Goes up when the same script comes out with other pages than before. The numbers of pages that are stored say what they were
  * counted with, and the server counts those anew that were counted differently.
  */
-const PAGE_RULES = 4;
+export const PAGE_RULES = 4;
 
 export const countedAs = ({ formatProfile, headingSpace = USUAL_HEADING_SPACE }: PageSetup): string => `${PAGE_RULES} ${formatProfile} ${headingSpace}`;

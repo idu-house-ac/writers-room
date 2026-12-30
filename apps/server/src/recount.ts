@@ -15,10 +15,14 @@ export class Recounter {
   private again = false;
   private running: Promise<void> | null = null;
   private stopping = false;
+  private later: NodeJS.Timeout | null = null;
 
+  /** `done`: told of every project whose versions have other numbers now. */
   constructor(
     private readonly db: Db,
     private readonly log: (message: string, error?: unknown) => void,
+    private readonly done: (projectId: string) => void = () => {},
+    private readonly retry = 5 * 60_000,
   ) {}
 
   /** Something may have to be counted anew. Comes back at once. */
@@ -29,6 +33,7 @@ export class Recounter {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    if (this.later) clearTimeout(this.later);
     await this.running;
   }
 
@@ -40,7 +45,9 @@ export class Recounter {
         await this.scripts();
         await this.versions();
       } catch (error) {
-        this.log('The numbers of pages could not all be counted anew. This is tried again at the next start.', error);
+        this.log(`The numbers of pages could not all be counted anew. The next try is in ${this.retry / 60_000} minutes.`, error);
+        if (this.later) clearTimeout(this.later);
+        this.later = setTimeout(() => this.start(), this.retry).unref();
       }
     }
   }
@@ -94,6 +101,7 @@ export class Recounter {
           this.log(`The pages of version ${id} could not be counted anew`, error);
         }
       }
+      this.done(projectId);
     }
   }
 }

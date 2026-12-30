@@ -45,7 +45,7 @@ describe('the title page', () => {
     const [named] = await versions(project.id);
     expect((await version(project.id, named!.id)).titlePage).toEqual(ADA);
     expect((await send('POST', `/${project.id}/snapshots/${named!.id}/restore`)).statusCode).toBe(200);
-    await until('it is back on the page', () => page.script.titlePage().authors === 'Ada Example' && page.script.titlePage().draft === '');
+    await until('it is back on the page', () => page.script.titlePage()?.authors === 'Ada Example' && page.script.titlePage()?.draft === '');
     const before = (await versions(project.id)).find(({ kind }) => kind === 'pre_restore');
     expect((await version(project.id, before!.id)).titlePage).toMatchObject({ authors: 'Ben Example', draft: 'Second' });
     page.close();
@@ -61,6 +61,21 @@ describe('the title page', () => {
     page.script.setTitlePage({ title: 'New' });
     page.close();
     await until('there is another one', async () => (await versions(project.id)).length === 2);
+  });
+
+  it('stays as it is with a version from before anybody had written one', async () => {
+    const project = await createProject(ctx, owner.cookie);
+    const page = await openPage(ctx, owner.cookie, project);
+    page.write('One.');
+    await until('it has arrived', async () => (await ctx.live.read(project.id)).lines.length === 1);
+    await send('POST', `/${project.id}/snapshots`, { name: 'Early' });
+    page.script.setTitlePage(ADA);
+    await until('it has arrived', async () => (await titlePage(project.id))?.authors === 'Ada Example');
+    const [early] = await versions(project.id);
+    expect((await version(project.id, early!.id)).titlePage).toBeNull();
+    await send('POST', `/${project.id}/snapshots/${early!.id}/restore`);
+    expect(await titlePage(project.id)).toEqual(ADA);
+    page.close();
   });
 
   it('stays as it is with a version that does not know one', async () => {
@@ -84,6 +99,7 @@ describe('the title page', () => {
     const project = (await send('POST', '', { title: 'Own', formatProfile: 'feature', lines: scenes(1), titlePage: ADA })).json().project as ProjectDetail;
     const own = (payload: object) => send('POST', `/${project.id}/snapshots/own`, payload).then((res) => res.json().kept);
     expect(await own({ lines: scenes(1) })).toBe(false);
+    expect(await own({ lines: scenes(1), titlePage: null })).toBe(false);
     expect(await own({ lines: scenes(1), titlePage: ADA })).toBe(false);
     expect(await own({ lines: scenes(1), titlePage: { ...ADA, date: 'May 4' } })).toBe(true);
     const [kept] = await versions(project.id);
@@ -104,9 +120,10 @@ describe('how pages are laid out', () => {
     expect((await send('PATCH', `/${project.id}`, { headingSpace: 3 })).statusCode).toBe(400);
     const changed = await send('PATCH', `/${project.id}`, { headingSpace: 1 });
     expect(changed.json().project).toMatchObject({ title: 'Space', headingSpace: 1 });
-    await until('everybody hears of it', () => page.messages.some(({ type }) => type === 'project'));
+    await until('everybody hears of it, and who it was', () => page.messages.some((message) => message.type === 'project' && message.pagesBy === 'Olive'));
     await until('the script is counted anew', async () => (await projectNow(project.id)).pageCount === 4);
     await until('so is its version', async () => (await versions(project.id))[0]!.pageCount === 4);
+    await until('those who have History open hear of that, too', () => page.messages.some(({ type }) => type === 'counted'));
 
     // What is written from now on is counted like that as well.
     page.add('x');
@@ -114,6 +131,17 @@ describe('how pages are laid out', () => {
     await until('there is an automatic version', async () => (await versions(project.id)).length === 2);
     const { rows } = await ctx.db.query('select counted_as from project_docs where project_id = $1 union all select counted_as from snapshots where project_id = $1', [project.id]);
     expect(rows).toEqual(Array(3).fill({ counted_as: countedAs(changed.json().project) }));
+  });
+
+  it('is noticed when somebody changes it while the script is being opened', async () => {
+    const project = (await send('POST', '', { title: 'Race', formatProfile: 'feature', lines: scenes(50) })).json().project as ProjectDetail;
+    const page = await openPage(ctx, owner.cookie, project);
+    // As if it had been changed on another server, or between the question to the database and its answer.
+    await ctx.db.query('update projects set heading_space = 1 where id = $1', [project.id]);
+    page.add('x');
+    await until('the right number is stored', async () => (await projectNow(project.id)).pageCount === 4);
+    page.close();
+    await until('there is an automatic version', async () => (await versions(project.id))[0]?.pageCount === 4);
   });
 
   it('changes nothing that says when somebody has written something', async () => {

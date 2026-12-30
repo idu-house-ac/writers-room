@@ -85,7 +85,9 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
     },
   });
 
-  const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config), recounter: new Recounter(parts.db, (message, error) => app.log.warn(error, message)) };
+  const recounter = new Recounter(parts.db, (message, error) => app.log.warn(error, message), (id) => parts.live.tell(id, { type: 'counted' }));
+  const ctx: AppContext = { ...parts, post: new Post(parts.db, mailer, (message) => app.log.warn(message)), door: new Door(parts.config), recounter };
+  parts.live.onMiscounted = () => recounter.start();
   app.addHook('onListen', async () => ctx.recounter.start());
   app.addHook('onClose', () => ctx.recounter.stop());
   app.addHook('onClose', () => ctx.post.settled());

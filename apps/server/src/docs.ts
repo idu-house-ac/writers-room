@@ -57,6 +57,11 @@ export async function loadScript(db: Queryable, projectId: string): Promise<Stor
  * When there is another one in the database by now, nothing is stored and this says what is there: null
  * when this edition of the script is gone.
  */
+/** The page setup of the project is that of whoever has stored it last, and can be another one than somebody has counted with. */
+export interface Stored {
+  setup: PageSetup;
+}
+
 export async function storeScript(
   db: Queryable,
   projectId: string,
@@ -64,15 +69,15 @@ export async function storeScript(
   state: Uint8Array,
   pages: { count: number; setup: PageSetup } | null,
   editor: string | null,
-): Promise<'stored' | StoredScript | null> {
-  const { rowCount } = await db.query(
+): Promise<Stored | StoredScript | null> {
+  const { rows } = await db.query<Stored>(
     `with doc as (
        update project_docs set state = $4, revision = revision + 1, page_count = coalesce($5, page_count), counted_as = coalesce($7, counted_as), updated_at = now()
         where project_id = $1 and edition = $2 and revision = $3 returning project_id)
-     update projects p set updated_at = now(), updated_by = coalesce($6, p.updated_by) from doc where p.id = doc.project_id`,
+     update projects p set updated_at = now(), updated_by = coalesce($6, p.updated_by) from doc where p.id = doc.project_id returning ${SETUP} as setup`,
     [projectId, edition, revision, Buffer.from(state), pages?.count ?? null, editor, pages && countedAs(pages.setup)],
   );
-  if (rowCount) return 'stored';
+  if (rows[0]) return rows[0];
   const there = await findScript(db, projectId);
   return there?.edition === edition ? there : null;
 }

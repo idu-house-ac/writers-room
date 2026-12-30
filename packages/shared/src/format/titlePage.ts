@@ -25,20 +25,44 @@ export const TITLE_PAGE_LIMITS: Record<TitlePageField, { chars: number; lines: n
   contact: { chars: 400, lines: 10 },
 };
 
-/** A field as it may be stored, whatever somebody typed or sent: no control characters, not more than there is room for. */
-export function titlePageText(field: TitlePageField, value: unknown): string {
-  if (typeof value !== 'string') return '';
-  const { chars, lines } = TITLE_PAGE_LIMITS[field];
+/** What the fields are called wherever people see them. */
+export const TITLE_PAGE_LABELS: Record<TitlePageField, string> = {
+  title: 'Title',
+  credit: 'Line above the names',
+  authors: 'Names',
+  basedOn: 'Based on',
+  draft: 'Draft',
+  date: 'Date',
+  contact: 'Contact',
+};
+
+const withoutHalf = (text: string) => text.replace(/[\uD800-\uDBFF]$/, '');
+
+/**
+ * A field as it is stored while somebody types in it: with the space at the end that the next word goes behind, but without
+ * control characters and without more than there is room for.
+ */
+export function titlePageTyped(field: TitlePageField, value: string): string {
+  // Of a very long text, only the beginning is looked at.
   const text = value
+    .slice(0, 10_000)
     .replace(/\r\n?|[\u2028\u2029]/g, '\n')
     .replace(/\t/g, ' ')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g, '')
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g, '');
+  return withoutHalf(text.slice(0, TITLE_PAGE_LIMITS[field].chars));
+}
+
+/** A field as it goes onto paper, into versions and files, whatever somebody has typed or sent. */
+export function titlePageText(field: TitlePageField, value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const { chars, lines } = TITLE_PAGE_LIMITS[field];
+  const text = titlePageTyped(field, value)
     .split('\n')
     .map((line) => line.trimEnd());
   // What is behind the last line that has room is not thrown away, it goes on in that line.
   const kept = text.length > lines ? [...text.slice(0, lines - 1), text.slice(lines - 1).filter(Boolean).join(' ')] : text;
-  return kept.join('\n').slice(0, chars).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  return withoutHalf(kept.join('\n').slice(0, chars)).trimEnd();
 }
 
 export const titlePageOf = (fields: Partial<Record<TitlePageField, unknown>> | null | undefined): TitlePage =>

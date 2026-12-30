@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import type { ProjectDetail } from '@writers-room/shared';
+import { PAGE_RULES, type ProjectDetail } from '@writers-room/shared';
 import { SCRIPT_FORMAT } from '@writers-room/shared/script';
 import { addMember, afterQuery, createProject, createTestApp, makeUser, refuseQueries, signIn, confirmAddress, forgotPassword, until, wait, type TestContext, type TestUser } from './helpers';
 import { openPage, Page, storedText, type PageOptions } from './page';
@@ -47,7 +47,7 @@ describe('who is let in', () => {
   });
 
   it('nobody is told that they were removed when a backup was put back that does not have them, or the project', async () => {
-    const before = { v: SCRIPT_FORMAT, edition: crypto.randomUUID() };
+    const before = { v: SCRIPT_FORMAT, rules: PAGE_RULES, edition: crypto.randomUUID() };
     expect((await open(stranger, { hello: before })).refused).toBe('not-in-backup');
     expect((await open(owner, { name: crypto.randomUUID() })).refused).toBe('not-in-backup');
   });
@@ -61,11 +61,13 @@ describe('who is let in', () => {
   it('pages from before an update, and copies from before a backup was put back, are told so', async () => {
     expect((await open(owner, { hello: 'cookie' })).refused).toBe('update-required');
     // Somebody else has signed in with this browser. What this page has is not theirs.
-    const hello = { v: SCRIPT_FORMAT, edition: project.edition };
+    const hello = { v: SCRIPT_FORMAT, rules: PAGE_RULES, edition: project.edition };
     expect((await open(writer, { hello: { ...hello, user: owner.id } })).refused).toBe('other-person');
     expect((await open(writer, { hello: { ...hello, user: writer.id } })).refused).toBeNull();
-    expect((await open(owner, { hello: { v: SCRIPT_FORMAT - 1, edition: project.edition } })).refused).toBe('update-required');
-    expect((await open(owner, { hello: { v: SCRIPT_FORMAT, edition: crypto.randomUUID() } })).refused).toBe('other-edition');
+    expect((await open(owner, { hello: { ...hello, v: SCRIPT_FORMAT - 1 } })).refused).toBe('update-required');
+    // A page from before pages were broken in another way would show other page numbers than everybody else.
+    expect((await open(owner, { hello: { ...hello, rules: undefined } })).refused).toBe('update-required');
+    expect((await open(owner, { hello: { v: SCRIPT_FORMAT, rules: PAGE_RULES, edition: crypto.randomUUID() } })).refused).toBe('other-edition');
   });
 
   it('pages of other sites do not get a connection, although the browser sends the cookie along', async () => {

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { FEATURE_PROFILE } from '../src/format/feature';
-import { columnChars, linesPerPage, shownText, typedOffsets } from '../src/format/elements';
+import { columnChars, ELEMENT_TYPES, linesPerPage, shownText, typedOffsets } from '../src/format/elements';
 import { contdCue, paginate, type PageEntry, type ScriptBlock } from '../src/format/pagination';
 import { sentenceEnds } from '../src/format/sentences';
+import { sheets } from '../src/format/sheets';
 
 // One blank line above headings, to count with.
 const P = { ...FEATURE_PROFILE, elements: { ...FEATURE_PROFILE.elements, sceneHeading: { ...FEATURE_PROFILE.elements.sceneHeading, blankLinesBefore: 1 } } };
@@ -257,5 +258,18 @@ describe('the end of a sentence', () => {
     expect(parts('Mr. Smith and Dr. No met J. R. Ewing at St. Mary’s. So am I. “What?” he asks. Pay 3.50 at 9.30. “Wait...” what?')).toEqual([
       'Mr. Smith and Dr. No met J. R. Ewing at St. Mary’s. ', 'So am I. ', '“What?” he asks. ', 'Pay 3.50 at 9.30. ', '“Wait...” what?',
     ]);
+  });
+});
+
+describe('files made to hurt', () => {
+  it('a line of 200,000 signs, of whatever kind, is laid out at once', () => {
+    for (const type of ELEMENT_TYPES) {
+      for (const sign of [' ', 'a', 'a ', '(', 'A (', '. ', '-', 'é', '😀']) {
+        const text = `X${sign.repeat(200_000 / sign.length)}X`;
+        const started = performance.now();
+        sheets([{ element: 'character', runs: [{ text: 'ADA' }] }, { element: type, runs: [{ text }] }, { element: 'dialogue', runs: [{ text }] }], P, { title: text });
+        expect(performance.now() - started, `${type}: ${JSON.stringify(sign)}`).toBeLessThan(1_000);
+      }
+    }
   });
 });

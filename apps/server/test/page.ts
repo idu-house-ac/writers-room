@@ -2,7 +2,7 @@
 import WebSocket from 'ws';
 import * as Y from 'yjs';
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
-import type { LiveMark, LiveMessage, ProjectDetail } from '@writers-room/shared';
+import { PAGE_RULES, type LiveMark, type LiveMessage, type ProjectDetail } from '@writers-room/shared';
 import { idAt, idToText, newLineId, Pen, runsText, SCRIPT_FORMAT, ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
 import { loadScript } from '../src/docs';
 import { until, type TestContext } from './helpers';
@@ -42,7 +42,7 @@ export class Page {
       websocketProvider: this.socket,
       name: name ?? project.id,
       document: this.doc,
-      token: typeof hello === 'string' ? hello : JSON.stringify(hello ?? { v: SCRIPT_FORMAT, edition: project.edition }),
+      token: typeof hello === 'string' ? hello : JSON.stringify(hello ?? { v: SCRIPT_FORMAT, rules: PAGE_RULES, edition: project.edition }),
       onAuthenticationFailed: ({ reason }) => void (this.refused = reason),
       onSynced: () => void this.synced++,
       onStateless: ({ payload }) => void this.messages.push(JSON.parse(payload) as LiveMessage),

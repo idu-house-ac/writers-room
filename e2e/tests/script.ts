@@ -71,10 +71,18 @@ export class ScriptPage {
 
   /** The line that begins with these words. */
   async line(words: string): Promise<Locator> {
-    const find = async () => (await this.read()).findIndex((line) => line.slice(line.indexOf(': ') + 2).startsWith(words));
-    await expect.poll(find, `a line that begins with "${words}"`).toBeGreaterThanOrEqual(0);
-    // By its number, because lines above can come and go.
-    return this.paper.locator(`[data-id="${await this.lines.nth(await find()).getAttribute('data-id')}"]`);
+    let id: string | null = null;
+    // Text and id in one look, because lines above can come and go between two.
+    const find = async () => (id = await this.lines.evaluateAll((lines, words) => {
+      const line = lines.find((line) => {
+        const copy = line.cloneNode(true) as HTMLElement;
+        copy.querySelectorAll('.ProseMirror-widget').forEach((widget) => widget.remove());
+        return copy.textContent!.startsWith(words);
+      });
+      return line?.getAttribute('data-id') ?? null;
+    }, words));
+    await expect.poll(find, `a line that begins with "${words}"`).not.toBeNull();
+    return this.paper.locator(`[data-id="${id}"]`);
   }
 
   /** Clicks behind the last letter of a line, or in front of the first one. */

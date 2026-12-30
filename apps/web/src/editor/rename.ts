@@ -12,7 +12,7 @@ export interface NameInCue {
 
 /** A place where the name stands outside the cues of this person. */
 export interface Mention extends NameInCue {
-  /** The line and the number of the place in it. So a tick stays at its place while a colleague writes in other lines. */
+  /** The permanent number of its first letter. So a tick stays at its place, whatever a colleague writes meanwhile. */
   id: string;
   row: number;
   /** The name and what is around it, as the page shows it. */
@@ -59,8 +59,11 @@ const isSmall = (text: string) => {
 /** Everything around the name is in capitals too, so its own say nothing. */
 const isLoud = (around: string) => /\p{L}/u.test(around) && around === around.toUpperCase();
 
+/** The permanent number of the letter that stands here in this document. */
+export type LetterAt = (doc: PmNode, pos: number) => string | null;
+
 /** Where the name of this person stands in the script. `name` is in capitals, as `extractCharacters` tells it. */
-export function usesOf(doc: PmNode, name: string, profile: FormatProfile): NameUses {
+export function usesOf(doc: PmNode, name: string, profile: FormatProfile, letterAt: LetterAt = () => null): NameUses {
   const { blocks, positions, nodes } = docBlocks(doc);
   const uses: NameUses = { cues: [], mentions: [] };
   /** The name in the ways it was typed, because STRASSE can be Straße too. */
@@ -107,10 +110,11 @@ export function usesOf(doc: PmNode, name: string, profile: FormatProfile): NameU
     const isOfOther = longer.some(({ other, at: begins }) => typed.startsWith(other, at - begins) && at >= begins && isWhole(typed, at - begins, at - begins + other.length));
     const number = count.get(row) ?? 0;
     count.set(row, number + 1);
+    const from = positions[row]! + 1 + at;
     uses.mentions.push({
-      id: `${lineId(nodes[row]!)}:${number}`,
+      id: letterAt(doc, from) ?? `${lineId(nodes[row]!)}:${number}`,
       row,
-      from: positions[row]! + 1 + at,
+      from,
       to: positions[row]! + 1 + to,
       text: shown(text.slice(at, to)),
       before: shown(at > AROUND ? `…${text.slice(at - AROUND, at).replace(/^\S*\s/, '')}` : text.slice(0, at)),

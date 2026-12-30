@@ -145,7 +145,7 @@ export function EditorScreen(props: {
         ...baseExtensions,
         ScreenplayKit.configure({ profile, undo: script.undo, leaving, onMixed: () => tell.current(MIXED) }),
         SmartType.configure({ step: () => script.undo.pause() }),
-        EditorPlugins.configure({ profile, mode: 'page', binding: script.binding, undo: script.undo, presence: script.presence }),
+        EditorPlugins.configure({ profile, mode: 'page', binding: script.binding, undo: script.undo, leaving, presence: script.presence }),
       ],
       editable: canEdit,
       autofocus: false,
@@ -190,7 +190,7 @@ export function EditorScreen(props: {
       if (message.type !== 'restore') return;
       const { before } = message;
       hasGoneBack = true;
-      stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => goBackTo(project.id, before) } : undefined);
+      stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => (script.binding.letGo(), goBackTo(project.id, before)) } : undefined);
       // Later it would take back what somebody has written since. The copy stays in History.
       forget?.();
       forget = before ? onceChanged(script.script, withoutButton) : undefined;

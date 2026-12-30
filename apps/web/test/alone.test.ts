@@ -47,6 +47,8 @@ const FOUND: [what: string, ...steps: Step[]][] = [
   ['pasted twice into lines that were pasted themselves', ['element', 3, 'dialogue'], ['cut', 2, 0, 5, 3], ['paste', 0, 4], ['paste', 3, 1], ['paste', 1, 0]],
   ['lines cut, what was around them typed over, and pasted', ['cut', 2, 0, 4, 5], ['over', 1, 3, 3, 1, 'X'], ['over', 0, 2, 1, 6, 'Y'], ['paste', 0, 1]],
   ['a joined line cut into, and that pasted over the rest of it', ['erase', 3, 1, 5, 0], ['cut', 1, 4, 3, 2], ['pasteOver', 0, 2, 1, 6]],
+  ['the whole script cut, and pasted behind a new word', ['cut', 0, 0, 6, 3], ['type', 0, 0, '<1>'], ['paste', 0, 3]],
+  ['the same with an empty line in it, and pasted where the word was', ['cut', 2, 0, 2, 3], ['cut', 0, 0, 6, 3], ['type', 0, 0, '<1>'], ['erase', 0, 0, 0, 3], ['paste', 0, 0]],
 ];
 
 it.each(FOUND)('%s', (_what, ...steps) => {

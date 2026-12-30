@@ -603,7 +603,7 @@ export class LiveScripts {
    * Make a script read like one of its versions again. For everybody who is in it that is an ordinary
    * edit. How it read until then becomes a version of its own.
    */
-  async restore(projectId: string, by: UserSummary, { detail: { id }, lines }: Version): Promise<void> {
+  async restore(projectId: string, by: UserSummary, { detail, lines }: Version): Promise<void> {
     const direct = await this.server.openDirectConnection(projectId, { user: by } as Seat);
     try {
       const room = this.rooms.get(direct.document!)!;
@@ -623,8 +623,13 @@ export class LiveScripts {
       await this.alone(room, () => this.write(room));
       await this.lookAfterComments(room);
       document.flush();
-      // Asked for again: the copy from before can be one from the same minute.
-      const version = await snapshotSummary(this.db, id);
+      // Asked for again: the copy from before can be one from the same minute. By now the script has changed, so everybody
+      // has to hear of it in any case.
+      const { blocks: _, ...known } = detail;
+      const version = await snapshotSummary(this.db, known.id).catch((error: unknown) => {
+        this.opts.log(`The version that project ${projectId} went back to could not be looked up again`, error);
+        return known;
+      });
       for (const page of document.getConnections() as Page[]) {
         const { user, role } = page.context;
         const mine = user.id === by.id && can(role, 'restore_version');

@@ -1,5 +1,5 @@
 import { BEN } from './people';
-import { SCRIPT, expect, test } from './script';
+import { SCRIPT, expect, test, withLines } from './script';
 
 test('an earlier version can be brought back, and what was there before it as well', async ({ room }) => {
   const { olive, ben } = await room();
@@ -21,6 +21,30 @@ test('an earlier version can be brought back, and what was there before it as we
   await Promise.all([olive.reads(SCRIPT), ben.reads(SCRIPT)]);
   await history.locator('.version', { hasText: 'Before' }).first().getByRole('button', { name: 'Restore' }).click();
   await Promise.all([olive.reads(changed), ben.reads(changed)]);
+});
+
+test('a line that somebody typed right before going back goes as well, and that of a colleague who is typing stays', async ({ room }) => {
+  const { olive, ben } = await room();
+  olive.page.on('dialog', (dialog) => dialog.accept());
+  await olive.page.getByRole('button', { name: 'History' }).click();
+  const history = olive.page.getByLabel('Version history');
+  await history.getByRole('button', { name: 'Name the current version' }).click();
+  await history.getByLabel('Draft name').fill('First draft');
+  await history.getByRole('button', { name: 'Save' }).click();
+  const restore = history.locator('.version', { hasText: 'First draft' }).getByRole('button', { name: 'Restore' });
+  await expect(restore).toBeVisible();
+
+  await ben.click('Rain. Tomas drags');
+  await ben.page.keyboard.press('Enter');
+  const typing = ben.type('Somebody walks to the window and looks out for him, but the street is empty.');
+  await olive.click('Unpacked boxes');
+  await olive.page.keyboard.press('Enter');
+  await olive.type('It goes.');
+  await ben.shows('It goes.');
+  await restore.click();
+  await typing;
+  const expected = withLines(SCRIPT, 'action: Rain.', 'action: Somebody walks to the window and looks out for him, but the street is empty.');
+  await Promise.all([olive.reads(expected), ben.reads(expected)]);
 });
 
 test('a scene that was cut before somebody goes back to a draft can still be pasted, with everything that was in it', async ({ room }) => {

@@ -1,7 +1,8 @@
 import { Extension } from '@tiptap/core';
-import { Plugin, TextSelection, type Command, type Transaction } from '@tiptap/pm/state';
+import { Plugin, type Command, type Transaction } from '@tiptap/pm/state';
 import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-room/shared';
-import { backspaceAtTop, backspaceInBrackets, enterCommand, sameElementCommand, readsLikeTransition, setElement, tabCommand, tabWayPlugin, transitionAbove } from './commands';
+import { cameByItself, takeBack } from './byItself';
+import { backspaceAtTop, backspaceInBrackets, enterAfterSuggestion, enterCommand, hasCorrectedName, sameElementCommand, readsLikeTransition, setElement, tabCommand, tabWayPlugin, transitionAbove } from './commands';
 import { Leaving } from './leaving';
 import type { ScriptUndo } from './sync/undo';
 
@@ -55,15 +56,11 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
     /** "Cut to:" becomes a transition when it is finished. Undo takes back only that, and not the new line. */
     const enter = () => {
       const line = readsLikeTransition(editor.state);
-      const isDone = run(enterCommand(profile))();
-      if (line) run(transitionAbove(line))();
+      const isDone = run((hasCorrectedName(editor.state) ? enterAfterSuggestion : enterCommand)(profile))();
+      if (line && run(transitionAbove(line))()) cameByItself(editor.view, undo);
       return isDone;
     };
-    /** Take back what the last letter has set off by itself (see smartType.ts). The caret goes behind that letter again. */
-    const takeBack = () => {
-      const last = editor.state.plugins.find(({ spec }) => spec.isInputRules as unknown)?.getState(editor.state) as { to: number } | null | undefined;
-      return Boolean(last) && editor.chain().undoInputRule().command(({ tr }) => Boolean(tr.setSelection(TextSelection.create(tr.doc, last!.to)))).run();
-    };
+    const backspace = () => takeBack(editor.view, undo) || run(backspaceInBrackets())() || run(backspaceAtTop())();
     const back = () => (editor.isEditable && undo.undo(editor.state), true);
     const again = () => (editor.isEditable && undo.redo(editor.state), true);
     const shortcuts: Record<string, () => boolean> = {
@@ -71,7 +68,11 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
       'Shift-Enter': run(sameElementCommand(profile)),
       Tab: tab(1),
       'Shift-Tab': tab(-1),
-      Backspace: () => takeBack() || run(backspaceInBrackets())() || run(backspaceAtTop())(),
+      Backspace: backspace,
+      // The last two take out a whole word, which would be one of the brackets.
+      'Shift-Backspace': backspace,
+      'Mod-Backspace': backspace,
+      'Alt-Backspace': backspace,
       'Mod-z': back,
       'Shift-Mod-z': again,
       'Mod-y': again,
@@ -80,6 +81,10 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
       shortcuts[`Mod-${i + 1}`] = () => editor.commands.setElement(type);
     });
     return shortcuts;
+  },
+  onTransaction({ transaction }) {
+    // See smartType.ts.
+    if (transaction.getMeta('inputRule')) cameByItself(this.editor.view, this.options.undo);
   },
   addProseMirrorPlugins() {
     const { undo, leaving } = this.options;

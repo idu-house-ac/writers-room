@@ -189,6 +189,23 @@ describe('the version history', () => {
     ctx.complaints.length = 0;
   });
 
+  it('tells everybody that it has gone back, also when it cannot look up the version again afterwards', async () => {
+    const [a, b] = [await openPage(ctx, owner.cookie, project), await openPage(ctx, writer.cookie, project)];
+    b.add('It goes when Olive goes back.');
+    await b.stored(1);
+    let repair = () => {};
+    afterQuery(ctx, /insert into snapshots/, async () => void (repair = refuseQueries(ctx, /from snapshots s .* where s\.id = \$1/s)));
+    expect((await post(owner, `/${draft.id}/restore`)).statusCode).toBe(200);
+    repair();
+    expect(ctx.complaints).toEqual([expect.stringContaining('could not be looked up again')]);
+    ctx.complaints.length = 0;
+    const { blocks: _, ...summary } = await version(draft.id);
+    await until('both have the draft', () => a.reads === b.reads && !a.reads.includes('It goes'));
+    expect(b.heard('restore')).toEqual([{ type: 'restore', by: 'Olive', version: summary }]);
+    expect(a.heard('restore')).toHaveLength(1);
+    await leave(a, b);
+  });
+
   it('nor when that is so for words that somebody wrote in the meantime', async () => {
     const page = await openPage(ctx, writer.cookie, project);
     let repair = () => {};

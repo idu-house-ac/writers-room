@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AllSelection, type Command } from '@tiptap/pm/state';
 import { FEATURE_PROFILE } from '@writers-room/shared';
 import { setElement, tabCommand } from '../src/editor/commands';
+import { usesOf, type LetterAt } from '../src/editor/rename';
 import * as Y from 'yjs';
 import { ScriptDoc, type ScriptLine } from '@writers-room/shared/script';
 import { L, Room, schema, type Person } from './room';
@@ -939,6 +940,84 @@ describe('dragging text with the mouse', () => {
     const { from, to } = ann.state.selection;
     expect(ann.state.doc.textBetween(from, to)).toBe('sings');
   });
+});
+
+describe('lines that are selected to the end while a colleague goes on writing there', () => {
+  const start = () => {
+    const room = new Room([L('1', 'INT. BAR', 'sceneHeading'), L('2', 'Ann sings.'), L('3', 'Ben claps.'), L('4', 'INT. HALL', 'sceneHeading'), L('5', 'It rains.')]);
+    const [ann, ben] = [room.join('Ann', 5), room.join('Ben', 9)];
+    ann.goTo(0, 0, 2, 10);
+    ben.goTo(2, 10);
+    ben.type(' Loud');
+    room.settle();
+    return { room, ann, ben };
+  };
+
+  it('are cut and pasted with all of it', () => {
+    const { room, ann, ben } = start();
+    const copied = ann.cutSelected();
+    expect(copied.whole).toBe(true);
+    ann.goTo(ann.lines.length - 1, 9);
+    ann.insert(copied);
+    ben.type('er and');
+    room.settle();
+    ben.type(' louder.');
+    room.settle();
+    expect(room.text).toBe('INT. HALL / It rains. / INT. BAR / Ann sings. / Ben claps. Louder and louder.');
+    expect(ben.lines).toEqual(ann.lines);
+  });
+
+  it('are copied as lines, and dragged with all of it', () => {
+    const { room, ann, ben } = start();
+    expect(ann.copy().whole).toBe(true);
+    ann.drop(4, 0);
+    room.settle();
+    ben.type('ly.');
+    room.settle();
+    expect(room.text).toBe('INT. HALL / INT. BAR / Ann sings. / Ben claps. Loudly. / It rains.');
+  });
+
+  it('but only what is selected goes from a single line, or when somebody has stopped in the middle of one', () => {
+    const { room, ann } = start();
+    ann.goTo(2, 0, 2, 4);
+    ann.cutSelected();
+    ann.goTo(0, 0, 1, 4);
+    ann.cutSelected();
+    room.settle();
+    expect(room.text).toBe('sings. / claps. Loud / INT. HALL / It rains.');
+  });
+});
+
+it('a version that this person goes back to themselves also takes out the line that they typed a moment ago', () => {
+  const { room, ann, ben } = two(['1', 'one'], ['2', 'two']);
+  const before = ann.script.read();
+  for (const [p, row, text] of [[ann, 0, 'Ann’s'], [ben, 2, 'Ben’s']] as const) {
+    p.goTo(row, 3);
+    p.enter();
+    p.type(text);
+    room.settle();
+  }
+  expect(room.text).toBe('one / Ann’s / two / Ben’s');
+  ann.binding.letGo();
+  room.goBack(before);
+  room.settle();
+  // What a colleague is typing at that moment is kept.
+  expect(room.text).toBe('one / two / Ben’s');
+  expect(ben.lines).toEqual(ann.lines);
+});
+
+it('a place that somebody has ticked stays the same place when a colleague writes the name in front of it', () => {
+  const { room, ann, ben } = two(['1', 'TOM', 'character'], ['2', 'Then Tom sits, and Tom waits.']);
+  const letterAt: LetterAt = (doc, pos) => ann.binding.point(doc, pos).right?.join(':') ?? null;
+  const places = () => usesOf(ann.state.doc, 'TOM', FEATURE_PROFILE, letterAt).mentions.map(({ id, before }) => [before, id]);
+  const [first, second] = places().map(([, id]) => id);
+  ben.goTo(1, 0);
+  ben.type('Tom! ');
+  room.settle();
+  expect(places().slice(1)).toEqual([
+    ['Tom! Then ', first],
+    ['Tom! Then Tom sits, and ', second],
+  ]);
 });
 
 describe('what this person does to a line that a colleague is writing in', () => {

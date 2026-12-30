@@ -62,6 +62,54 @@ test('a heading is written to its end with suggestions, also without the dots', 
   await ben.reads([...SCRIPT, 'sceneHeading: int. LAUNDROMAT - NIGHT', 'action: Steam.']);
 });
 
+test('a scene and an answer that are written between older lines leave those as they are', async ({ room }) => {
+  const { olive, ben } = await room();
+  const { keyboard } = olive.page;
+  await olive.click('Twelve machines');
+  await keyboard.press('Enter');
+  await olive.type('int. laundromat - n');
+  await expect(picked(olive)).toHaveText('NIGHT');
+  await keyboard.press('Enter');
+  await olive.type('Later.');
+  await keyboard.press('Enter');
+  await keyboard.press('Tab');
+  await olive.type('wil');
+  await expect(picked(olive)).toHaveText('WILL');
+  await keyboard.press('Enter');
+  await olive.type('Hello?');
+  const scene = ['sceneHeading: int. laundromat - NIGHT', 'action: Later.', 'character: WILL', 'dialogue: Hello?'];
+  const longer = withLines(SCRIPT, 'action: Twelve', ...scene);
+  await ben.reads(longer);
+
+  // An older name that is changed: Enter goes to what that person says.
+  await olive.click('TOMAS (V.O.)');
+  for (let i = 0; i < 'TOMAS (V.O.)'.length; i++) await keyboard.press('Backspace');
+  await olive.type('nadia');
+  await keyboard.press('Enter');
+  await olive.type('So. ');
+  const changed: Record<string, string> = { 'character: TOMAS (V.O.)': 'character: nadia', 'dialogue: Every business has a moment when it becomes a family.': 'dialogue: So. Every business has a moment when it becomes a family.' };
+  await ben.reads(longer.map((line) => changed[line] ?? line));
+});
+
+test('Backspace brings back what was typed in place of a suggestion, also while a colleague writes', async ({ room }) => {
+  const { olive, ben } = await room();
+  const { keyboard } = olive.page;
+  await newCue(olive);
+  await olive.type('tom');
+  await expect(picked(olive)).toHaveText('TOMAS');
+  await keyboard.press('Enter');
+  await ben.click('Rain. Tomas drags');
+  await ben.type(' And another.');
+  await olive.shows('And another.');
+  expect((await olive.read()).slice(-2)).toEqual(['character: TOMAS', 'dialogue: ']);
+  await keyboard.press('Backspace');
+  await expect.poll(async () => (await ben.read()).slice(-1)).toEqual(['character: tom']);
+  await olive.type('my');
+  await keyboard.press('Enter');
+  await olive.type('Me.');
+  await expect.poll(async () => (await ben.read()).slice(-2)).toEqual(['character: tommy', 'dialogue: Me.']);
+});
+
 test('the whole list of suggestions can be seen at the end of a long script, and a colleague does not change the choice', async ({ room }) => {
   const { olive, ben } = await room({ script: LONG });
   await newCue(olive);
@@ -307,6 +355,14 @@ test('the script can be left and passed through without a mouse', async ({ room 
   await keyboard.press('ArrowLeft');
   await keyboard.press('Tab');
   await expect(olive.paper).toBeFocused();
+
+  // Also behind a name, where Esc has no list to close.
+  await olive.click('WILL');
+  await olive.type(' SMITH');
+  await expect(list(olive)).toHaveCount(0);
+  await keyboard.press('Escape');
+  await keyboard.press('Tab');
+  await expect(olive.paper).not.toBeFocused();
 });
 
 test('Save, and the comment key of a Mac', async ({ room }) => {

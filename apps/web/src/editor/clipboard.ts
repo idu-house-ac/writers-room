@@ -224,11 +224,14 @@ export function clipboardPlugin(profile: FormatProfile, step: () => void): Plugi
       if (!cut?.leaves || state.selection.$from.parent.content.size) return null;
       const { tr } = state;
       const gap = closeGap(tr);
-      return tr.setMeta(cutKey, { ...cut, gap, pos: tr.selection.from, leaves: false });
+      // When the whole script was cut, there is no place between two lines to go back to. Anything can be written there first.
+      return tr.setMeta(cutKey, gap === null ? null : { ...cut, gap, pos: tr.selection.from, leaves: false });
     },
     props: {
-      transformCopied(slice, { state: { selection } }) {
-        whole = isWhole(slice, selection);
+      transformCopied(slice, { state }) {
+        const { selection } = state;
+        // Also when a colleague is writing on behind the last line. What is cut takes that along (see `toEnd` in binding.ts).
+        whole = isWhole(slice, selection) || (selection.$from.parentOffset === 0 && wasAtEnd(state));
         return slice;
       },
       clipboardTextSerializer: (slice) => plainText(slice, profile),

@@ -191,8 +191,9 @@ export class Person {
   /** Copy what is selected; the result can be given to `insert`. */
   copy(): Copied {
     this.binding.clip(this.state);
-    const slice = this.state.selection.content();
-    return { slice, whole: isWhole(slice, this.state.selection) };
+    const { selection } = this.state;
+    const slice = selection.content();
+    return { slice, whole: isWhole(slice, selection) || (selection.$from.parentOffset === 0 && this.binding.wasAtEnd(this.state)) };
   }
 
   /** Put copied text in place of what is selected. */
@@ -202,6 +203,7 @@ export class Person {
 
   /** Cut what is selected, as a browser does it. */
   cutSelected(): Copied {
+    this.binding.toEnd(this.view);
     const copied = this.copy();
     this.view.dispatch(this.state.tr.deleteSelection().setMeta('uiEvent', 'cut'));
     return copied;
@@ -218,6 +220,7 @@ export class Person {
 
   /** Drag what is selected with the mouse and drop it somewhere else. */
   drop(row: number, offset: number): void {
+    this.binding.toEnd(this.view);
     this.binding.clip(this.state);
     moveSelected(this.view, this.lines[row]!.pos + 1 + offset, FEATURE_PROFILE);
   }

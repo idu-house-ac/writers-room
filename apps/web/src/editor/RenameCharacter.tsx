@@ -4,7 +4,8 @@ import { columnChars, extractCharacters, type FormatProfile } from '@writers-roo
 import { Dialog } from '../components/Dialog';
 import { docBlocks } from './blocks';
 import { goIntoScript } from './place';
-import { newName, renameCharacter, usesOf, type Mention } from './rename';
+import { newName, renameCharacter, usesOf, type LetterAt, type Mention } from './rename';
+import { bindingOf } from './sync/binding';
 import type { ScriptUndo } from './sync/undo';
 
 const places = (n: number) => `${n} ${n === 1 ? 'place' : 'places'}`;
@@ -28,7 +29,8 @@ export function RenameCharacter(props: {
   const field = useId();
 
   const { doc } = editor.state;
-  const { cues, mentions } = useMemo(() => usesOf(doc, name, profile), [doc, name, profile]);
+  const letterAt = useCallback<LetterAt>((of, pos) => bindingOf(editor.state)?.point(of, pos).right?.join(':') ?? null, [editor]);
+  const { cues, mentions } = useMemo(() => usesOf(doc, name, profile, letterAt), [doc, name, profile, letterAt]);
   const isTicked = ({ id, ticked }: Mention) => picks.places.get(id) ?? (!picks.none && ticked);
   const onTick = useCallback((id: string, ticked: boolean) => setPicks((p) => ({ ...p, places: new Map(p.places).set(id, ticked) })), []);
 
@@ -40,7 +42,7 @@ export function RenameCharacter(props: {
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     // A colleague may have written since this was drawn.
-    const now = usesOf(editor.state.doc, name, profile);
+    const now = usesOf(editor.state.doc, name, profile, letterAt);
     if (!isNew || !now.cues.length) return;
     const changing = [...now.cues, ...now.mentions.filter(isTicked)];
     undo.pause();

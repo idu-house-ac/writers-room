@@ -443,3 +443,27 @@ test('lines that are dragged with the mouse take along what a colleague is writi
   const expected = withLines(without, 'sceneHeading: INT. NADIA', 'action: Rain. Tomas drags a chair under the awning. It is a good chair, he thinks.');
   await Promise.all([olive.reads(expected), ben.reads(expected)]);
 });
+
+test('a scene that is cut while a colleague goes on writing at its end comes back in one piece', async ({ room }) => {
+  const { olive, ben } = await room();
+  const { keyboard } = olive.page;
+  const more = ' Or a family has a moment when it becomes a business, and nobody can say which is worse.';
+  await ben.click('Every business');
+  const typing = ben.type(more);
+  await olive.shows('Or a');
+  await olive.click('EXT. LAUNDROMAT', 'start');
+  await keyboard.down('Shift');
+  await olive.click('Every business');
+  await keyboard.up('Shift');
+  // More of it arrives behind what is selected.
+  const so = (await olive.read())[9]!.length;
+  await expect.poll(async () => (await olive.read())[9]!.length).toBeGreaterThan(so + 5);
+  await keyboard.press('ControlOrMeta+x');
+  await expect(olive.scenes).toHaveCount(2);
+  await olive.click('You will have to read');
+  await keyboard.press('ControlOrMeta+v');
+  await typing;
+  const scene = SCRIPT.slice(6, 10);
+  const expected = [...SCRIPT.slice(0, 6), ...SCRIPT.slice(10), ...scene.slice(0, 3), scene[3]! + more];
+  await Promise.all([olive.reads(expected), ben.reads(expected)]);
+});

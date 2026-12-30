@@ -7,6 +7,7 @@ import { listOf } from '../components/sharing';
 import { docBlocks } from '../editor/blocks';
 import { pagesText } from '../lib/pages';
 import { clockOf, dayOf } from '../lib/time';
+import { bindingOf } from '../editor/sync/binding';
 import { goBackTo } from './goBack';
 import { snapshotLabel, snapshotName, snapshotTitle } from './names';
 import { VersionDialog } from './VersionDialog';
@@ -125,6 +126,7 @@ function Panel(props: Props) {
       if (!confirm(`Restore ${snapshotLabel(s)}? Everybody in the project gets this version. What is in the script now stays in History, under \u201cBefore restore\u201d.`)) return;
       setDialog(null);
       if (byMouse) editor?.view.focus();
+      if (editor) bindingOf(editor.state)?.letGo();
       await goBackTo(project.id, s.id);
       await load();
     });

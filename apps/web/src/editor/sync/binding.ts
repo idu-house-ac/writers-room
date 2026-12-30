@@ -240,6 +240,11 @@ export class ScriptBinding {
     return linesOf([...this.moves].filter((move) => !moves.has(move)), this.script.layout());
   }
 
+  /** This person asks for another version of the script themselves. What they have typed last is not kept from that. */
+  letGo(): void {
+    this.lastTyped = -Infinity;
+  }
+
   private isTyping(): boolean {
     return this.now() - this.lastTyped <= TYPING_MS;
   }
@@ -440,6 +445,17 @@ export class ScriptBinding {
   private written(): Map<number, number> {
     const { store } = this.script.doc;
     return new Map([...store.clients.keys()].map((client) => [client, Y.getState(store, client)]));
+  }
+
+  /**
+   * Call this before several lines are cut that were selected from beginning to end. What a colleague has written on
+   * behind the last one since goes along, or the line would be torn apart in the middle of a sentence.
+   */
+  toEnd(view: Pick<Host, 'state' | 'dispatch'>): void {
+    const { state } = view;
+    const { $from, $to, anchor, head } = state.selection;
+    if ($from.index(0) === $to.index(0) || $from.parentOffset > 0 || isAtEnd($to) || !this.wasAtEnd(state)) return;
+    view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, anchor < head ? anchor : $to.end(), anchor < head ? $to.end() : head)));
   }
 
   /** Call this when somebody cuts or copies what is selected, or drops it somewhere else. */
@@ -814,8 +830,10 @@ const isAtEnd = ($pos: ResolvedPos) => $pos.parentOffset === $pos.parent.content
 /** Which line the caret is in, or what is selected ends in, and how much of it is behind that. */
 const restOf = ({ selection: { $to } }: EditorState) => `${$to.parent.attrs.id} ${$to.parent.content.size - $to.parentOffset}`;
 
+export const bindingOf = (state: EditorState) => syncKey.get(state)?.spec.binding as ScriptBinding | undefined;
+
 /** Whether only colleagues have written behind the caret since it was at the end of its line. */
-export const wasAtEnd = (state: EditorState): boolean => Boolean((syncKey.get(state)?.spec.binding as ScriptBinding | undefined)?.wasAtEnd(state));
+export const wasAtEnd = (state: EditorState): boolean => Boolean(bindingOf(state)?.wasAtEnd(state));
 
 /** Ties a binding to an editor. */
 export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
@@ -837,9 +855,13 @@ export function scriptSyncPlugin(binding: ScriptBinding): Plugin<SyncState> {
     props: {
       handleDOMEvents: {
         copy: (view) => (binding.clip(view.state), false),
-        cut: (view) => (binding.clip(view.state), false),
+        cut: (view) => (binding.toEnd(view), binding.clip(view.state), false),
         // What is dragged from one place to another is cut and pasted right now (see clipboard.ts).
-        drop: (view) => (view.dragging && binding.clip(view.state), false),
+        drop: (view) => {
+          if (view.dragging?.move) binding.toEnd(view);
+          if (view.dragging) binding.clip(view.state);
+          return false;
+        },
         // The editor says nothing about a click, or a key, that leaves the caret where it is.
         mousedown: ({ state }) => (binding.stay(state, true), false),
         keydown: ({ state }, { key }) => (/^(Arrow|Home$|End$|Page)/.test(key) && binding.stay(state), false),

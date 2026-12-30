@@ -169,21 +169,102 @@ function withoutSelected({ tr }: EditorState): { tr: Transaction; block: BlockIn
   return { tr, block: blockAt(tr.selection.$from) };
 }
 
-/** Enter after a suggestion. When an older cue or heading is corrected, what follows stands below it already, and one goes on there. */
+/** Where somebody is writing. */
+interface Writing {
+  /** The line with the caret. */
+  line: string | null;
+  /**
+   * The lines that this person has begun since they last put the caret anywhere. What stands below them has nothing to
+   * do with them: it was there before. A line that is only emptied while it is corrected is not one of these.
+   */
+  begun: ReadonlySet<string | null>;
+  /** They have changed the words of the line since the caret came into it. */
+  isChanged: boolean;
+}
+
+const writingKey = new PluginKey<Writing>('writing');
+
+/** What somebody adds to a speech belongs to it. */
+const isSpeech = (line: PmNode) => elementOf(line) === 'dialogue' || elementOf(line) === 'parenthetical';
+
+/** Knows whether a line is being written for the first time, or corrected. */
+export function writingPlugin(): Plugin<Writing> {
+  const lineOf = ({ selection: { $head } }: EditorState) => ($head.depth ? $head.parent : null);
+  const arrive = (line: PmNode | null): Writing => {
+    const id = (line?.attrs.id ?? null) as string | null;
+    return { line: id, begun: new Set(line && !line.content.size ? [id] : []), isChanged: false };
+  };
+  return new Plugin<Writing>({
+    key: writingKey,
+    state: {
+      init: (_config, state) => arrive(lineOf(state)),
+      apply(tr, was, old, state) {
+        if (!tr.docChanged && !tr.selectionSet) return was;
+        const line = lineOf(state);
+        const id = (line?.attrs.id ?? null) as string | null;
+        const isSame = id === was.line;
+        // Undo goes back to lines that were begun just now, and a colleague only moves the caret to another line when this one goes.
+        if (tr.getMeta(FROM_SCRIPT)) return isSame ? was : { ...was, line: id, isChanged: false };
+        if (!tr.docChanged) return isSame ? was : arrive(line);
+        // A new line gets its id in a second step.
+        if (was.line === null && !isSame) return { ...was, line: id, begun: new Set([...was.begun].map((each) => each ?? id)) };
+        const before = lineOf(old);
+        const isAnother = !isSame || (line && before && elementOf(line) !== elementOf(before));
+        const isBegun = line && isAnother && (isSpeech(line) ? was.begun.has(was.line) : !line.content.size);
+        // Every new line has no id at first, so what is known about the last one says nothing about this one.
+        const others = isSame ? was.begun : new Set([...was.begun].filter((each) => each !== null));
+        return { line: id, begun: isBegun ? new Set([...others, id]) : others, isChanged: isSame && (was.isChanged || line?.textContent !== before?.textContent) };
+      },
+    },
+  });
+}
+
+/** Whether the line with the caret was there before, together with what stands below it. */
+const isOlder = (state: EditorState): boolean => {
+  const writing = writingKey.getState(state);
+  return !writing?.begun.has(writing.line);
+};
+
+/**
+ * Enter after a suggestion. When an older cue or heading is corrected, what follows stands below it already, and one goes on there.
+ */
 export function enterAfterSuggestion(profile: FormatProfile): Command {
   return (state, dispatch, view) => {
     const block = currentBlock(state);
-    const below = block?.atEnd ? state.doc.nodeAt(block.after) : null;
-    if (!below?.content.size || elementOf(below) !== profile.elements[block!.type].enterTo) return enterCommand(profile)(state, dispatch, view);
-    dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, block!.after + 1)).scrollIntoView());
+    const below = block?.atEnd && isOlder(state) ? state.doc.nodeAt(block.after) : null;
+    const isNext = below && (elementOf(below) === profile.elements[block!.type].enterTo || (block!.type === 'character' && isSpeech(below)));
+    if (!isNext) return enterCommand(profile)(state, dispatch, view);
+    dispatch?.(state.tr.setSelection(TextSelection.create(state.doc, block!.after + (elementOf(below) === 'parenthetical' ? 2 : 1))).scrollIntoView());
     return true;
   };
 }
 
+/** Whether Enter ends the correction of an older name. Then it is the same whether the new one was picked or typed in full. */
+export function hasCorrectedName(state: EditorState): boolean {
+  const block = state.selection.empty ? currentBlock(state) : null;
+  return block?.type === 'character' && !block.empty && Boolean(writingKey.getState(state)?.isChanged) && isOlder(state);
+}
+
 /** The speech right below a parenthetical, where one goes on after it. */
-function speechBelow(tr: Transaction, { type, after }: BlockInfo): number | null {
-  const next = type === 'parenthetical' ? tr.doc.nodeAt(after) : null;
+function speechBelow(state: EditorState, tr: Transaction, { type, after }: BlockInfo): number | null {
+  const next = type === 'parenthetical' && isOlder(state) ? tr.doc.nodeAt(after) : null;
   return next && elementOf(next) === 'dialogue' ? after + 1 : null;
+}
+
+/** A parenthetical has both its brackets when Enter or Tab leaves it, whatever became of them while it was changed. */
+function closeBrackets(tr: Transaction, block: BlockInfo): BlockInfo {
+  const { type, node, before } = block;
+  const text = node.textContent;
+  const words = text.trim();
+  if (type !== 'parenthetical' || !words || (words.startsWith('(') && words.endsWith(')'))) return block;
+  const count = (bracket: string) => words.split(bracket).length - 1;
+  const more = count('(') - count(')');
+  const start = before + 1 + text.indexOf(words);
+  if (more >= 0) tr.insertText(')', start + words.length);
+  if (more <= 0) tr.insertText('(', start);
+  tr.setMeta(PLACED, true);
+  const closed = tr.doc.nodeAt(before)!;
+  return { ...block, node: closed, after: before + closed.nodeSize };
 }
 
 /**
@@ -191,26 +272,30 @@ function speechBelow(tr: Transaction, { type, after }: BlockInfo): number | null
  *  - empty block: convert it in place (EMPTY_ENTER_TARGET), or add a new action line after an action
  *  - cursor at the end, or where that was before a colleague wrote on: new block of the element's `enterTo` type
  *  - cursor in front of the text: an empty line above; the line with the text stays what it is
- *  - cursor inside: split; the second half keeps the element type
+ *  - cursor inside: split; the second half keeps the element type. Behind the beginning of a scene heading or a transition
+ *    it is an action, as it was before somebody wrote that in front of it.
  */
 export function enterCommand(profile: FormatProfile): Command {
   return (state, dispatch) => {
     const { tr, block } = withoutSelected(state);
     if (!block) return false;
-    const below = speechBelow(tr, block);
+    const below = speechBelow(state, tr, block);
     if (isBlank(block)) {
       const target = EMPTY_ENTER_TARGET[block.type];
       if (below !== null) tr.setSelection(TextSelection.create(tr.doc, below)).delete(block.before, block.after);
       else if (target !== block.type) convertLines(tr, [{ pos: block.before }], target);
       else insertLine(tr, block.after, target);
     } else if (atLogicalEnd(block) || wasAtEnd(state)) {
-      if (below !== null) tr.setSelection(TextSelection.create(tr.doc, below));
-      else moveOn(state, tr, block, profile.elements[block.type].enterTo);
+      const closed = closeBrackets(tr, block);
+      if (below !== null) tr.setSelection(TextSelection.create(tr.doc, closed.after + 1));
+      else moveOn(state, tr, closed, profile.elements[block.type].enterTo);
     } else if (block.offset === 0) {
       // The line with the text goes on being the same one (see sync/ids.ts).
       tr.split(tr.selection.from).setNodeAttribute(block.before, 'element', LINE_ABOVE[block.type] ?? block.type);
     } else {
       tr.split(tr.selection.from);
+      const { $from } = tr.selection;
+      if (block.type === 'sceneHeading' || block.type === 'transition') tr.setNodeAttribute($from.before(1), 'element', SCENE_PREFIX.test($from.parent.textContent) ? 'sceneHeading' : 'action');
     }
     dispatch?.(tr.scrollIntoView());
     return true;
@@ -349,7 +434,7 @@ export function tabCommand(profile: FormatProfile, step: 1 | -1 = 1, onMixed?: (
       if (step < 0) return true;
       const more = type === 'sceneHeading' && block.atEnd && selection.empty ? restOfHeading(text) : null;
       if (more) tr.insertText(more);
-      else moveOn(state, tr, block, block.type === 'character' ? 'parenthetical' : profile.elements[block.type].tabTo);
+      else moveOn(state, tr, closeBrackets(tr, block), block.type === 'character' ? 'parenthetical' : profile.elements[block.type].tabTo);
     }
     dispatch?.(tr.scrollIntoView());
     return true;

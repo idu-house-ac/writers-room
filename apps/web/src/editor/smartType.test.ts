@@ -1,8 +1,20 @@
 // @vitest-environment jsdom
 // What a line becomes by itself while somebody types in it (BRIEF.md, "Smart typing").
 import { describe, expect, it } from 'vitest';
+import { TextSelection } from '@tiptap/pm/state';
 import type { ElementType } from '@writers-room/shared';
 import { page } from '../../test/editor';
+
+const SCENE: [ElementType, string][] = [
+  ['sceneHeading', 'INT. KITCHEN - NIGHT'],
+  ['action', 'A tap drips.'],
+  ['action', 'The door opens.'],
+  ['character', 'TOMAS'],
+  ['dialogue', 'Hello.'],
+  ['character', 'ANN'],
+  ['dialogue', 'You never call.'],
+  ['dialogue', 'Not once in thirty years.'],
+];
 
 const typed = async (element: ElementType, text: string) => {
   const p = await page([element, '']);
@@ -40,6 +52,19 @@ describe('a line becomes a scene heading', () => {
     expect(p.reads).toEqual(['action Ext |']);
     p.type('214 rings.');
     expect(p.reads).toEqual(['action Ext 214 rings.|']);
+  });
+
+  it.each([
+    ['INT', 'INT.'],
+    ['INT.', 'INT.'],
+  ])('one Backspace also takes back what Enter has made of "%s"', async (text, heading) => {
+    const p = await page(['action', 'x']);
+    p.press('Enter');
+    p.type(text);
+    p.press('Enter');
+    expect(p.reads[1]).toBe(`sceneHeading ${heading}|`);
+    p.press('Backspace');
+    expect(p.reads).toEqual(['action x', `action ${text}|`]);
   });
 });
 
@@ -110,6 +135,182 @@ describe('Enter behind a line that reads like a transition', () => {
     p.undo();
     expect(p.reads).toEqual(['action x', `action ${text}|`]);
   });
+  it('and so does Backspace', async () => {
+    const p = await page(['action', 'x']);
+    p.press('Enter');
+    p.type('Cut to:');
+    p.press('Enter');
+    p.press('Backspace');
+    expect(p.reads).toEqual(['action x', 'action Cut to:', 'action |']);
+  });
+});
+
+it('Backspace takes back what came by itself, also when a colleague has written in the meantime', async () => {
+  for (const [text, became] of [['CUT TO:', 'transition CUT TO:|'], ['INT. ', 'sceneHeading INT. |'], ['int ', 'sceneHeading int. |']] as const) {
+    const p = await page(['action', 'x'], ['action', '']);
+    p.type(text);
+    expect(p.reads[1]).toBe(became);
+    p.colleague(0, 'xyz');
+    expect(p.reads).toEqual(['action xyz', became]);
+    p.press('Backspace');
+    expect(p.reads).toEqual(['action xyz', `action ${text}|`]);
+  }
+});
+
+describe('what is written between lines that are there already', () => {
+  it('leaves those as they are, whether or not suggestions are taken', async () => {
+    for (const [time, name] of [['n', 'to'], ['night', 'tomas']] as const) {
+      const p = await page(...SCENE);
+      p.goTo(1, 'A tap drips.'.length);
+      p.press('Enter');
+      p.type(`int. barn - ${time}`);
+      p.press('Enter');
+      p.type('She waits.');
+      p.press('Enter');
+      p.press('Tab');
+      p.type(name);
+      p.press('Enter');
+      p.type('Hello?');
+      p.press('Enter');
+      expect(p.reads.map((line) => line.toLowerCase())).toEqual([
+        ...['sceneheading int. kitchen - night', 'action a tap drips.', 'sceneheading int. barn - night', 'action she waits.', 'character tomas', 'dialogue hello?', 'action |'],
+        ...['action the door opens.', 'character tomas', 'dialogue hello.', 'character ann', 'dialogue you never call.', 'dialogue not once in thirty years.'],
+      ]);
+    }
+  });
+
+  it('somebody interrupts a speech, and it goes on', async () => {
+    const p = await page(...SCENE);
+    p.goTo(6, 'You never call.'.length);
+    p.press('Enter');
+    p.press('Tab');
+    p.type('to');
+    p.press('Enter');
+    // Taken back and picked again: it is still a new line.
+    p.press('Backspace');
+    p.type('m');
+    p.press('Enter');
+    p.type('(beat)');
+    p.press('Enter');
+    p.type('I did!');
+    p.press('Enter');
+    p.press('Tab');
+    p.type('an');
+    p.press('Enter');
+    expect(p.reads.slice(6)).toEqual(['dialogue You never call.', 'character TOMAS', 'parenthetical (beat)', 'dialogue I did!', 'character ANN', 'dialogue |', 'dialogue Not once in thirty years.']);
+  });
+
+  it('but a parenthetical in an older speech leads back into it', async () => {
+    for (const [line, key] of [[5, 'Tab'], [5, 'Enter'], [6, 'Tab']] as const) {
+      const p = await page(...SCENE);
+      p.goTo(line, p.reads[line]!.length - p.reads[line]!.indexOf(' ') - 1);
+      p.press(key);
+      p.type('(softly)');
+      p.press('Enter');
+      expect(p.reads.slice(line + 1, line + 3)).toEqual(['parenthetical (softly)', `dialogue |${line === 5 ? 'You never call.' : 'Not once in thirty years.'}`]);
+    }
+  });
+});
+
+describe('Enter behind an older name', () => {
+  it('that was just corrected goes to the speech, also when the new one was typed in full', async () => {
+    const p = await page(...SCENE);
+    p.goTo(5, 3);
+    p.erase(3);
+    p.type('tomas');
+    p.press('Enter');
+    expect(p.reads.slice(5, 7)).toEqual(['character tomas', 'dialogue |You never call.']);
+    p.press('Enter');
+    const q = await page(['character', 'ANN'], ['parenthetical', '(softly)'], ['dialogue', 'Yes.']);
+    q.goTo(0, 3);
+    q.type('A');
+    q.press('Enter');
+    expect(q.reads).toEqual(['character ANNA', 'parenthetical (|softly)', 'dialogue Yes.']);
+  });
+  it('that nobody has changed begins a new line, and so does one that is gone', async () => {
+    const p = await page(...SCENE);
+    p.goTo(5, 3);
+    p.press('Enter');
+    expect(p.reads.slice(5, 8)).toEqual(['character ANN', 'dialogue |', 'dialogue You never call.']);
+    const q = await page(...SCENE);
+    q.goTo(5, 3);
+    q.erase(3);
+    q.press('Enter');
+    expect(q.reads.slice(5, 7)).toEqual(['action |', 'dialogue You never call.']);
+  });
+});
+
+describe('the brackets of a parenthetical', () => {
+  const BEAT: [ElementType, string][] = [['character', 'ANN'], ['parenthetical', '(beat)'], ['dialogue', 'Yes.']];
+  const select = (p: Awaited<ReturnType<typeof page>>, from: number, to: number) => {
+    p.goTo(1, from);
+    const { state } = p.view;
+    p.view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, state.selection.from, state.selection.from + to - from)));
+  };
+  it.each([
+    ['all of it', 0, 6],
+    ['the first one', 0, 5],
+    ['the last one', 1, 6],
+  ])('are there again when Enter or Tab leaves it after %s was typed over', async (_what, from, to) => {
+    for (const key of ['Enter', 'Tab']) {
+      const p = await page(...BEAT);
+      select(p, from, to);
+      p.type('quietly');
+      p.goTo(1, p.view.state.selection.$from.parent.content.size);
+      const before = p.reads;
+      p.press(key);
+      expect(p.reads).toEqual(['character ANN', 'parenthetical (quietly)', ...(key === 'Enter' ? ['dialogue |Yes.'] : ['dialogue |', 'dialogue Yes.'])]);
+      p.undo();
+      expect(p.reads).toEqual(before);
+    }
+  });
+  it('stay as they were typed when there are more of them', async () => {
+    for (const [text, then] of [['(softly) and (then)', '(softly) and (then)'], ['softly (then)', '(softly (then))']] as const) {
+      const p = await page(['parenthetical', text]);
+      p.press('Enter');
+      expect(p.reads).toEqual([`parenthetical ${then}`, 'dialogue |']);
+    }
+  });
+  it.each([{ shiftKey: true }, { ctrlKey: true }, { altKey: true }])('go together with Backspace and %o', async (more) => {
+    const p = await page(['dialogue', '']);
+    p.type('(');
+    p.colleague(0, '()');
+    p.goTo(0, 1);
+    expect(p.press('Backspace', more)).toBe(true);
+    expect(p.reads).toEqual(['dialogue |']);
+  });
+});
+
+it('what stood behind a heading or a transition that was typed in front of it is an action again after Enter', async () => {
+  const p = await page(...SCENE);
+  p.goTo(2, 0);
+  p.type('INT. cellar - day');
+  p.press('Enter');
+  expect(p.reads.slice(1, 4)).toEqual(['action A tap drips.', 'sceneHeading INT. cellar - day', 'action |The door opens.']);
+  const q = await page(...SCENE);
+  q.goTo(2, 0);
+  q.type('CUT TO:');
+  q.press('Enter');
+  expect(q.reads.slice(1, 4)).toEqual(['action A tap drips.', 'transition CUT TO:', 'action |The door opens.']);
+  const r = await page(['sceneHeading', 'INT. A - DAYEXT. B - DAY']);
+  r.goTo(0, 'INT. A - DAY'.length);
+  r.press('Enter');
+  expect(r.reads).toEqual(['sceneHeading INT. A - DAY', 'sceneHeading |EXT. B - DAY']);
+});
+
+it('Esc, then Tab leaves the script also behind a name or a heading, when there is no list that Esc closes', async () => {
+  const p = await page(...SCENE);
+  p.goTo(5, 3);
+  p.type(' SMITH');
+  p.press('Escape');
+  expect(p.leaving.get()).toBe(true);
+  expect(p.press('Tab')).toBe(false);
+  const q = await page(...SCENE, ['character', '']);
+  q.type('tom');
+  q.press('Escape');
+  expect(q.leaving.get()).toBe(false);
+  q.press('Tab');
+  expect(q.reads.slice(8)).toEqual(['character tom', 'parenthetical (|)']);
 });
 
 it('Enter in front of a heading leaves the heading the same line', async () => {
@@ -174,6 +375,31 @@ describe('Backspace right after a suggestion was taken', () => {
     // It is a name of its own now: nothing is offered until something else is typed.
     p.press('Enter');
     expect(p.reads.slice(2)).toEqual(['character Tom', 'dialogue |']);
+  });
+  it('also in an older cue or heading, and leaves what stands below it alone', async () => {
+    const p = await page(...SCENE);
+    p.goTo(5, 3);
+    p.erase(3);
+    p.type('to');
+    p.press('Enter');
+    expect(p.reads.slice(5, 7)).toEqual(['character TOMAS', 'dialogue |You never call.']);
+    p.press('Backspace');
+    expect(p.reads.slice(5, 7)).toEqual(['character to|', 'dialogue You never call.']);
+    p.goTo(0, 'INT. KITCHEN - NIGHT'.length);
+    p.erase(5);
+    p.type('da');
+    p.press('Enter');
+    expect(p.reads.slice(0, 2)).toEqual(['sceneHeading INT. KITCHEN - DAY', 'action |A tap drips.']);
+    p.press('Backspace');
+    expect(p.reads.slice(0, 2)).toEqual(['sceneHeading INT. KITCHEN - da|', 'action A tap drips.']);
+  });
+  it('also after a place, where the heading goes on in the same line', async () => {
+    const p = await page(...SCENE, ['action', '']);
+    p.type('int. kit');
+    p.press('Enter');
+    expect(p.reads.at(-1)).toBe('sceneHeading int. KITCHEN - |');
+    p.press('Backspace');
+    expect(p.reads.at(-1)).toBe('sceneHeading int. kit|');
   });
   it('and brings it only once, and not after something else was done', async () => {
     const p = await taken();

@@ -88,7 +88,7 @@ Open a project and type. The editor follows the usual screenwriting flow:
 
 **Enter and Tab**
 
-- **Enter** goes on to what usually comes next: heading → action, character → dialogue, dialogue → action. On an empty line it makes it an action line again, and an empty parenthetical becomes dialogue. In front of a heading, a name, a transition or a shot it puts an empty line above.
+- **Enter** goes on to what usually comes next: heading → action, character → dialogue, dialogue → action. On an empty line it makes it an action line again, and an empty parenthetical becomes dialogue. In front of a heading, a name, a transition or a shot it puts an empty line above. Behind a name that you have just corrected it goes to the speech below.
 - **Tab** at the end of a line goes the other way: action → character, dialogue or a name → parenthetical.
 - **Tab** on an empty line, or with the caret in front of a line, changes the element of that line. Press it again and it goes through all eight; Shift+Tab goes back. With several lines selected it changes all of them, if they are the same element.
 - **Shift+Enter** begins another line of the same element.
@@ -99,13 +99,13 @@ Open a project and type. The editor follows the usual screenwriting flow:
 
 - An action line that begins with `int`, `ext`, `int/ext` or `i/e` and a space becomes a scene heading, with or without the dots. `EST.` only in capitals.
 - `Cut to:`, `Dissolve to:` and the like become a transition, and so does any line in capitals that ends in `TO:`. `Fade out.` and `Cut to black.` do when you press Enter behind them.
-- `(` at the beginning of a dialogue line makes a parenthetical. In front of a speech that is there already it puts a new one above. The brackets are always there, once.
+- `(` at the beginning of a dialogue line makes a parenthetical. In front of a speech that is there already it puts a new one above. If a bracket is missing when you leave the line with Enter or Tab, it is put in.
 - If you did not mean it, press Backspace or Undo right away. That takes back only what happened by itself.
 - Headings, names, transitions and shots are shown in capitals, however you type them. What you typed is kept: a heading that you turn back into action reads normally again.
 
-**Suggestions** come from the script: names, places, times of day, and (V.O.), (O.S.), (CONT'D). Grey letters behind the caret show what Enter or Tab would put in. A name that is known already stays what it is, also when there is a longer one. For a new name that begins like another one ("TOM" when there is only TOMAS), press Esc first, or choose the last row, "new name". Backspace right after a suggestion was taken brings back what you typed. In a heading you stay in the line until the time of day is there.
+**Suggestions** come from the script: names, places, times of day, and (V.O.), (O.S.), (CONT'D). Grey letters behind the caret show what Enter or Tab would put in. A name that is known already stays what it is, also when there is a longer one. For a new name that begins like another one ("TOM" when there is only TOMAS), press Esc first, or choose the last row, "new name". Backspace right after a suggestion was taken brings back what you typed. After a place from the list, or with Tab behind any place, you stay in the heading and are offered the times of day; Enter behind a place that you typed yourself ends the heading.
 
-**Cutting and pasting.** Lines that are selected from beginning to end are cut and pasted as whole lines: a scene keeps its heading, a speech keeps its name, and nothing empty stays behind.
+**Cutting and pasting.** Lines that are selected from beginning to end are cut and pasted as whole lines: a scene keeps its heading, a speech keeps its name, and nothing empty stays behind. What a colleague is still writing at the end of the last line goes along.
 
 **Undo** goes back about a sentence at a time, and the window goes to what it has changed.
 

@@ -61,6 +61,10 @@ describe('what is offered', () => {
     // A name that is known stays what it is.
     ['character', 'marc', ['MARC', 'MARCUS'], 'MARC'],
     ['character', 'marcus', [], null],
+    // Also when somebody has typed a space behind it already.
+    ['character', 'marc ', ['MARC', 'MARCUS'], 'MARC'],
+    ['sceneHeading', 'int. kitchen - same ', ['SAME', 'SAME TIME'], 'SAME'],
+    ['sceneHeading', 'int. kitchen - same t', ['SAME TIME', 'SAME T'], 'SAME TIME'],
     ['character', 'Zoe', [], null],
     ['character', '', [], null],
     ['character', 'Marta (v', ['(V.O.)'], '(V.O.)'],

@@ -2,7 +2,10 @@ import { Extension } from '@tiptap/core';
 import type { FormatProfile } from '@writers-room/shared';
 import { commentMarksPlugin } from '../comments/commentMarks';
 import { autocompletePlugin } from './autocomplete';
+import { byItselfPlugin } from './byItself';
 import { clipboardPlugin } from './clipboard';
+import { writingPlugin } from './commands';
+import type { Leaving } from './leaving';
 import { paginationPlugin, type ViewMode } from './pagination';
 import { remoteCaretsPlugin, type Presence } from './presence';
 import { searchPlugin } from './search';
@@ -16,6 +19,7 @@ export interface EditorPluginOptions {
   mode: ViewMode;
   binding: ScriptBinding;
   undo: ScriptUndo;
+  leaving: Leaving;
   presence: Presence;
 }
 
@@ -28,16 +32,18 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
   name: 'editorPlugins',
   priority: 1000,
   addOptions() {
-    return { profile: undefined, mode: 'page', binding: undefined, undo: undefined, presence: undefined } as unknown as EditorPluginOptions;
+    return { profile: undefined, mode: 'page', binding: undefined, undo: undefined, leaving: undefined, presence: undefined } as unknown as EditorPluginOptions;
   },
   addProseMirrorPlugins() {
-    const { profile, mode, binding, undo, presence } = this.options;
+    const { profile, mode, binding, undo, leaving, presence } = this.options;
     const step = () => undo.pause();
     return [
       hearCaretPlugin(),
       lineIdsPlugin(binding.cutState),
       scriptSyncPlugin(binding),
-      autocompletePlugin(profile, undo),
+      byItselfPlugin(),
+      writingPlugin(),
+      autocompletePlugin(profile, undo, leaving),
       paginationPlugin(profile, mode),
       searchPlugin(profile),
       commentMarksPlugin(binding.script),

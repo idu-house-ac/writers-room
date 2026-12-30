@@ -5,7 +5,9 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/p
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { EXTENSIONS, extractCharacters, extractLocations, extractTimes, SCENE_PREFIX, type FormatProfile } from '@writers-room/shared';
 import { docBlocks } from './blocks';
+import { cameByItself } from './byItself';
 import { currentBlock, enterAfterSuggestion, tabCommand } from './commands';
+import type { Leaving } from './leaving';
 import { collaborators } from './presence';
 import { FROM_SCRIPT } from './sync/ids';
 import type { ScriptUndo } from './sync/undo';
@@ -29,8 +31,6 @@ export interface AutocompleteState {
    * that" there, whether or not there was anything to offer, so nobody has to look before pressing it.
    */
   fresh: boolean;
-  /** A suggestion was taken a moment ago and a new line begun below it: the last step, which Backspace takes back together with the one before. */
-  taken?: object;
 }
 
 export const autocompleteKey = new PluginKey<AutocompleteState>('autocomplete');
@@ -42,7 +42,9 @@ const NOTHING: AutocompleteState = { ...CLOSED, fresh: true };
 
 /** What is known that begins with these words. What is known itself comes first, and what is not known comes last, as it was typed. */
 function matching(known: readonly string[], text: string, replaceFrom: number, part: Suggestion['part']): AutocompleteState {
-  const words = text.toUpperCase();
+  const typed = text.toUpperCase();
+  // Whoever writes quickly leaves a space behind a name. It is that name all the same.
+  const words = known.includes(typed.trimEnd()) ? typed.trimEnd() : typed;
   const item = (label: string, typed: boolean): Suggestion => ({ label, replaceFrom, part, typed });
   const longer = known.filter((label) => label.startsWith(words) && label !== words).slice(0, MAX);
   if (!longer.length) return NOTHING;
@@ -107,7 +109,7 @@ function ghost(state: EditorState): DecorationSet | null {
   return DecorationSet.create(state.doc, [Decoration.node(info.before, info.after, { 'data-rest': item.label.slice(typed.length).trimEnd() })]);
 }
 
-export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo, 'pause' | 'last' | 'undo'>): Plugin<AutocompleteState> {
+export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo, 'pause' | 'last' | 'undo'>, leaving?: Leaving): Plugin<AutocompleteState> {
   /** Puts in what is picked. In a heading one goes on in the same line until the time of day is there. True when that was all. */
   const accept = (view: EditorView): boolean => {
     const { items, index } = autocompleteKey.getState(view.state)!;
@@ -122,6 +124,7 @@ export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo
     undo.pause();
     view.dispatch(tr.insertText(item.part === 'place' ? `${item.label} - ` : item.label, info.before + 1 + item.replaceFrom, view.state.selection.from).scrollIntoView());
     undo.pause();
+    cameByItself(view, undo);
     return item.part === 'prefix' || item.part === 'place';
   };
   return new Plugin<AutocompleteState>({
@@ -138,7 +141,7 @@ export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo
         const mine = tr.docChanged && !tr.getMeta(FROM_SCRIPT) && !tr.getMeta('uiEvent');
         if (mine && putsIn(tr) && now && (tr.getMeta('inputRule') || (currentBlock(old)?.node.attrs.id === now.id && currentBlock(old)!.node.textContent !== now.text))) return suggestionsFor(state, linesOfColleagues(old));
         if (sameLine && before!.text === now.text) return prev;
-        return tr.getMeta(FROM_SCRIPT) && prev.taken ? { ...CLOSED, taken: prev.taken } : CLOSED;
+        return CLOSED;
       },
     },
     props: {
@@ -155,12 +158,8 @@ export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo
           // The rest of the page would take it for "close Find", or "leave focus mode".
           event.stopPropagation();
           view.dispatch(view.state.tr.setMeta(autocompleteKey, CLOSED));
-          return true;
-        }
-        if (event.key === 'Backspace' && st.taken && st.taken === undo.last) {
-          // Enter took something that was not meant. What was typed is back, with the caret behind it.
-          undo.undo(view.state);
-          undo.undo(view.state);
+          // There was no list to close, so somebody without a mouse wants to get out of the script.
+          if (!st.items.length) leaving?.next();
           return true;
         }
         if (!st.items.length) return false;
@@ -183,7 +182,7 @@ export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo
             if (accept(view)) return true;
             const { last } = undo;
             const isDone = (event.key === 'Tab' ? tabCommand(profile) : enterAfterSuggestion(profile))(view.state, view.dispatch);
-            if (undo.last !== last) view.dispatch(view.state.tr.setMeta(autocompleteKey, { ...CLOSED, taken: undo.last }));
+            cameByItself(view, undo, undo.last === last ? 1 : 2);
             return isDone;
         }
         return false;

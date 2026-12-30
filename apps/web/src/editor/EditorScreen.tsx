@@ -340,9 +340,11 @@ export function EditorScreen(props: {
     const mod = e.metaKey || e.ctrlKey;
     const find = mod && e.key.toLowerCase() === 'f';
     const save = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's';
-    if (find || save) e.preventDefault();
+    const isBehind = covered || document.querySelector('[aria-modal=true]') !== null;
+    // In front of the script, for example over the pages of a version, the browser's own search is the one that finds something.
+    if (save || (find && !isBehind)) e.preventDefault();
     // A window in front of the script has the keys to itself.
-    if (covered || document.querySelector('[aria-modal=true]')) return;
+    if (isBehind) return;
     if (find) setFindOpen(true);
     if (save) {
       say(saveText);
@@ -525,7 +527,7 @@ export function EditorScreen(props: {
             </button>
           )}
         </div>
-        {historyShown && <HistoryPanel project={project} editor={editor} loaded={loaded} onClose={() => setHistoryOpen(false)} refreshKey={historyKey} />}
+        {historyShown && <HistoryPanel project={project} script={script} editor={editor} loaded={loaded} onClose={() => setHistoryOpen(false)} refreshKey={historyKey} />}
         {commentsOpen && (
           <CommentsPanel
             project={project}

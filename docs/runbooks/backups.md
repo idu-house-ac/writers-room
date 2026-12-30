@@ -127,7 +127,7 @@ Somebody has deleted a scene, or a whole script is empty? Do not use a backup fo
 
 1. Open the script and click **History** at the top.
 2. The list shows the versions that somebody has named, and the automatic ones: one for every ten minutes of writing, and one whenever the last person has left.
-3. Click **Preview** at a version to read it, or **vs now** to see what has changed since then.
+3. Click **Preview** at a version to read it, or **Compare with now** to see what has changed since then.
 4. Click **Restore** at the right one, and then **OK**. Everybody who has the script open sees it at once.
 
 The text that was there before is in the list, too, as "Before restore". So this can be undone in the same way. Only Owners and Writers can restore a version.

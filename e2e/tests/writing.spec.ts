@@ -385,8 +385,8 @@ test('windows that open have the keyboard, and what is typed there never reaches
   await page.keyboard.press('Enter');
   await expect(page.getByRole('button', { name: 'Preview' })).not.toHaveCount(0);
   await olive.click('Unpacked boxes');
-  for (const name of ['Share', 'Compare with the script as it is now', 'Preview']) {
-    await page.getByRole('button', { name, exact: true }).or(page.getByTitle(name, { exact: true })).first().click();
+  for (const name of ['Share', 'Compare with now', 'Preview']) {
+    await page.getByRole('button', { name, exact: true }).first().click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect.poll(() => dialog.evaluate((box) => box.contains(document.activeElement)), name).toBe(true);

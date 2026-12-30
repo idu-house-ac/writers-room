@@ -1,16 +1,13 @@
 // Printing. The page as it stands on the screen would lose text at the right edge and take the toolbar along. So finished sheets
 // are put in its place while the browser prints, whether somebody has pressed a button of ours, Ctrl+P, or chosen it in a menu.
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import type { FormatProfile, Sheet } from '@writers-room/shared';
 import { Sheets } from './Sheets';
 
-export interface Printable {
-  sheets: readonly Sheet[];
-  profile: FormatProfile;
-  watermark?: string | null;
-}
+/** Finished sheets, or something else that runs over as many pages as it needs. */
+export type Printable = { profile: FormatProfile } & ({ sheets: readonly Sheet[]; watermark?: string | null } | { content: ReactNode });
 
 /** What can be printed at the moment. What was opened last lies on top, and is what gets printed. */
 const open: (() => Printable | null)[] = [];
@@ -20,9 +17,9 @@ function begin(): void {
   end();
   const what = open.at(-1)?.();
   if (!what) return;
-  const { widthIn, heightIn } = what.profile.page;
+  const { widthIn, heightIn, topIn, bottomIn } = what.profile.page;
   const paper = document.createElement('style');
-  paper.textContent = `@page { size: ${widthIn}in ${heightIn}in; margin: 0; }`;
+  paper.textContent = `@page { size: ${widthIn}in ${heightIn}in; margin: ${'sheets' in what ? 0 : `${topIn}in 0 ${bottomIn}in`}; }`;
   document.head.append(paper);
   const host = document.createElement('div');
   host.className = 'print-sheets';
@@ -30,7 +27,7 @@ function begin(): void {
   const root = createRoot(host);
   shown = { root, host, paper };
   document.documentElement.classList.add('printing');
-  flushSync(() => root.render(<Sheets {...what} />));
+  flushSync(() => root.render('sheets' in what ? <Sheets {...what} /> : what.content));
 }
 
 function end(): void {

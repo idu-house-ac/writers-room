@@ -1,4 +1,4 @@
-import type { LiveMessage, SnapshotSummary } from '@writers-room/shared';
+import { isEmptyTitlePage, type LiveMessage, type SnapshotDetail, type SnapshotSummary, type TitlePage } from '@writers-room/shared';
 import { whenOf } from '../lib/time';
 
 /** What a version is called in the list, where the day and the time stand next to it. */
@@ -17,6 +17,17 @@ export function snapshotLabel(s: SnapshotSummary, now?: number): string {
   const label = s.name ?? (s.kind === 'pre_restore' ? 'the copy from before a restore' : s.kind === 'offline' ? `${s.createdBy?.name ?? 'somebody'}\u2019s own copy` : 'the automatic version');
   return `${label} (${when(s, now)})`;
 }
+
+/** What becomes of the title page when somebody goes back to a version. `today`: the one that the script has now. */
+function titlePageThen({ titlePage }: Pick<SnapshotDetail, 'titlePage'>, today: TitlePage | null): string {
+  if (!isEmptyTitlePage(titlePage)) return ' Its title page comes back as well.';
+  if (isEmptyTitlePage(today)) return '';
+  return titlePage ? ' Its title page was empty, so what is on the title page now goes as well.' : ' The title page stays as it is today, because this version is from before there was one.';
+}
+
+/** What is asked before everybody gets an earlier version. */
+export const goBackQuestion = (version: SnapshotDetail, today: TitlePage | null, now?: number): string =>
+  `Restore ${snapshotLabel(version, now)}? Everybody in the project gets this version.${titlePageThen(version, today)} What is in the script now stays in History, under \u201cBefore restore\u201d.`;
 
 /** What everybody who has the script open is told when somebody has gone back to a version. */
 export function wentBack({ by, version, before }: Extract<LiveMessage, { type: 'restore' }>, now?: number): string {

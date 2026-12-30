@@ -1,7 +1,6 @@
 // Read the ProseMirror document as plain script blocks (for pagination, the navigator and lists).
 import type { Node as PmNode } from '@tiptap/pm/model';
-import type { EditorState, Transaction } from '@tiptap/pm/state';
-import { extractScenes, type ScriptBlock } from '@writers-room/shared';
+import { characterName, extractCharacters, extractLocations, extractScenes, parseSceneHeading, type ScriptBlock } from '@writers-room/shared';
 import { LINE, elementOf } from './elements';
 
 export interface DocBlocks {
@@ -57,7 +56,7 @@ export function sceneRanges(doc: PmNode): SceneRange[] {
   });
 }
 
-const lineId = (node: PmNode) => (node.attrs.id as string | null) ?? null;
+export const lineId = (node: PmNode) => (node.attrs.id as string | null) ?? null;
 
 export interface SceneMove {
   /** The lines that move. */
@@ -82,20 +81,24 @@ export function sceneMove(doc: PmNode, scene: string, target: string, side: 'bef
   return { lines, behind: above < 0 ? null : lineId(nodes[above]!) };
 }
 
-/** Replace a character name everywhere (cues and mentions), whole word, case-insensitive. */
-export function renameCharacter(state: EditorState, oldName: string, newName: string): Transaction | null {
-  const escaped = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`(?<![A-Z0-9])${escaped}(?![A-Z0-9])`, 'gi');
-  const tr = state.tr;
-  const edits: { from: number; to: number; text: string }[] = [];
-  state.doc.descendants((node, pos) => {
-    if (!node.isText || !node.text) return;
-    for (const m of node.text.matchAll(re)) {
-      const upper = m[0] === m[0].toUpperCase();
-      edits.push({ from: pos + m.index!, to: pos + m.index! + m[0].length, text: upper ? newName.toUpperCase() : newName });
-    }
-  });
-  if (!edits.length) return null;
-  for (const e of edits.reverse()) tr.insertText(e.text, e.from, e.to);
-  return tr;
+/** The two lists beside the script that are read from its lines: who speaks, and where it plays. Names are told in capitals. */
+export const LISTS = {
+  characters: { element: 'character', nameOf: (text: string) => characterName(text).toUpperCase(), names: (blocks: ScriptBlock[]) => extractCharacters(blocks).map(({ name, cues }) => ({ name, count: cues })) },
+  locations: { element: 'sceneHeading', nameOf: (text: string) => parseSceneHeading(text).location.toUpperCase(), names: (blocks: ScriptBlock[]) => extractLocations(blocks).map(({ location, scenes }) => ({ name: location, count: scenes })) },
+} as const;
+
+/** The rows of the script that a name in one of these lists stands for: the cues of a character, or the headings of a place. */
+export function rowsOf(doc: PmNode, list: keyof typeof LISTS, name: string): number[] {
+  const { element, nameOf } = LISTS[list];
+  return docBlocks(doc).blocks.flatMap(({ type, text }, row) => (type === element && nameOf(text) === name ? [row] : []));
+}
+
+/**
+ * The next one of these rows behind the caret, or the first one when there is none. The line that the caret stands in
+ * front of is the next one itself, unless it is the one that has just been `shown`.
+ */
+export function nextRow(doc: PmNode, rows: readonly number[], caret: number, shown: string | null): number | undefined {
+  const { positions, nodes } = docBlocks(doc);
+  const isNext = (row: number) => positions[row]! + 1 > caret || (positions[row]! + 1 === caret && lineId(nodes[row]!) !== shown);
+  return rows.find(isNext) ?? rows[0];
 }

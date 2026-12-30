@@ -95,13 +95,17 @@ export function EditorScreen(props: {
   const [mode, setModeState] = useState<ViewMode>('page');
   const [zoom, setZoom] = useState(() => firstZoom(profile.page.widthIn, window.innerWidth));
   const [focus, setFocus] = useState(false);
-  const [findOpen, setFindOpen] = useState(false);
+  // How often Find has been asked for since it was closed. Asked again while it is open, it selects what is in its box.
+  const [findAsked, setFindAsked] = useState(0);
+  const findOpen = findAsked > 0;
+  const setFindOpen = useCallback((open: boolean) => setFindAsked((n) => (open ? n + 1 : 0)), []);
   const [sharing, setSharing] = useState(false);
   const [theme, setTheme] = useState<Theme>(loadTheme);
   const [renaming, setRenaming] = useState(false);
   const [title, setTitle] = useState(project.title);
   const [error, setError] = useState<string | null>(null);
   const [following, setFollowing] = useState<number | null>(null);
+  const stopFollowing = useCallback(() => setFollowing(null), []);
   const [searchParams, setSearchParams] = useSearchParams();
   const [commentsOpen, setCommentsOpenState] = useState(Boolean(searchParams.get('thread')));
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -447,13 +451,13 @@ export function EditorScreen(props: {
           canComment={canComment}
           onComment={can(project.myRole, 'comment') ? startComment : null}
         />
-        {findOpen && <FindBar editor={editor} undo={script.undo} canEdit={canEdit} onClose={() => setFindOpen(false)} />}
+        {findOpen && <FindBar editor={editor} undo={script.undo} canEdit={canEdit} asked={findAsked} onClose={() => setFindOpen(false)} onGo={stopFollowing} />}
         <ConfirmEmailNotice />
         <Notices notices={props.notices} onHistory={maySeeHistory ? openHistory : null} onClose={props.onNoticeClose} />
       </div>
 
       <div className="editor-body" inert={covered}>
-        <Sidebar editor={editor} undo={script.undo} loaded={loaded} canEdit={canEdit} people={people} />
+        <Sidebar editor={editor} undo={script.undo} profile={profile} loaded={loaded} canEdit={canEdit} people={people} onGo={stopFollowing} say={say} />
         <div className="paper-scroll" ref={scroller} onClick={(e) => e.target === e.currentTarget && editor?.commands.focus()}>
           {!loaded &&
             (refusal === 'not-converted' ? (

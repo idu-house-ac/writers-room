@@ -2,8 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { FEATURE_PROFILE, type CommentThread } from '@writers-room/shared';
 import { Pen, type ScriptLine } from '@writers-room/shared/script';
-import { renameCharacter } from '../editor/blocks';
 import { enterCommand, setElement } from '../editor/commands';
+import { newName, renameCharacter, usesOf } from '../editor/rename';
 import { L, Room, type Person } from '../../test/room';
 import { anchorsOf, commentRanges } from './anchors';
 
@@ -91,7 +91,7 @@ describe('a comment', () => {
   });
   it('goes to the new name when a character is renamed', () => {
     const { ben, seen } = commented('Bob', 2);
-    ben.view.dispatch(renameCharacter(ben.state, 'BOB', 'Raymond')!);
+    ben.view.dispatch(renameCharacter(ben.state, usesOf(ben.state.doc, 'BOB', FEATURE_PROFILE).cues, newName('Raymond')!));
     expect(seen()).toEqual(['Raymond', 'Raymond']);
   });
   it('travels with a scene that is cut and pasted, also when only the empty line is left there', () => {

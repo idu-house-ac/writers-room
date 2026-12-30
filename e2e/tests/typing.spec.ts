@@ -139,7 +139,8 @@ test('Undo in a field never goes on into the script', async ({ room }) => {
     await olive.type('chair');
     // Far more often than there is something to take back in here.
     for (let i = 0; i < 12; i++) await keyboard.press('ControlOrMeta+z');
-    await expect(field).toHaveValue('');
+    // Find has opened with the word that is selected in the script.
+    await expect(field).toHaveValue(field === find ? 'awning' : '');
     for (let i = 0; i < 12; i++) await keyboard.press('ControlOrMeta+Shift+z');
     await expect(field).toHaveValue('chair');
     await expect(field).toBeFocused();

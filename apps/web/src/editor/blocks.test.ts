@@ -3,7 +3,7 @@ import { getSchema } from '@tiptap/core';
 import { EditorState } from '@tiptap/pm/state';
 import type { ElementType } from '@writers-room/shared';
 import { baseExtensions } from './elements';
-import { renameCharacter, sceneMove, sceneRanges } from './blocks';
+import { docBlocks, LISTS, nextRow, rowsOf, sceneMove, sceneRanges } from './blocks';
 
 const schema = getSchema(baseExtensions);
 const make = (blocks: [ElementType, string][]) =>
@@ -58,16 +58,36 @@ describe('scenes', () => {
   });
 });
 
-describe('renameCharacter', () => {
-  it('renames cues and mentions as whole words, keeping case style', () => {
-    const s = make([
-      ['character', 'BOB'],
-      ['dialogue', 'Hi Bob, Bobby and bob.'],
-      ['character', 'BOB (V.O.)'],
-      ['action', "BOB'S car. Bob's hat."],
-    ]);
-    const next = s.apply(renameCharacter(s, 'Bob', 'Raymond')!);
-    expect(shape(next)).toEqual(['RAYMOND', 'Hi Raymond, Bobby and Raymond.', 'RAYMOND (V.O.)', "RAYMOND'S car. Raymond's hat."]);
-    expect(renameCharacter(s, 'Zed', 'X')).toBeNull();
+describe('the lists of characters and places', () => {
+  const { doc } = make([
+    ['sceneHeading', 'INT. KITCHEN - DAY'],
+    ['character', 'Tom'],
+    ['dialogue', 'Tom.'],
+    ['character', 'ANN'],
+    ['sceneHeading', 'ext. yard'],
+    ['character', 'TOM (V.O.)'],
+    ['sceneHeading', 'int. kitchen - night'],
+  ]);
+  it('know the lines that a name stands for', () => {
+    expect(LISTS.characters.names(docBlocks(doc).blocks)).toEqual([{ name: 'TOM', count: 2 }, { name: 'ANN', count: 1 }]);
+    expect(rowsOf(doc, 'characters', 'TOM')).toEqual([1, 5]);
+    expect(LISTS.locations.names(docBlocks(doc).blocks)).toEqual([{ name: 'KITCHEN', count: 2 }, { name: 'YARD', count: 1 }]);
+    expect(rowsOf(doc, 'locations', 'KITCHEN')).toEqual([0, 6]);
+    expect(rowsOf(doc, 'locations', 'CELLAR')).toEqual([]);
+  });
+  it('go from the caret to the next one, and round at the end', () => {
+    const at = (row: number, offset = 0) => docBlocks(doc).positions[row]! + 1 + offset;
+    const next = (caret: number, shown: string | null = null) => nextRow(doc, rowsOf(doc, 'characters', 'TOM'), caret, shown);
+    expect(next(at(0))).toBe(1);
+    expect(next(at(2))).toBe(5);
+    expect(next(at(6))).toBe(1);
+    // In the middle of one it is the next, and in front of it only if that has been shown already.
+    expect(next(at(1, 2))).toBe(5);
+    expect(next(at(1))).toBe(1);
+    expect(next(at(1), 'l1')).toBe(5);
+    expect(next(at(5), 'l5')).toBe(1);
+    // A place whose heading is the first line of the script.
+    expect(nextRow(doc, rowsOf(doc, 'locations', 'KITCHEN'), 1, null)).toBe(0);
+    expect(nextRow(doc, [], 1, null)).toBeUndefined();
   });
 });

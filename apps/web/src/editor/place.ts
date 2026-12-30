@@ -54,3 +54,23 @@ export function showChange(view: EditorView, was: PmNode): void {
   if (caret && (!isSeen || seen.has(caret.id))) showPlace(view, selection.head);
   else if (!isSeen) showPlace(view, first);
 }
+
+/**
+ * Puts the keyboard into the script. Those who may not write have no keyboard there, but they see what is selected,
+ * for example to comment on it.
+ */
+export function goIntoScript(view: EditorView): void {
+  if (view.editable) return view.focus();
+  const { from, to } = view.state.selection;
+  const [start, end] = [view.domAtPos(from), view.domAtPos(to)];
+  const { activeElement } = document;
+  if (activeElement instanceof HTMLElement) activeElement.blur();
+  document.getSelection()?.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+}
+
+/** Lets a line stand out for a moment. Those who may not write have no caret that shows which one is meant. */
+export function pointAt(view: EditorView, line: number): void {
+  const dom = view.nodeDOM(line);
+  // Not with a class: the editor would take it for a change of the script.
+  if (dom instanceof HTMLElement) dom.animate([{ backgroundColor: 'color-mix(in srgb, var(--accent) 45%, transparent)' }, { backgroundColor: 'transparent' }], 1200);
+}

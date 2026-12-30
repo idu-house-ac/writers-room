@@ -8,3 +8,15 @@
 .sheet .italic { font-style: italic; }
 .sheet .underline { text-decoration: underline; }
 .sheet-mark { position: absolute; left: 50%; top: 50%; line-height: 1; font-weight: 700; white-space: pre; user-select: none; pointer-events: none; }
+
+/* While the browser prints, see print.tsx. */
+.print-sheets { display: none; }
+@media print {
+  :root.printing { color-scheme: light; background: #fff; }
+  .printing body { margin: 0; background: #fff; }
+  .printing body > :not(.print-sheets) { display: none !important; }
+  .print-sheets { display: block; }
+  .print-sheets .sheets { display: block; }
+  .print-sheets .sheet { break-inside: avoid; break-after: page; background: #fff; color: #000; box-shadow: none; print-color-adjust: exact; }
+  .print-sheets .sheet:last-child { break-after: auto; }
+}

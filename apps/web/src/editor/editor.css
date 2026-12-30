@@ -2,7 +2,7 @@
    Indents, widths and page geometry are NOT here: pageStyles.ts generates them from the profile. */
 
 .editor-screen { height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--bg); }
-.editor-screen.focus-mode .project-head, .editor-screen.focus-mode .toolbar, .editor-screen.focus-mode .sidebar, .editor-screen.focus-mode .statusbar:not(.alert) { display: none; }
+.editor-screen.focus-mode .project-head, .editor-screen.focus-mode .toolbar, .editor-screen.focus-mode .sidebar, .editor-screen.focus-mode .account-notice, .editor-screen.focus-mode .statusbar:not(.alert) { display: none; }
 .leave-focus { position: fixed; top: 12px; right: 24px; z-index: 30; opacity: 0.6; }
 .leave-focus:is(:hover, :focus-visible) { opacity: 1; }
 .editor-screen.focus-mode .editor-body { grid-template-columns: 1fr; }
@@ -34,7 +34,7 @@
 .toolbar .limits { padding: 5px 8px 5px 0; color: var(--muted); }
 .toolbar .menu-trigger { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); padding: 5px 10px; font-size: 13px; }
 .toolbar .menu { left: 0; right: auto; }
-.toolbar .menu [role='menuitemradio'] { display: flex; justify-content: space-between; gap: 24px; }
+.toolbar .menu [role='menuitemradio'] { display: flex; justify-content: space-between; gap: 24px; white-space: nowrap; }
 .toolbar .menu [aria-checked='true'] { background: var(--surface-3); font-weight: 600; }
 .toolbar .menu kbd { font: inherit; font-weight: 400; color: var(--muted); }
 .element-picker { display: inline-flex; justify-content: space-between; gap: 10px; min-width: 128px; }

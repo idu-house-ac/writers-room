@@ -37,7 +37,7 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
       hearCaretPlugin(),
       lineIdsPlugin(binding.cutState),
       scriptSyncPlugin(binding),
-      autocompletePlugin(profile, step),
+      autocompletePlugin(profile, undo),
       paginationPlugin(profile, mode),
       searchPlugin(),
       commentMarksPlugin(binding.script),

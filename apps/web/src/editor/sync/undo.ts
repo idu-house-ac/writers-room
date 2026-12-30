@@ -49,6 +49,11 @@ export class ScriptUndo {
     return this.undone.length > 0;
   }
 
+  /** What this person did last, to tell whether something else has been done since. */
+  get last(): object | undefined {
+    return this.done[this.done.length - 1];
+  }
+
   /** The next change starts a new step, also when it follows at once. */
   pause(): void {
     this.lastEdit = -Infinity;

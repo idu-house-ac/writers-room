@@ -24,7 +24,7 @@ const SCRIPT: [ElementType, string][] = [
 /** The script above with one more line, in which somebody is typing. */
 function typing(element: ElementType, text: string, below: [ElementType, string][] = []) {
   const step = vi.fn();
-  const plugin = autocompletePlugin(FEATURE_PROFILE, step);
+  const plugin = autocompletePlugin(FEATURE_PROFILE, { pause: step, last: undefined, undo: () => undefined });
   const doc = schema.nodes.doc!.create(null, [...SCRIPT, [element, ''] as const, ...below].map(([kind, words], i) => schema.nodes.line!.create({ element: kind, id: `l${i}` }, words ? schema.text(words) : null)));
   const view = {
     state: EditorState.create({ doc, plugins: [plugin], selection: TextSelection.create(doc, doc.content.size - 1 - below.reduce((sum, [, words]) => sum + words.length + 2, 0)) }),
@@ -131,7 +131,7 @@ describe('what is offered', () => {
   it('never a name that a colleague has only half written', () => {
     const line = (id: string, text: string) => schema.nodes.line!.create({ element: 'character', id }, text ? schema.text(text) : null);
     const doc = schema.nodes.doc!.create(null, [line('a', 'TOMAS'), line('b', 'TOMA'), line('me', '')]);
-    const plugin = autocompletePlugin(FEATURE_PROFILE, () => undefined);
+    const plugin = autocompletePlugin(FEATURE_PROFILE, { pause: () => undefined, last: undefined, undo: () => undefined });
     const offered = (people: { pos: number }[]) => {
       const presence = new Plugin<unknown>({ key: presenceKey as PluginKey<unknown>, state: { init: () => ({ people }), apply: (_tr, value) => value } });
       const state = EditorState.create({ doc, plugins: [plugin, presence], selection: TextSelection.atEnd(doc) });

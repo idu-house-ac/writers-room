@@ -8,6 +8,7 @@ import { docBlocks } from './blocks';
 import { currentBlock, enterAfterSuggestion, tabCommand } from './commands';
 import { collaborators } from './presence';
 import { FROM_SCRIPT } from './sync/ids';
+import type { ScriptUndo } from './sync/undo';
 
 export interface Suggestion {
   label: string;
@@ -28,6 +29,8 @@ export interface AutocompleteState {
    * that" there, whether or not there was anything to offer, so nobody has to look before pressing it.
    */
   fresh: boolean;
+  /** A suggestion was taken a moment ago and a new line begun below it: the last step, which Backspace takes back together with the one before. */
+  taken?: object;
 }
 
 export const autocompleteKey = new PluginKey<AutocompleteState>('autocomplete');
@@ -104,8 +107,7 @@ function ghost(state: EditorState): DecorationSet | null {
   return DecorationSet.create(state.doc, [Decoration.node(info.before, info.after, { 'data-rest': item.label.slice(typed.length).trimEnd() })]);
 }
 
-/** `step`: called before each thing that is a step of its own for Undo. */
-export function autocompletePlugin(profile: FormatProfile, step: () => void): Plugin<AutocompleteState> {
+export function autocompletePlugin(profile: FormatProfile, undo: Pick<ScriptUndo, 'pause' | 'last' | 'undo'>): Plugin<AutocompleteState> {
   /** Puts in what is picked. In a heading one goes on in the same line until the time of day is there. True when that was all. */
   const accept = (view: EditorView): boolean => {
     const { items, index } = autocompleteKey.getState(view.state)!;
@@ -117,9 +119,9 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
       view.dispatch(tr.setMeta(autocompleteKey, CLOSED));
       return false;
     }
-    step();
+    undo.pause();
     view.dispatch(tr.insertText(item.part === 'place' ? `${item.label} - ` : item.label, info.before + 1 + item.replaceFrom, view.state.selection.from).scrollIntoView());
-    step();
+    undo.pause();
     return item.part === 'prefix' || item.part === 'place';
   };
   return new Plugin<AutocompleteState>({
@@ -135,7 +137,8 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
         // Not what a colleague or Undo has changed, and not after letters were only taken out: that is how something is corrected.
         const mine = tr.docChanged && !tr.getMeta(FROM_SCRIPT) && !tr.getMeta('uiEvent');
         if (mine && putsIn(tr) && now && (tr.getMeta('inputRule') || (currentBlock(old)?.node.attrs.id === now.id && currentBlock(old)!.node.textContent !== now.text))) return suggestionsFor(state, linesOfColleagues(old));
-        return sameLine && before!.text === now.text ? prev : CLOSED;
+        if (sameLine && before!.text === now.text) return prev;
+        return tr.getMeta(FROM_SCRIPT) && prev.taken ? { ...CLOSED, taken: prev.taken } : CLOSED;
       },
     },
     props: {
@@ -152,6 +155,12 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
           // The rest of the page would take it for "close Find", or "leave focus mode".
           event.stopPropagation();
           view.dispatch(view.state.tr.setMeta(autocompleteKey, CLOSED));
+          return true;
+        }
+        if (event.key === 'Backspace' && st.taken && st.taken === undo.last) {
+          // Enter took something that was not meant. What was typed is back, with the caret behind it.
+          undo.undo(view.state);
+          undo.undo(view.state);
           return true;
         }
         if (!st.items.length) return false;
@@ -171,7 +180,11 @@ export function autocompletePlugin(profile: FormatProfile, step: () => void): Pl
               accept(view);
               return false;
             }
-            return accept(view) || (event.key === 'Tab' ? tabCommand(profile) : enterAfterSuggestion(profile))(view.state, view.dispatch);
+            if (accept(view)) return true;
+            const { last } = undo;
+            const isDone = (event.key === 'Tab' ? tabCommand(profile) : enterAfterSuggestion(profile))(view.state, view.dispatch);
+            if (undo.last !== last) view.dispatch(view.state.tr.setMeta(autocompleteKey, { ...CLOSED, taken: undo.last }));
+            return isDone;
         }
         return false;
       },

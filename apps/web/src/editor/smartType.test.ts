@@ -158,3 +158,37 @@ it('a scene is written with nothing but text, Enter and Tab', async () => {
     'sceneHeading Ext. garden|',
   ]);
 });
+
+describe('Backspace right after a suggestion was taken', () => {
+  const taken = async (key = 'Enter') => {
+    const p = await page(['character', 'Tomas'], ['dialogue', 'Yes.'], ['character', '']);
+    p.type('Tom');
+    p.press(key);
+    expect(p.reads[2]).toBe('character TOMAS');
+    return p;
+  };
+  it.each(['Enter', 'Tab'])('brings back the name as it was typed (%s)', async (key) => {
+    const p = await taken(key);
+    p.press('Backspace');
+    expect(p.reads).toEqual(['character Tomas', 'dialogue Yes.', 'character Tom|']);
+    // It is a name of its own now: nothing is offered until something else is typed.
+    p.press('Enter');
+    expect(p.reads.slice(2)).toEqual(['character Tom', 'dialogue |']);
+  });
+  it('and brings it only once, and not after something else was done', async () => {
+    const p = await taken();
+    p.type('a');
+    p.press('Backspace');
+    expect(p.reads[2]).toBe('character TOMAS');
+    const q = await taken();
+    q.goTo(1, 2);
+    q.goTo(3, 0);
+    q.press('Backspace');
+    expect(q.reads[2]).toContain('TOMAS');
+    const r = await taken();
+    r.undo();
+    expect(r.reads.slice(2)).toEqual(['character TOMAS|']);
+    r.press('Backspace');
+    expect(r.reads[2]).toContain('TOMAS');
+  });
+});

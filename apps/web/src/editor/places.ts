@@ -1,6 +1,6 @@
 // At some places the browser knows two spots for one place in the text. There the caret would stand still for one press
 // of an arrow key, or be seen at the top of the next page after a press of End.
-import { Plugin, TextSelection } from '@tiptap/pm/state';
+import { AllSelection, Plugin, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { lineBreaksKey } from './lineBreaks';
 import { pageBreaksOf } from './pagination';
@@ -9,6 +9,7 @@ import { hearCaret } from './steady';
 const { platform, userAgent } = typeof navigator === 'undefined' ? { platform: '', userAgent: '' } : navigator;
 export const isMac = /Mac|iPhone|iPad/.test(platform);
 const isFirefox = /Firefox\//.test(userAgent);
+const isChrome = /Chrome\//.test(userAgent);
 
 /**
  * To the end of this row. Where a page ends in the middle of a line, the browser puts the caret behind the last space of
@@ -39,9 +40,30 @@ function stepOver(view: EditorView, direction: 'left' | 'right', isChoosing: boo
   return true;
 }
 
+/**
+ * When a colleague's caret or the end of a page stands in what is chosen, or right beside it, Chrome (159) takes that for a
+ * part of it. A letter that is being composed then comes beside the chosen words instead of in their place, and the page
+ * goes on believing that somebody is composing. So the chosen words go first.
+ */
+function makeRoom(view: EditorView, { data }: CompositionEvent): void {
+  const { doc, selection, tr } = view.state;
+  const chosen = view.dom.ownerDocument.getSelection();
+  // The browser names the words that the letter replaces. It names none when a keyboard only marks a word that is there.
+  if (!isChrome || !data || !view.editable || view.composing || selection.empty || !chosen?.rangeCount) return;
+  if (selection instanceof AllSelection) {
+    // The first line stays, because the letter needs one that is there already. Like any letter over a whole script it is action.
+    tr.delete(1, doc.content.size - 1).setNodeAttribute(0, 'element', 'action');
+    tr.setSelection(TextSelection.create(tr.doc, 1));
+  } else if (chosen.getRangeAt(0).cloneContents().querySelector('.ProseMirror-widget')) tr.deleteSelection();
+  else return;
+  // It is not bold in place of bold words, because the browser would put the first letter there twice.
+  view.dispatch(tr.setStoredMarks(null));
+}
+
 export function placesPlugin(): Plugin {
   return new Plugin({
     props: {
+      handleDOMEvents: { compositionstart: (view, event) => (makeRoom(view, event), false) },
       handleKeyDown(view, { key, altKey, ctrlKey, metaKey, shiftKey }) {
         const { selection } = view.state;
         if (altKey || ctrlKey || view.composing || !(selection instanceof TextSelection)) return false;

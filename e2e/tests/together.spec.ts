@@ -307,6 +307,31 @@ test('a new script can begin with a letter that takes several keys', async ({ ro
   for (const page of [olive, ben]) await page.reads(['action: Étude in rain.', 'action: 風 all night.']);
 });
 
+test('a letter that takes several keys replaces what is chosen, also beside the caret of a colleague', async ({ room }) => {
+  const { olive, ben } = await room();
+  const line = 'Rain. Tomas drags a chair under the awning.';
+  for (const side of ['left', 'right'] as const) {
+    const { [side]: x, y } = await ben.placeOf('Tomas', 'Rain.');
+    await ben.page.mouse.click(x, y);
+    await expect(olive.paper.locator('.remote-caret')).toHaveCount(1);
+    for (const [steps, result] of [[['´'], 'É'], [['k', 'か', 'かz', 'かぜ'], '風']] as const) {
+      // Without this the browser would count on from the last double click.
+      await olive.click('Unpacked boxes.');
+      await olive.select('Tomas', 'Rain.');
+      // On a phone a word that is chosen can be marked by the keyboard, before anything is typed. It stays.
+      await olive.paper.evaluate((paper) => ['start', 'end'].forEach((when) => paper.dispatchEvent(new CompositionEvent(`composition${when}`, { data: '', bubbles: true }))));
+      await olive.compose([...steps], result);
+      await olive.type('!');
+      for (const page of [olive, ben]) await page.reads(SCRIPT.map((each) => each.replace(line, line.replace('Tomas', `${result}!`))));
+      while ((await olive.read()).join() !== SCRIPT.join()) await olive.page.keyboard.press('ControlOrMeta+z', { delay: 60 });
+      await ben.reads(SCRIPT);
+    }
+  }
+  await olive.page.keyboard.press('ControlOrMeta+a');
+  await olive.compose(['´'], 'É');
+  for (const page of [olive, ben]) await page.reads(['action: É']);
+});
+
 test('what somebody writes at the top stays there when a colleague puts lines in front', async ({ room }) => {
   const { olive, ben } = await room({ script: [] });
   await olive.paper.click();

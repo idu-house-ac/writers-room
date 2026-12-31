@@ -645,7 +645,8 @@ function play({ people: clients, ops, scenes }: Plan, look?: Look): Result {
       problems.push(`${p.name} ${op.kind} threw ${(error as Error).stack}`);
       say(`${p.name} was left with ${picture(p)}`);
     }
-    if (!['network', 'offline', 'crash'].includes(op.kind) && !(p.state.doc === doc && p.state.selection.eq(selection))) behind.set(p, letterBefore(p));
+    // Who drags a scene in the list does not put the caret anywhere.
+    if (!['network', 'offline', 'crash', 'drag'].includes(op.kind) && !(p.state.doc === doc && p.state.selection.eq(selection))) behind.set(p, letterBefore(p));
     same(p, `after ${op.kind}`);
     look?.(room, log[log.length - 1] ?? '');
   }

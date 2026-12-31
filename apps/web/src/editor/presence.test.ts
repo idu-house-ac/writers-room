@@ -204,22 +204,40 @@ describe("a colleague's caret", () => {
 });
 
 describe('the caret of this person', () => {
-  it('does not stay in that of a colleague, where nothing can be written', () => {
-    document.body.innerHTML = '<div><p>One<span class="remote-caret"><span class="remote-caret-label">Ben</span></span></p></div>';
+  /** A line with a colleague in it, and where the caret goes that a browser has put into theirs. */
+  const line = (before: string, after: string, behind = 0) => {
+    document.body.innerHTML = `<div><p>${before}<span class="remote-caret" style="--behind: ${behind}"><span class="remote-caret-label">Ben</span></span>${after}</p></div>`;
     const dom = document.body.querySelector('div')!;
-    const [line, colleague] = [dom.querySelector('p')!, dom.querySelector('.remote-caret')!];
+    const colleague = dom.querySelector('.remote-caret')!;
     const caret = getSelection()!;
-    const where = () => [caret.focusNode, caret.focusOffset];
-    for (const [node, offset] of [[colleague, 0], [colleague.firstChild!, 0], [colleague.firstChild!.firstChild!, 2]] as const) {
+    const spots = [[colleague, 0], [colleague.firstChild!, 0], [colleague.firstChild!.firstChild!, 2]] as const;
+    return spots.map(([node, offset]) => {
       caret.collapse(node, offset);
       leaveColleague({ dom, composing: true });
-      expect(where()).toEqual([node, offset]);
+      expect([caret.focusNode, caret.focusOffset]).toEqual([node, offset]);
       leaveColleague({ dom, composing: false });
-      expect(where()).toEqual([line, 2]);
-    }
-    caret.collapse(line.firstChild, 1);
-    leaveColleague({ dom, composing: false });
-    expect(where()).toEqual([line.firstChild, 1]);
+      const { focusNode, focusOffset } = caret;
+      return focusNode instanceof Text ? `${focusNode.data.slice(0, focusOffset)}|${focusNode.data.slice(focusOffset)}` : `${focusNode!.nodeName} ${focusOffset}`;
+    });
+  };
+
+  it('does not stay in that of a colleague, where nothing can be written', () => {
+    const three = <T>(place: T) => [place, place, place];
+    expect(line('One ', 'two')).toEqual(three('P 2'));
+    expect(line('', 'two')).toEqual(three('P 1'));
+    expect(line('', '<br>')).toEqual(three('P 1'));
+    expect(line('One', '')).toEqual(three('One|'));
+    expect(line('One', '<br>')).toEqual(three('One|'));
+    // Ben has typed two spaces, and is drawn in front of them.
+    expect(line('One.', '  ', 2)).toEqual(three('  |'));
+  });
+
+  it('is left alone everywhere else', () => {
+    line('One ', 'two');
+    const text = document.querySelector('p')!.firstChild!;
+    getSelection()!.collapse(text, 1);
+    leaveColleague({ dom: document.body.querySelector('div')!, composing: false });
+    expect([getSelection()!.focusNode, getSelection()!.focusOffset]).toEqual([text, 1]);
   });
 });
 

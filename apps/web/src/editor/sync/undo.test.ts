@@ -44,6 +44,22 @@ describe('one press of Undo', () => {
     expect(steps).toEqual(['action Caf\u00e9\u672c|', 'action Caf\u00e9|', 'action Caf|', 'action |']);
   });
 
+  it('keeps an element that is chosen in the middle of a word on a phone a step of its own', async () => {
+    const p = await page(['action', 'Then ']);
+    const { view } = p;
+    Object.defineProperty(view, 'composing', { value: true, configurable: true });
+    p.pause();
+    p.type('wo');
+    p.pause();
+    p.alone();
+    view.dispatch(view.state.tr.setNodeAttribute(0, 'element', 'shot'));
+    p.pause();
+    p.type('od');
+    const steps = [p.reads[0]];
+    for (let i = 0; i < 3; i++) steps.push((p.undo(), p.reads[0]));
+    expect(steps).toEqual(['shot Then wood|', 'shot Then wo|', 'action Then wo|', 'action Then |']);
+  });
+
   it('can only be taken back as long as nothing new was written', async () => {
     const p = await page(['action', '']);
     p.type('Rain.');

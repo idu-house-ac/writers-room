@@ -7,7 +7,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/p
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { breakPlaces } from '@writers-room/shared';
-import { isChrome, isFirefox } from '../lib/browser';
+import { isFirefox } from '../lib/browser';
 import type { Point, SavedSelection, ScriptBinding } from './sync/binding';
 import { positionOf } from './sync/lines';
 import { LOOK_MS } from './patience';
@@ -86,9 +86,10 @@ function caretDom({ clientId, name, color, behind }: Collaborator): HTMLElement 
   caret.style.setProperty('--behind', String(behind));
   const label = document.createElement('span');
   label.className = 'remote-caret-label';
-  // Chrome (159) counts the letters in front of one that is being composed, and would count these too.
-  if (isChrome) label.dataset.name = name;
-  else label.textContent = name;
+  // Chrome (159) counts the letters in front of one that is being composed, and would count these too. In WebKit a double
+  // click on the word in front of them would choose nothing. Firefox does neither.
+  if (isFirefox) label.textContent = name;
+  else label.dataset.name = name;
   caret.append(label);
   return caret;
 }
@@ -123,8 +124,14 @@ export function leaveColleague({ dom, composing }: Pick<EditorView, 'dom' | 'com
   const caret = dom.ownerDocument.getSelection();
   const at = caret?.isCollapsed && !composing ? caret.focusNode : null;
   const colleague = (at instanceof Element ? at : at?.parentElement)?.closest('.remote-caret');
-  if (!colleague?.parentNode || !dom.contains(colleague)) return;
-  caret!.collapse(colleague.parentNode, [...colleague.parentNode.childNodes].indexOf(colleague) + 1);
+  if (!(colleague instanceof HTMLElement) || !dom.contains(colleague)) return;
+  const { previousSibling: before, nextSibling: after, parentNode: line } = colleague;
+  // Who stands behind spaces is drawn in front of them.
+  const behind = Number(colleague.style.getPropertyValue('--behind'));
+  if (behind && after instanceof Text) caret!.collapse(after, Math.min(behind, after.length));
+  // From behind a colleague at the end of a line, Home would lead into their caret again.
+  else if (before instanceof Text && (!after || after instanceof HTMLBRElement)) caret!.collapse(before, before.length);
+  else caret!.collapse(line, [...line!.childNodes].indexOf(colleague) + 1);
 }
 
 /**

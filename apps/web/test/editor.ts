@@ -82,6 +82,8 @@ export async function page(...lines: [ElementType, string][]) {
       theirs.doc.transact(() => new Pen(theirs).rewrite(theirs.lines.map((each, i) => (i === line ? { ...each, runs: [{ text }] } : each))));
       Y.applyUpdate(script.doc, Y.encodeStateAsUpdate(theirs.doc));
     },
+    /** As the toolbar does before it changes something. */
+    alone: () => undo.alone(),
     undo: () => undo.undo(view.state),
     redo: () => undo.redo(view.state),
     /** The lines as "element text", with | at the caret. */

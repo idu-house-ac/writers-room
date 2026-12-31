@@ -292,6 +292,16 @@ test('the caret stays on its page when the last row is short', async ({ playwrig
     expect(await written(), `${way} over the short row`).toBe(there);
   }
 
+  // Also when the walk has chosen words on the way: it goes on from where the caret is, and not from where it began.
+  await page.mouse.click(column, end.next);
+  const next = await written();
+  await page.mouse.click(column, end.last - end.height);
+  for (const key of ['ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown', 'ArrowUp']) await page.keyboard.press(key);
+  expect(await written(), 'up after choosing on from the short row').toBe(next);
+  await page.mouse.click(column, end.last - end.height);
+  for (const key of ['Shift+ArrowDown', 'Shift+ArrowDown', 'ArrowUp']) await page.keyboard.press(key);
+  expect(await written(), 'up after choosing over the short row').toBe(atTheEnd);
+
   // Between two pages there is nothing to write in, so a click there changes nothing.
   const later = page.locator('.paper [data-element="action"] .page-break').nth(1);
   await later.evaluate((element) => element.scrollIntoView({ block: 'center' }));

@@ -136,8 +136,8 @@ export class ScriptUndo {
       this.was = was;
     }
     this.lastEdit = this.single ? -Infinity : now;
+    this.inLetter = !this.single && this.binding.composing;
     this.single = false;
-    this.inLetter = this.binding.composing;
   }
 
   private add(step: Step): void {

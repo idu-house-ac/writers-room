@@ -1,12 +1,12 @@
 // At some places the browser knows two spots for one place in the text. There the caret would stand still for one press
 // of an arrow key, or be seen at the top of the next page although it belongs at the end of this one.
 import type { Node as Doc } from '@tiptap/pm/model';
-import { AllSelection, Plugin, TextSelection } from '@tiptap/pm/state';
+import { AllSelection, Plugin, Selection, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { isFirefox, isMac } from '../lib/browser';
 import { lineBreaksKey } from './lineBreaks';
 import { pageBreaksOf, withoutPageBreaks } from './pagination';
-import { hideColleagues } from './presence';
+import { collaborators, hideColleagues } from './presence';
 import { hearCaret } from './steady';
 
 /** The page break at the caret, when a page ends there behind a space. */
@@ -45,13 +45,15 @@ let step: { doc: Doc; from: number; to: number; isUp: boolean } | null = null;
 /** To the row above or below, when a page ends near there. The browser puts the caret in front of the page break for the last row of the page, and behind it for the first row of the next one. */
 function toNextRow(view: EditorView, isUp: boolean, isChoosing: boolean): boolean {
   const { doc, selection } = view.state;
-  // Without Shift, the browser goes on from the end of the chosen words that lies in this direction.
-  const $from = isChoosing ? selection.$head : isUp ? selection.$from : selection.$to;
+  // With words chosen, the browser goes on from where the choice was led to last; on a Mac from the side that lies in this direction.
+  const $from = isChoosing || !isMac ? selection.$head : isUp ? selection.$from : selection.$to;
   const breaks = pageBreaksIn(view, $from.before());
   if (!breaks.length) return false;
   const caret = view.dom.ownerDocument.getSelection();
   const row = view.coordsAtPos($from.pos);
   const near = 1.5 * (row.bottom - row.top);
+  // Behind the last word of a row, the same place is also the beginning of the next one.
+  const from = view.coordsAtPos($from.pos, -1).top < row.top ? $from.pos - 1 : $from.pos;
   // Firefox forgets the column when it is told to move the caret, so everything else is left to the browser.
   const isNear = breaks.some((element) => {
     const { top, bottom } = element.getBoundingClientRect();
@@ -70,8 +72,6 @@ function toNextRow(view: EditorView, isUp: boolean, isChoosing: boolean): boolea
   hearCaret(view);
   if (next && next === pageEndAt(view)) {
     stayOnPage(view, isChoosing);
-    // Behind the last word of a row, the same place is also the beginning of the next one.
-    const from = view.coordsAtPos($from.pos, -1).top < row.top ? $from.pos - 1 : $from.pos;
     const to = view.state.selection.head;
     step = from === to ? null : { doc, from, to, isUp };
   } else view.dispatch(view.state.tr.scrollIntoView());
@@ -87,6 +87,16 @@ function toEndOfRow(view: EditorView, isChoosing: boolean): boolean {
   hearCaret(view);
   if (pageEndAt(view)) stayOnPage(view, isChoosing);
   else view.dispatch(view.state.tr.scrollIntoView());
+  return true;
+}
+
+/** Firefox does not get out of a line to the right when a colleague's caret stands at its end. */
+function toNextLine(view: EditorView, isChoosing: boolean): boolean {
+  const { doc, selection: { $head, anchor, head }, tr } = view.state;
+  if ($head.parentOffset < $head.parent.content.size || !collaborators(view.state).some(({ pos }) => pos === head)) return false;
+  const next = Selection.findFrom(doc.resolve($head.after()), 1, true)?.head;
+  if (next === undefined) return false;
+  view.dispatch(tr.setSelection(TextSelection.create(doc, isChoosing ? anchor : next, next)).scrollIntoView());
   return true;
 }
 
@@ -130,10 +140,8 @@ function makeRoom(view: EditorView, event: CompositionEvent | InputEvent): void 
   // Like any letter over a whole script.
   if (isAll) tr.setNodeAttribute(0, 'element', 'action');
   tr.setSelection(TextSelection.create(tr.doc, from, from + first.length));
-  if (isEarly) {
-    event.preventDefault();
-    tr.ensureMarks(doc.nodeAt(from)?.marks ?? []);
-  }
+  if (!first) tr.ensureMarks(doc.nodeAt(from)?.marks ?? []);
+  if (isEarly) event.preventDefault();
   view.dispatch(tr);
 }
 
@@ -153,6 +161,7 @@ export function placesPlugin(): Plugin {
         if (isMac ? metaKey && key === 'ArrowRight' : !metaKey && key === 'End') return toEndOfRow(view, shiftKey);
         if (!metaKey && (key === 'ArrowUp' || key === 'ArrowDown')) return toNextRow(view, key === 'ArrowUp', shiftKey);
         if (!isFirefox || metaKey || (!selection.empty && !shiftKey) || (key !== 'ArrowLeft' && key !== 'ArrowRight')) return false;
+        if (key === 'ArrowRight' && toNextLine(view, shiftKey)) return true;
         return stepOver(view, key === 'ArrowLeft' ? 'left' : 'right', shiftKey);
       },
     },

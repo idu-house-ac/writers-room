@@ -392,6 +392,11 @@ test('a letter that takes several keys does the same as one from a single key', 
       await olive.click('Thunder', 'start');
       await press('Shift+ArrowDown');
     }],
+    ['from the end of a line in italics into the next one', () => ben.click('INT. BOAT'), async () => {
+      await olive.click('ROSA', 'start');
+      await press('ArrowLeft');
+      await press('Shift+ArrowRight', 2);
+    }],
     ['a word with a comment and with him in it', async () => {
       await (await ben.line('Thunder')).scrollIntoViewIfNeeded();
       const { left, right, y } = await ben.placeOf('pier', 'Thunder');
@@ -403,7 +408,7 @@ test('a letter that takes several keys does the same as one from a single key', 
     }],
   ];
   const before = await olive.read();
-  const marked = async () => (await olive.paper.locator('.comment-mark').allTextContents()).join('');
+  const inside = async (what: string) => (await olive.paper.locator(what).allTextContents()).join('');
   for (const [what, place, choose] of cases) {
     await place();
     const outcomes: string[] = [];
@@ -414,7 +419,7 @@ test('a letter that takes several keys does the same as one from a single key', 
       await page.waitForTimeout(100);
       if (steps.length) await olive.compose([...steps], result);
       else await page.keyboard.press(result);
-      const lines = async () => JSON.stringify([await olive.read(), await marked()]).replaceAll(result, '#');
+      const lines = async () => JSON.stringify([await olive.read(), await inside('.comment-mark'), await inside('strong, em')]).replaceAll(result, '#');
       if (!steps.length) {
         await olive.shows('#');
         outcomes.push(await lines());

@@ -165,23 +165,43 @@ function sideBySide(colleague: Element): HTMLElement[] {
 /**
  * Right behind a colleague at the end of words in bold, the browser has the caret in no text. From there WebKit takes the
  * whole script for the row: Home and End go to its ends, with Shift they choose all of it, and Down leads out of it. In
- * Firefox, Home does nothing. The end of the text in front of the colleague is the same place, and from there all is well.
+ * Firefox, Home and End do nothing. The end of the text in front of the colleague is the same place, and from there all is well.
+ * Where a new row begins, that would be the end of the row above, and it is the beginning of the text behind the colleague.
  */
 export function goBeforeColleague({ dom, composing }: Pick<EditorView, 'dom' | 'composing'>): void {
   const caret = dom.ownerDocument.getSelection();
   if (composing || !caret?.anchorNode || !caret.focusNode) return;
   const { anchorNode, anchorOffset, focusNode, focusOffset } = caret;
-  const [anchor, focus] = [textBefore(anchorNode, anchorOffset), textBefore(focusNode, focusOffset)];
-  if (anchor || focus) caret.setBaseAndExtent(anchor ?? anchorNode, anchor?.length ?? anchorOffset, focus ?? focusNode, focus?.length ?? focusOffset);
+  const [anchor, focus] = [textBeside(anchorNode, anchorOffset), textBeside(focusNode, focusOffset)];
+  if (anchor || focus) caret.setBaseAndExtent(...(anchor ?? [anchorNode, anchorOffset]), ...(focus ?? [focusNode, focusOffset]));
 }
 
-/** The text in front of the colleagues that stand in front of a place. */
-function textBefore(node: Node, offset: number): Text | null {
+/** The same place in the text around the colleagues that stand in front of it. */
+function textBeside(node: Node, offset: number): [Text, number] | null {
   let at: Node | null | undefined = node instanceof Element ? node.childNodes[offset - 1] : null;
   if (!isColleague(at)) return null;
+  const colleague = at;
   while (isColleague(at)) at = at.previousSibling;
   while (at instanceof Element && !at.matches('.ProseMirror-widget')) at = at.lastChild;
-  return at instanceof Text ? at : null;
+  if (!(at instanceof Text)) return null;
+  const texts = textsOf(colleague.closest('[data-element]')!);
+  const next = texts[texts.indexOf(at) + 1];
+  return next && isRowBetween(at, next) ? [next, 0] : [at, at.length];
+}
+
+/** Whether a new row begins between two texts, and not a new page. */
+function isRowBetween(text: Text, next: Text): boolean {
+  const range = text.ownerDocument.createRange();
+  range.setStartAfter(text);
+  range.setEndBefore(next);
+  if (range.cloneContents().querySelector('.page-break')) return false;
+  const letter = (node: Text, from: number) => {
+    range.setStart(node, from);
+    range.setEnd(node, from + 1);
+    return range.getBoundingClientRect();
+  };
+  const { top, bottom } = letter(next, 0);
+  return (top + bottom) / 2 > letter(text, text.length - 1).bottom;
 }
 
 /**
@@ -249,7 +269,7 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
       handleDOMEvents: {
         keydown(view, { key, ctrlKey }) {
           // On a Mac there are more such keys: Ctrl+A, Ctrl+E, Ctrl+N.
-          if (isWebKit ? /^(Arrow|Home|End|Page)/.test(key) || (isMac && ctrlKey) : isFirefox && key === 'Home') goBeforeColleague(view);
+          if (isWebKit ? /^(Arrow|Home|End|Page)/.test(key) || (isMac && ctrlKey) : isFirefox && /^(Home|End|ArrowRight)$/.test(key)) goBeforeColleague(view);
           return false;
         },
       },

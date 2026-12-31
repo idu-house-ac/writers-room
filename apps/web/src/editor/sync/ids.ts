@@ -101,12 +101,12 @@ export function lineIdsPlugin(cutState: CutState): Plugin {
         // The browser composes a letter in the text itself. If the line got its id only with that letter, it would be
         // drawn anew underneath, and the letter would come twice. So the empty line that only this page has gets it now.
         compositionstart(view) {
-          const { doc, selection, tr } = view.state;
+          const { doc, selection, storedMarks, tr } = view.state;
           doc.nodesBetween(selection.from, selection.to, (line, pos) => {
             if (!line.attrs.id) tr.setNodeAttribute(pos, 'id', newLineId());
             return false;
           });
-          if (view.editable && tr.docChanged) view.dispatch(tr);
+          if (view.editable && tr.docChanged) view.dispatch(tr.setStoredMarks(storedMarks));
           return false;
         },
       },
@@ -131,8 +131,7 @@ export function lineIdsPlugin(cutState: CutState): Plugin {
       for (const { pos, id } of set) tr.setNodeAttribute(pos, 'id', id);
       for (const { from, to } of [...remove].sort((a, b) => b.from - a.from)) tr.delete(from, to);
       // The look of the next letter, which is forgotten with every change.
-      if (newState.storedMarks) tr.setStoredMarks(newState.storedMarks);
-      return tr;
+      return tr.setStoredMarks(newState.storedMarks);
     },
   });
 }

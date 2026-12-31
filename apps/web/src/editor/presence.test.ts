@@ -259,10 +259,15 @@ describe('the caret of this person', () => {
     expect(getSelection()).toMatchObject({ focusNode: text, focusOffset: 1 });
   });
 
-  it('is in the words in front of a colleague before a key takes it elsewhere', () => {
-    /** With | where the browser has the caret; with two of them, the first is where the choice began. */
-    const before = (html: string, [anchor, focus = anchor]: (readonly [string, number])[]) => {
+  it('is in the words in front of a colleague before a key takes it elsewhere, or behind them at the beginning of a row', () => {
+    /** Where the browser has the caret; with two places, the choice began at the first one. In `lower` are the words of the next row. */
+    const before = (html: string, [anchor, focus = anchor]: (readonly [string, number])[], lower = '') => {
       const view = shown(html);
+      // Nothing has a place in jsdom.
+      Range.prototype.getBoundingClientRect = function () {
+        const y = lower && lower.includes((this.startContainer as Text).data) ? 16 : 0;
+        return { top: y, bottom: y + 16 } as DOMRect;
+      };
       const [a, f] = [anchor!, focus!].map(([what, offset]) => [what ? document.querySelector(what)! : document.querySelector('p')!, offset] as const);
       const caret = getSelection()!;
       caret.setBaseAndExtent(...a!, ...f!);
@@ -276,6 +281,11 @@ describe('the caret of this person', () => {
     expect(before(line, [['strong', 2], ['p', 0]])).toEqual(['here|', 'P 0']);
     expect(before(line, [['p', 0], ['strong', 2]])).toEqual(['P 0', 'here|']);
     expect(before(`One <strong>two</strong>${ben}${ben} three`, [['p', 4]])).toEqual(['two|', 'two|']);
+    // The end of the row above would be another place for Home and End.
+    expect(before(line, [['strong', 2]], ' now')).toEqual(['| now', '| now']);
+    expect(before(line, [['strong', 2], ['p', 0]], ' now')).toEqual(['| now', 'P 0']);
+    expect(before(`One ${ben}${ben}<em>two</em>`, [['p', 3]], 'two')).toEqual(['|two', '|two']);
+    expect(before(`One ${ben}<span class="page-break ProseMirror-widget">2.</span>two`, [['p', 2]], 'two')).toEqual(['One |', 'One |']);
     // Nobody in front of it, or nothing in front of them.
     expect(before(line, [['strong', 1]])).toEqual(['STRONG 1', 'STRONG 1']);
     expect(before(`${ben}two`, [['p', 1]])).toEqual(['P 1', 'P 1']);

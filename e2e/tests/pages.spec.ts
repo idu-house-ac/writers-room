@@ -1,5 +1,5 @@
 // The pages on the screen are those of the PDF: every line ends where the shared package says, also while somebody types.
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { ELEMENT_TYPES, getProfile, paginate, sheets, shownText, type ElementType, type ScriptBlock, type SheetLine } from '../../packages/shared/src/index';
 import { OLIVE, archive, connect, type Project } from './people';
 import { expect, test } from './script';
@@ -42,6 +42,38 @@ const rowsOnScreen = (page: Page) =>
       return begins;
     }),
   );
+
+/** Brings something into the middle of the window. The browser may still be on its way to the caret when it begins. */
+const toMiddle = (element: Locator) =>
+  expect(async () => {
+    const y = await element.evaluate((it) => (it.scrollIntoView({ block: 'center' }), it.getBoundingClientRect().y));
+    await element.page().waitForTimeout(100);
+    expect((await element.boundingBox())?.y).toBe(y);
+  }).toPass();
+
+/** In which row of its line the caret stands. */
+const rowOfCaret = (page: Page) =>
+  page.evaluate(() => {
+    const { focusNode, focusOffset } = getSelection()!;
+    const line = (focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest('[data-element]')!;
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT, (node) => (node.parentElement!.closest('.ProseMirror-widget') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+    const range = document.createRange();
+    let rows = 0;
+    let bottom = -Infinity;
+    while (walker.nextNode()) {
+      for (let i = 0; i < walker.currentNode.nodeValue!.length; i++) {
+        range.setStart(walker.currentNode, i);
+        range.collapse(true);
+        if (range.comparePoint(focusNode!, focusOffset) < 1) return rows;
+        range.setEnd(walker.currentNode, i + 1);
+        const rect = range.getClientRects()[0]!;
+        if ((rect.top + rect.bottom) / 2 < bottom) continue;
+        rows++;
+        bottom = rect.bottom;
+      }
+    }
+    return rows;
+  });
 
 /** What stands where on the page, and what should. */
 async function differences(page: Page, written: ScriptBlock[]) {
@@ -312,17 +344,54 @@ test('the caret stays on its page when the last row is short', async ({ playwrig
     expect((await olive.read())[1], 'nothing was replaced').toBe(`action: ${text}`);
   }
 
+  // Once something else is chosen, a new walk begins where the caret is.
+  await page.mouse.click(end.right, end.next);
+  const below = await written();
+  await page.mouse.click(column, end.last - end.height);
+  for (const key of ['Shift+ArrowDown', 'ArrowRight', 'ArrowDown']) await page.keyboard.press(key);
+  expect(await written(), 'down after the choice was given up').toBe(below);
+
   // Between two pages there is nothing to write in, so a click there changes nothing.
   const later = page.locator('.paper [data-element="action"] .page-break').nth(1);
-  await later.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  await toMiddle(later);
   const { x, y, height } = (await later.boundingBox())!;
   await page.mouse.click(x + 200, y + height + end.height / 2);
   await page.keyboard.press('Home');
-  await pageBreak.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  await toMiddle(pageBreak);
   const gap = (await pageBreak.boundingBox())!;
   await page.mouse.click(gap.x + 200, gap.y + gap.height / 2);
   await page.waitForTimeout(200);
   expect((await pageBreak.boundingBox())!.y, 'the window after a click between two pages').toBe(gap.y);
+
+  // A colleague can break the rows anew in the middle of a walk. Then the next step is one row, too.
+  const colleague = await arrive(OLIVE);
+  await colleague.open(project);
+  /** Behind how many letters of the line the page ends. */
+  const pageEnd = () =>
+    page.locator('.paper [data-element="action"]').evaluate((line) => {
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      range.setEndBefore(line.querySelector('.page-break')!);
+      return range.toString().length;
+    });
+  const words = 'and there again ';
+  for (const [key, rows] of [['ArrowDown', 1], ['ArrowUp', -1]] as const) {
+    await toMiddle(pageBreak);
+    await page.mouse.click(column, end.last - end.height + (await pageBreak.boundingBox())!.y - top);
+    await page.keyboard.press('ArrowDown');
+    const before = await pageEnd();
+    await colleague.page.locator('.paper [data-element="sceneHeading"]').click();
+    await colleague.page.keyboard.press('End');
+    await colleague.page.keyboard.press('ArrowRight');
+    await colleague.type(words);
+    await expect.poll(pageEnd).toBe(before + words.length);
+    const row = await rowOfCaret(page);
+    await page.keyboard.press(key);
+    expect(await rowOfCaret(page), `${key} after a colleague wrote further up`).toBe(row + rows);
+    for (let i = 0; i < words.length; i++) await colleague.page.keyboard.press('Backspace');
+    await expect.poll(pageEnd).toBe(before);
+  }
+  await colleague.page.context().close();
   await archive(api, project.id);
   await api.dispose();
 });

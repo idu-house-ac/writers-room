@@ -14,3 +14,12 @@ it('the look of the next letter stays when a line gets another id', async () => 
   p.type('s');
   expect(view.state.doc.toJSON().content).toMatchObject([{ content: [{ text: 's' }, { text: 'lls ring', marks: [{ type: 'bold' }] }] }]);
 });
+
+it('the look of the first letter in an empty script stays, also when that letter is composed', async () => {
+  const { view } = await page();
+  view.dispatch(view.state.tr.addStoredMark(view.state.schema.marks.bold!.create()));
+  expect(view.state.doc.firstChild!.attrs.id, 'only this page has the line').toBeNull();
+  view.dom.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  expect(view.state.doc.firstChild!.attrs.id).not.toBeNull();
+  expect(view.state.storedMarks?.map(({ type }) => type.name)).toEqual(['bold']);
+});

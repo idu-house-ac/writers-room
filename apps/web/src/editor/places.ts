@@ -76,15 +76,26 @@ function toNextRow(view: EditorView, isUp: boolean, isChoosing: boolean): boolea
     return isUp ? bottom < row.bottom && bottom > row.top - near : top > row.top && top < row.bottom + near;
   });
   const step = placesKey.getState(view.state);
-  const last = step?.to === at ? step : null;
+  let last = step?.to === at ? step : null;
   if ((!isNear && !last) || !caret?.focusNode) return false;
-  const isBack = last && last.isUp !== isUp;
-  if (last) {
-    const { node, offset } = view.domAtPos(isBack && isChoosing ? last.at : last.from);
+  const goTo = (pos: number) => {
+    const { node, offset } = view.domAtPos(pos);
     if (isChoosing) caret.extend(node, offset);
     else caret.collapse(node, offset);
+  };
+  const goOneRow = (up: boolean) => caret.modify(isChoosing ? 'extend' : 'move', up ? 'backward' : 'forward', 'line');
+  if (last) {
+    goTo(last.from);
+    goOneRow(last.isUp);
+    const here = view.posAtDOM(caret.focusNode, caret.focusOffset);
+    // What a colleague writes can break the rows anew. Then the walk has not come from the row beside this one.
+    if (here !== at && here !== at + 1) {
+      goTo(at);
+      last = null;
+    }
   }
-  for (let rows = !last ? 1 : isBack ? 0 : 2; rows; rows--) caret.modify(isChoosing ? 'extend' : 'move', isUp ? 'backward' : 'forward', 'line');
+  if (last && last.isUp !== isUp) goTo(isChoosing ? last.at : last.from);
+  else goOneRow(isUp);
   const range = view.dom.ownerDocument.createRange();
   const next = breaks.find((element) => (range.selectNode(element), range.comparePoint(caret.focusNode!, caret.focusOffset) < 0));
   hearCaret(view);
@@ -165,11 +176,11 @@ export function placesPlugin(): Plugin {
     key: placesKey,
     state: {
       init: () => null,
-      apply(tr, previous) {
+      apply(tr, previous, { selection }) {
         const step = tr.getMeta(placesKey) as Step | null | undefined;
         if (step !== undefined) return step;
-        // The walk is over once this person writes, or is elsewhere. What colleagues write only moves its places along.
-        if (!previous || (tr.docChanged && !tr.getMeta(FROM_SCRIPT))) return null;
+        // The walk is over once this person writes, chooses something else, or is elsewhere. What colleagues write only moves its places along.
+        if (!previous || (!tr.getMeta(FROM_SCRIPT) && (tr.docChanged || !tr.selection.eq(selection)))) return null;
         const [from, at, to] = [previous.from, previous.at, previous.to].map((pos) => tr.mapping.map(pos)) as [number, number, number];
         return to === tr.selection.head ? { ...previous, from, at, to } : null;
       },

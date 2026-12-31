@@ -167,3 +167,47 @@ test('what is easily pushed aside stands on the page where it stands on paper', 
   await archive(api, project.id);
   await api.dispose();
 });
+
+test('End stays in its row, also in the last ones of a page', async ({ playwright, arrive }) => {
+  const api = await connect(playwright, OLIVE);
+  const text = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
+  const made = await api.post('/api/projects', { data: { title: 'Rows', formatProfile: 'feature', lines: [{ id: 'one', element: 'sceneHeading', runs: [{ text: 'INT. ROOM - DAY' }] }, { id: 'two', element: 'action', runs: [{ text: `${text}. ${text}.` }] }] } });
+  expect(made.status(), await made.text()).toBe(201);
+  const { project } = (await made.json()) as { project: Project };
+  const olive = await arrive(OLIVE);
+  const { page } = olive;
+  await olive.open(project);
+  await page.evaluate(() => document.fonts.ready);
+  const pageBreak = page.locator('.paper [data-element="action"] .page-break').first();
+  await pageBreak.scrollIntoViewIfNeeded();
+  const line = olive.lines.nth(1);
+  const [{ x, width }, { y }] = [(await line.boundingBox())!, (await pageBreak.boundingBox())!];
+  const height = await line.evaluate((element) => parseFloat(getComputedStyle(element).lineHeight));
+  /** The row that ends at the caret, or the words that are chosen. */
+  const words = (alter: boolean) =>
+    page.evaluate((alter) => {
+      const chosen = getSelection()!;
+      if (alter) chosen.modify('extend', 'backward', 'lineboundary');
+      return chosen.toString().trim();
+    }, alter);
+  const rows = new Set<string>();
+  for (const [row, above] of [3, 2, 1].entries()) {
+    const middle = y - (above - 0.5) * height;
+    await page.mouse.click(x + width / 2, middle);
+    await page.keyboard.press('End');
+    await page.keyboard.press('End');
+    const caret = () => page.evaluate(() => {
+      const { top, bottom } = document.querySelector('.paper')!.contains(getSelection()!.focusNode) ? getSelection()!.getRangeAt(0).getClientRects()[0]! : { top: 0, bottom: 0 };
+      return (top + bottom) / 2;
+    });
+    expect(Math.abs((await caret()) - middle), `${above} above the end of the page`).toBeLessThan(height / 2);
+    const whole = await words(true);
+    expect(whole.length, whole).toBeGreaterThan(40);
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+End');
+    expect(await words(false)).toBe(whole);
+    expect(rows.add(whole).size).toBe(row + 1);
+  }
+  await archive(api, project.id);
+  await api.dispose();
+});

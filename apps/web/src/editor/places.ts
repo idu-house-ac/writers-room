@@ -1,6 +1,6 @@
 // At some places the browser knows two spots for one place in the text. There the caret would stand still for one press
 // of an arrow key, or be seen at the top of the next page after a press of End.
-import { Plugin, TextSelection, type EditorState } from '@tiptap/pm/state';
+import { Plugin, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { lineBreaksKey } from './lineBreaks';
 import { pageBreaksOf } from './pagination';
@@ -11,20 +11,20 @@ export const isMac = /Mac|iPhone|iPad/.test(platform);
 const isFirefox = /Firefox\//.test(userAgent);
 
 /**
- * Where End goes from here when a page ends below this row, in the middle of a line: in front of the last space of the
- * page. Behind it begins the next page. `isInRow` tells whether a place is in the same row as the caret.
+ * To the end of this row. Where a page ends in the middle of a line, the browser puts the caret behind the last space of
+ * the page. The next page begins there, so it goes in front of that space.
  */
-export function endOfPage(state: EditorState, isInRow: (pos: number) => boolean): number | null {
-  const { $head } = state.selection;
-  const next = pageBreaksOf(state).find((pos) => pos > $head.pos);
-  if (!next || next >= $head.end() || state.doc.textBetween(next - 1, next) !== ' ' || !isInRow(next - 1)) return null;
-  return next - 1;
-}
-
-function isInRowOfCaret(view: EditorView, pos: number): boolean {
-  const caret = view.coordsAtPos(view.state.selection.head);
-  const there = view.coordsAtPos(pos);
-  return there.top < caret.bottom && there.bottom > caret.top;
+function toEndOfRow(view: EditorView, isChoosing: boolean): boolean {
+  const breaks = pageBreaksOf(view.state);
+  const { from, $to } = view.state.selection;
+  if (!breaks.some((pos) => pos > from && pos < $to.end())) return false;
+  view.dom.ownerDocument.getSelection()?.modify(isChoosing ? 'extend' : 'move', 'forward', 'lineboundary');
+  hearCaret(view);
+  const { doc, selection, tr } = view.state;
+  const { head } = selection;
+  if (breaks.includes(head) && doc.textBetween(head - 1, head) === ' ') tr.setSelection(TextSelection.create(doc, isChoosing ? selection.anchor : head - 1, head - 1));
+  view.dispatch(tr.scrollIntoView());
+  return true;
 }
 
 /** Firefox stops on both sides of the signs that tell it where a row may end. Nobody sees them, so that takes one press more. */
@@ -44,14 +44,10 @@ export function placesPlugin(): Plugin {
     props: {
       handleKeyDown(view, { key, altKey, ctrlKey, metaKey, shiftKey }) {
         const { selection } = view.state;
-        if (altKey || ctrlKey || view.composing || !(selection instanceof TextSelection) || (!selection.empty && !shiftKey)) return false;
-        if (metaKey ? isMac && key === 'ArrowRight' : key === 'End') {
-          const end = endOfPage(view.state, (pos) => isInRowOfCaret(view, pos));
-          if (end === null) return false;
-          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, shiftKey ? selection.anchor : end, end)).scrollIntoView());
-          return true;
-        }
-        if (!isFirefox || metaKey || (key !== 'ArrowLeft' && key !== 'ArrowRight')) return false;
+        if (altKey || ctrlKey || view.composing || !(selection instanceof TextSelection)) return false;
+        // On a Mac, End is not for the caret.
+        if (isMac ? metaKey && key === 'ArrowRight' : !metaKey && key === 'End') return toEndOfRow(view, shiftKey);
+        if (!isFirefox || metaKey || (!selection.empty && !shiftKey) || (key !== 'ArrowLeft' && key !== 'ArrowRight')) return false;
         return stepOver(view, key === 'ArrowLeft' ? 'left' : 'right', shiftKey);
       },
     },

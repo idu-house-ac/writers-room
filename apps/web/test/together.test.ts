@@ -1082,6 +1082,20 @@ describe('lines that are selected to the end while a colleague goes on writing t
     room.settle();
     expect(room.text).toBe('INT. BAR / INT. HALL / It rains.');
   });
+
+  it('but not with the beginning of the first line, when Undo has selected them again from behind it', () => {
+    const { room, ann } = two(['1', 'Ann sings.'], ['2', 'Ben claps.'], ['3', 'It rains.']);
+    ann.goTo(0, 4, 1, 10);
+    ann.backspace();
+    room.settle();
+    ann.goTo(1, 0, 1, 2);
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(room.text).toBe('Ann sings. / Ben claps. / It rains.');
+    ann.cutSelected();
+    room.settle();
+    expect(room.text).toBe('Ann  / It rains.');
+  });
 });
 
 it('Enter begins a new line below, also after something was selected from the end upwards and Shift has gone back again', () => {

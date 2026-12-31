@@ -728,6 +728,7 @@ export class ScriptBinding {
       set(again);
       this.stay(tr);
       this.atEnd ||= wanted!.atEnd && !again.endGone;
+      this.atStart = !tr.selection.empty && tr.selection.$from.parentOffset === 0;
       return;
     }
     const back = this.wayBack();

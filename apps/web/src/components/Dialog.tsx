@@ -4,8 +4,8 @@ import { focusAgain } from '../lib/focus';
 /** What Tab stops at. */
 const STOPS = ['a[href]', 'button', 'input', 'select', 'textarea', '[tabindex="0"]'].map((what) => `${what}:not(:disabled)`).join();
 
-/** `wide`: 680 px, so many pixels, or as wide as the window ("xl"). */
-export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean | 'xl' | number }) {
+/** `wide`: 680 px, so many pixels, or as wide as the window ("xl"). `stays`: a click beside the window does not close it, because what is in it would be lost. */
+export function Dialog({ title, onClose, children, wide, stays }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean | 'xl' | number; stays?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const heading = useId();
   const [before] = useState(() => document.activeElement);
@@ -39,7 +39,7 @@ export function Dialog({ title, onClose, children, wide }: { title: string; onCl
         if (e.target !== e.currentTarget) return;
         // The browser would take the keyboard away from where it goes back to.
         e.preventDefault();
-        onClose();
+        if (!stays) onClose();
       }}
     >
       {edge(-1)}

@@ -109,6 +109,13 @@ Open a project and type. The editor follows the usual screenwriting flow:
 
 **Undo** goes back about a sentence at a time, and the window goes to what it has changed.
 
+**Scripts from other programs, and back to them**
+
+- **Import a script** on the Projects page takes a Final Draft (.fdx), Fountain (.fountain) or text (.txt) file. You can also drop one anywhere on that page, or choose it under **New project**. It becomes a new project; a script that is already here is never changed by it. Starting projects is for the team.
+- Before that you see how many pages, scenes and characters there are, the first page as it will look, and **what was not taken over**, with the words and where they stood. Notes are such a thing: **Copy all of this** puts them on the clipboard. Your file stays as it is.
+- A PDF cannot be read. Save the script as Final Draft or Fountain in the program in which it was written.
+- **Download…** in the menu **File** above a script makes a PDF, Final Draft, Fountain or text file. Final Draft and Fountain files can be brought back in.
+
 **Finding your way**
 
 - Page view shows pages as they will print, with (MORE) and (CONT'D) on split dialogue. Draft view hides page breaks.

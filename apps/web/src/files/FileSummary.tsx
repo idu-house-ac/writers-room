@@ -119,7 +119,7 @@ export function FileSummary({ file, script, busy, setBusy, onBack, onCreated }: 
           </p>
         </div>
         {!scenes && lines.length > 0 && <p className="notice">No scene headings were found. It can come in as plain lines, and you choose the elements yourself.</p>}
-        {kind === 'txt' && scenes > 0 && <p className="notice">This is plain text, so headings, names and speeches were found by how they look. Go through the script afterwards and see whether everything is right.</p>}
+        {kind === 'txt' && scenes > 0 && <p className="notice">This is plain text, so headings, names and speeches were found by how they look. Go through the script afterwards and see whether everything is right.{lines[0]?.element !== 'sceneHeading' && ' If the file has a title page, its lines are now the first ones of the script.'}</p>}
         {unsure.length > 0 && (
           <p className="notice">
             Some accents may be wrong, because this file does not say how its letters are written. Look at these: <b>{unsure.join(', ')}</b>

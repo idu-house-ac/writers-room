@@ -86,11 +86,15 @@ const TRANSITION = /^[^\p{Ll}]{0,40}\bTO:$|^(?:FADE OUT|FADE TO BLACK|CUT TO BLA
 const NO_NAME = /\b(?:POV|P\.O\.V|LATER|CONTINUOUS|ANGLE|CLOSE|WIDE|INSERT|MONTAGE|INTERCUT|SERIES|FLASHBACK|CREDITS?|TITLES?|SUPER|THE END|END OF|BLACK|BACK TO|DAY|NIGHT|MORNING|EVENING|SHOT|ACT|SCENE|CHAPTER|PART|EPISODE|FADE|VERSE|CHORUS|REFRAIN|BRIDGE|WARNING|NOTES?)\b/;
 /** Lines in capitals that nobody is called, and below which a page can end. */
 const NOBODY = /\bLATER$|^(?:THE )?END\b|^OMIT|^(?:INSERT|INTERCUT|MONTAGE|FLASHBACK|BACK TO)\b/;
+/** Lines with one of those words that are no names either when they come back often. NIGHT NURSE and MR. BLACK are. */
+const NEVER = /^(?:LATER|CONTINUOUS|BLACK|DAY|NIGHT|MORNING|EVENING|MONTAGE|SERIES|TITLES?|CREDITS?|SUPER|REFRAIN|BRIDGE|WARNING|NOTES?|(?:ACT|SCENE|CHAPTER|PART|EPISODE|VERSE|CLOSE|WIDE|ANGLE|FADE)\b.*|.*\b(?:POV|SHOT|LATER|ANGLE))$/;
 const PLACE = /^(?:ON|AT|IN|INSIDE|OUTSIDE|UNDER|OVER|BACK|FROM|NEAR|BEHIND|ACROSS|FURTHER|MEANWHILE|SAME|VARIOUS|HOURS|MINUTES|MOMENTS)\b/;
 const EXTENSION = /\((?:V\.?\s?O\.?|O\.?\s?S\.?|O\.?\s?C\.?|CONT[’'.]?D?\.?|ON (?:THE )?PHONE|FILTERED|PRE-?LAP|SUBTITLED?)[^()]*\)/i;
 const CONTINUED = /\(\s*CONT(?:[’'.]?D|INUED|INUING)?\.?\s*\)/i;
 
 const inCapitals = (text: string) => text === text.toUpperCase() && text !== text.toLowerCase();
+/** Names in capitals can have small letters in them: McCLANE, DeSHAWN, GROß. */
+const allCapitals = (name: string) => name.replaceAll('ß', 'ẞ').replace(/(?<!\p{L})(?:Mc|Mac|De|Di|Du|La|Le|Van|Von)(?=\p{Lu}{2})/gu, (all) => all.toUpperCase());
 /** "INT. BAR. EVENING." ends with a full stop. In small letters that is a sentence, unless nothing but a time of the day stands there. */
 const STOP = /^(?!EST)[^\p{Ll}]*[^\p{Ll}.]\.$/u;
 const TIME = /[-–—.]\s*(?:DAY|NIGHT|MORNING|AFTERNOON|EVENING|NOON|MIDNIGHT|DAWN|DUSK|SUNRISE|SUNSET|LATER|CONTINUOUS)\.$/i;
@@ -102,8 +106,8 @@ const isHeading = (text: string, asked = false) =>
 function rowsOf(text: string, isNew: (letter: number) => boolean): { rows: Row[]; out: Row['out'] } {
   const lines: { letters: number; words: string; star: boolean; indent: number; above: number; page: number }[] = [];
   let [letters, above] = [0, 0];
-  // Stars in the margin mark what is new in a revision. From some PDFs they come right behind the words.
-  const stars = (text.match(/\S[ \t]\*+[ \t]*$/gm) ?? []).length > 2 ? /\s+\*+$/ : /\s{2,}\*+$/;
+  // Stars in the margin mark what is new in a revision. From some PDFs they come right behind the words, one at a time.
+  const stars = (text.match(/[^\s*][ \t]\*[ \t]*$/gm) ?? []).length > 2 ? /(?<=[^\s*])(?:\s+\*|\s{2,}\*+)$/ : /(?<=[^\s*])\s{2,}\*+$/;
   text.split('\f').forEach((page, at) => {
     for (const raw of plainCharacters(page).split('\n')) {
       const line = plainSigns(raw).replaceAll('\t', TAB);
@@ -114,7 +118,7 @@ function rowsOf(text: string, isNew: (letter: number) => boolean): { rows: Row[]
       letters += lettersOf(line).length;
     }
   });
-  const paper = paperOf(lines, { couldBeName: (words) => couldBeName(words) && !NOBODY.test(words), isFixed: (words) => HEADING.test(words.replace(NUMBERED, '')) || isHeading(words) || TRANSITION.test(words) });
+  const paper = paperOf(lines, { couldBeName: (words) => couldBeName(words) && !NOBODY.test(words), isFixed: (words) => HEADING.test(words.replace(NUMBERED, '')) || isHeading(words) || TRANSITION.test(words), isTransition: (words) => TRANSITION.test(words) });
   const numbers = lines.some(({ words }) => NUMBERED.test(words)) ? MARGIN : NUMBERED;
   const inFront = (words: string) => NUMBERED.exec(words) ?? numbers.exec(words);
   /** The same number once more at the end of the line. */
@@ -154,7 +158,7 @@ const bareName = (text: string) => text.replace(/\s*\([^()]*\)/g, '').trim();
 
 function couldBeName(text: string): boolean {
   const name = bareName(text);
-  if (name.length > 38 || name.split(/\s+/).length > 6 || text.startsWith('(') || !inCapitals(name) || isHeading(text) || TRANSITION.test(text)) return false;
+  if (name.length > 38 || name.split(/\s+/).length > 6 || /^[(>]/.test(text) || !inCapitals(allCapitals(name)) || isHeading(text) || TRANSITION.test(text)) return false;
   return !/[.!?,;:…–—-]$|["“”]/.test(name) || /\b(?:JR|SR|MR|MRS|MS|DR|ST|NO)\.$/.test(name);
 }
 
@@ -208,9 +212,14 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   const cues = rows.flatMap((row, i) => (!row.numbered && isSpoken(rows[i + 1]) && !rows[i + 1]!.page && couldBeName(row.text) ? [rows[i + 1]!] : []));
   /**
    * Some paragraphs have an empty line between them and some do not: then the empty lines mean something. On web pages they
-   * can stand between a name and its speech as well, and mean nothing.
+   * can stand between a name and its speech as well, and mean nothing. So do they when only headings or action have them, and
+   * the names that come back stand directly below other lines.
    */
-  const spacesTell = withSpace > 0.1 && withSpace < 0.95 && cues.filter((below) => below.above).length * 2 <= cues.length;
+  const directly = rows.filter((row, i) => i > 0 && !row.page && !row.numbered && isSpoken(rows[i + 1]) && !rows[i + 1]!.above && !rows[i + 1]!.page && couldBeName(row.text));
+  const often = new Map<string, number>();
+  for (const { text } of directly) often.set(bareName(text), (often.get(bareName(text)) ?? 0) + 1);
+  const again = directly.filter(({ text }) => often.get(bareName(text))! > 1);
+  const spacesTell = withSpace > 0.1 && withSpace < 0.95 && again.filter((row) => row.above).length >= again.length * 0.8 && cues.filter((below) => below.above).length * 2 <= cues.length;
   const longest = rows.reduce((most, row) => Math.max(most, row.text.length), 0);
   /** Lines broken where the column ends, as on paper; otherwise each line is a whole paragraph. */
   const broken = longest <= 80 && rows.length > 2 && rows.some((row, i) => i > 0 && !row.isNew);
@@ -227,7 +236,7 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   const known = new Set(names.map((name) => name.toUpperCase()));
   const sure = (i: number) => {
     const name = bareName(rows[i]!.text);
-    return known.has(name) || EXTENSION.test(rows[i]!.text) || (seen.get(name)! > 1 && name.length > 1 && !NO_NAME.test(name) && !PLACE.test(name)) || /^\([^()]*\)?$/.test(rows[i + 1]!.text);
+    return known.has(name.toUpperCase()) || EXTENSION.test(rows[i]!.text) || (seen.get(name)! > (NO_NAME.test(name) ? 2 : 1) && name.length > 1 && !NEVER.test(name) && !NOBODY.test(name) && !PLACE.test(name)) || /^\([^()]*\)?$/.test(rows[i + 1]!.text);
   };
   // Where action stands. A page number can stand further to the left.
   const margin = rows.reduce((least, row, i) => (candidates[i] || !/\p{L}/u.test(row.text) ? least : Math.min(least, row.indent)), Infinity);
@@ -238,11 +247,12 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   const width = wide(rows.map((row) => row.text.length).filter((length) => length > 45), 60);
   const speechWidth = wide(rows.filter((row, i) => candidates[i - 1] && row.text.length <= 45).map((row) => row.text.length), 35);
   const isName = rows.map((row, i) => {
-    if (!candidates[i]) return false;
+    if (!candidates[i] || /^OMIT/.test(row.text)) return false;
     const next = rows[i + 1]!.text;
     if (placed) return row.indent - margin >= 8;
     if (row.more || CONTINUED.test(row.text)) return true;
-    if (!spacesTell && /^\p{Ll}/u.test(next)) return false;
+    // The rest of a sentence, unless it is a paragraph of its own.
+    if (!spacesTell && /^\p{Ll}/u.test(next) && !(rows[i + 1]!.isNew && sure(i))) return false;
     if (sure(i)) return true;
     return !NO_NAME.test(row.text) && !PLACE.test(row.text) && !(broken && next.length > speechWidth + 3);
   });

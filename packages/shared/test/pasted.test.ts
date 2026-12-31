@@ -79,10 +79,19 @@ describe('text that is pasted from another program', () => {
       const few = ['MARTHA', 'I never said that it would be easy', 'to find her.', 'TOMAS', 'You did.'];
       expect(lines(few.map((text) => [{ text }]), few.join('\n'))).toEqual(['character: MARTHA', 'dialogue: I never said that it would be easy to find her.', 'character: TOMAS', 'dialogue: You did.']);
     });
+    it('can begin with a small letter below a name', () => {
+      const rows = ['INT. SHED - DAY', 'Rain.', 'MARTHA', 'hey, did you lock the door?', 'TOMAS', 'no.', 'MARTHA', 'then go back.', 'TOMAS', 'why me?'];
+      const { lines } = pastedText(rows.map((text) => [{ text }]), rows.join('\n'), true).read([]);
+      expect(lines.map(({ element }) => element)).toEqual(['sceneHeading', 'action', ...Array<string[]>(4).fill(['character', 'dialogue']).flat()]);
+    });
     it('go on where a page ended', () => {
       const cut = ['INT. DINER - NIGHT', 'SARAH', 'They are here again, and I do', '(MORE)', '2.', "SARAH (CONT'D)", 'not know who sent them.'];
       expect(lines(cut.map((text) => [{ text }]), cut.join('\n'))).toEqual(['sceneHeading: INT. DINER - NIGHT', 'character: SARAH', 'dialogue: They are here again, and I do not know who sent them.']);
     });
+  });
+  it('does not take an email with remarks between the quoted lines for a script', () => {
+    const rows = ['> INT. SHED - DAY', '>', '> MARTHA', '> You are late.', 'Why is she so angry here?', '> TOMAS', '> I know.', '> MARTHA', '> Sit down.', 'I would cut this.', '> TOMAS', '> No.'];
+    expect(pastedText(rows.map((text) => [{ text }]), rows.join('\n'), false).read([]).lines.filter(({ element }) => element !== 'action')).toEqual([]);
   });
   it('has the capitals that were shown, whichever of the two forms has them', () => {
     const shown = [[{ text: 'INT. SHED - DAY' }], [bold('MARTHA')], [{ text: 'Not tonight.' }]];

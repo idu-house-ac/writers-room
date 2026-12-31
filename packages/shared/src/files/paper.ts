@@ -18,6 +18,7 @@ export interface Judge {
   couldBeName: (words: string) => boolean;
   /** A scene heading or a transition. */
   isFixed: (words: string) => boolean;
+  isTransition: (words: string) => boolean;
 }
 
 const MORE = /^\(?\s*MORE\s*\)$/i;
@@ -122,7 +123,7 @@ const numbersIn = (marks: readonly Numbered[]) => new Set(marks.map(({ n }) => n
  * break. In a text without them it takes numbers that rise from page to page, about as far apart as pages are long, or a
  * "(MORE)" or "CONTINUED" beside the number.
  */
-export function paperOf(lines: readonly PaperLine[], { couldBeName, isFixed }: Judge): Map<number, Extract<What, 'paper' | 'sceneNumber'>> {
+export function paperOf(lines: readonly PaperLine[], { couldBeName, isFixed, isTransition }: Judge): Map<number, Extract<What, 'paper' | 'sceneNumber'>> {
   const paper = new Map<number, 'paper' | 'sceneNumber'>();
   const wordsAt = (i: number) => lines[i]?.words ?? '';
   let rows = 0;
@@ -164,12 +165,14 @@ export function paperOf(lines: readonly PaperLine[], { couldBeName, isFixed }: J
     // "(more)" below a name says how something is spoken.
     if ((MORE.test(words) && (/MORE/.test(words) || !isBelowName(i))) || CONTINUED.test(words)) paper.set(i, 'paper');
   });
-  // The number of a scene from the margin, as a line of its own.
-  const isPair = lines.map(({ words }) => SCENE_NUMBER.test(words));
+  // The number of a scene from the margin, as a line of its own directly below its heading. A number that stands apart is seen
+  // in the film, as in a countdown.
+  const isPair = lines.map(({ words, above }) => !above && SCENE_NUMBER.test(words));
   const pairs = isPair.filter(Boolean).length;
   const isHeading = (i: number) => isFixed(wordsAt(i)) || /^OMIT/i.test(wordsAt(i));
-  const below = lines.flatMap(({ words }, i) => (/^\d{1,3}[A-Z]?$/.test(words) && isHeading(i - 1) ? [i] : []));
-  if (below.length > 2) for (const i of below) paper.set(i, 'sceneNumber');
+  const below = lines.flatMap(({ words }, i) => (/^\d{1,3}[A-Z]?$/.test(words) && !lines[i]!.above && isHeading(i - 1) && !isTransition(wordsAt(i - 1)) ? [i] : []));
+  const rising = below.filter((i, k) => k && parseInt(wordsAt(i)) >= parseInt(wordsAt(below[k - 1]!))).length;
+  if (below.length > 2 && rising >= (below.length - 1) * 0.8) for (const i of below) paper.set(i, 'sceneNumber');
   isPair.forEach((is, i) => {
     if (is && (isHeading(i - 1) || paper.has(i - 1) || (pairs > 2 && !isBelowName(i)))) paper.set(i, 'sceneNumber');
   });
@@ -183,7 +186,7 @@ export function paperOf(lines: readonly PaperLine[], { couldBeName, isFixed }: J
   // who only says numbers.
   const times = new Map<string, number>();
   for (const { words } of lines) times.set(words, (times.get(words) ?? 0) + 1);
-  const titled = marks.filter(({ at, kind }) => kind !== 'plain' && at > 0 && directly(at) && couldBeName(wordsAt(at - 1)) && !REPEATED.test(wordsAt(at - 1)));
+  const titled = marks.filter(({ at, kind }) => kind !== 'plain' && at > 0 && directly(at) && couldBeName(wordsAt(at - 1)) && !wordsAt(at - 1).includes('('));
   for (const [title, all] of gather(titled, ({ at, same }) => `${wordsAt(at - 1)}\n${same}`)) {
     const rise = longestRise(all, (at) => rowAt[at]!, isPageApart, PAGE.most * MOST_STEP);
     if (rise.length < ENOUGH[all[0]!.kind === 'number' ? 'title' : all[0]!.kind] || times.get(title.split('\n')[0]!)! > rise.length * 1.1) continue;
@@ -248,6 +251,8 @@ export function paperOf(lines: readonly PaperLine[], { couldBeName, isFixed }: J
       if (rise.length < ENOUGH[kind !== 'plain' || !from.isTitle || isName || isCount || to.n - from.n >= rise.length ? kind : from.isNoName ? 'title' : 'same']) break;
       if (rowAt[to.at]! - rowAt[from.at]! < PAGE.usual * (rise.length - 1)) break;
       if (rise.length === 2 && to.n - from.n !== 1) break;
+      // Titles that a script counts stand beside its headings, in any language: "KAPITEL 3", "2 DAYS LATER". Pages turn anywhere.
+      if (kind === 'plain' && rise.filter(({ at }) => isFixed(wordsAt(at - 1)) || isFixed(wordsAt(at + 1))).length > rise.length * 0.8) break;
       if (kind === 'plain' && (numbersIn(group.filter(({ at }) => !paper.has(at))) > rise.length * 1.25 || to.n - from.n > rise.length * 1.3)) break;
       if (isCount && rowAt[from.at]! < PAGE.usual) break;
       take(rise);

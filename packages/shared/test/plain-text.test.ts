@@ -89,6 +89,26 @@ describe('a script that comes as plain text', () => {
     expect(readPlainText(text)).toMatchObject({ isScript: false, hasHeading: false });
   });
 
+  describe('names', () => {
+    const TALK = Array.from({ length: 4 }, () => ['MARTHA', 'You are late.', 'TOMAS', '(quietly)', 'The boat was late. I ran all the way.']).flat();
+    const SPOKEN = ['MARTHA', 'TOMAS', 'MARTHA', 'TOMAS', 'MARTHA', 'TOMAS', 'MARTHA', 'TOMAS'];
+    const names = (rows: readonly string[]) => readPlainText(rows.join('\n')).lines.filter(({ element }) => element === 'character').map(({ runs }) => runsText(runs));
+    it.each([
+      ['above headings', ['INT. SHED - DAY', 'EXT. PIER - DAY', 'INT. SHED - NIGHT', 'EXT. PIER - NIGHT'].flatMap((heading) => ['', heading, 'MARTHA', 'You are late.', 'TOMAS', 'The boat was late.', 'MARTHA', 'It always is.', 'TOMAS', 'I ran all the way.'])],
+      ['around action', ['INT. SHED - DAY', '', 'She waits.', '', ...TALK, '', 'He sits down.', '', ...TALK, '', 'She gets up.', '', 'EXT. PIER - DAY']],
+    ])('are found when there are empty lines only %s', (_, rows) => {
+      expect(names(rows)).toEqual([...SPOKEN, ...SPOKEN]);
+    });
+    it('can have small letters, or words in them that also stand in headings', () => {
+      for (const name of ['McKENNA', 'DeSHAWN', 'FRAU WEIß', 'NIGHT PORTER', 'MR. BLACK']) {
+        const { lines } = readPlainText(['INT. SHED - DAY', '', 'Rain.', ...Array.from({ length: 3 }, () => ['', name, 'You are late.', '', 'TOMAS', 'I know.']).flat()].join('\n'));
+        expect(lines.filter(({ element }) => element === 'character').map(({ runs }) => runsText(runs)), name).toEqual([name, 'TOMAS', name, 'TOMAS', name, 'TOMAS']);
+      }
+    });
+    it('are no scenes that were taken out', () => {
+      expect(names(['12 OMITTED', '13 INT. SHED - DAY', 'She waits.', 'MARTHA', 'You are late.', '14 OMITTED', '15 EXT. PIER - DAY', 'Gulls.', 'OMITTED', 'The boat is gone.', 'OMITTED', 'The boat is back.', 'MARTHA', 'You are early.'])).toEqual(['MARTHA', 'MARTHA']);
+    });
+  });
   it('knows who speaks in this script', () => {
     expect(readPlainText('MARTHA\nNot tonight.').isScript).toBe(false);
     expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')], left: [], headers: [], numbers: [] });

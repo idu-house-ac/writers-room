@@ -45,5 +45,13 @@
   .print-compared .compared { margin: 0 auto; padding-block: 0; background-color: #fff; color: #000; box-shadow: none; }
   .print-compared .el { break-inside: avoid; }
   .print-compared :is(h3, .el-shot, .el-character, .el-parenthetical) { break-after: avoid; }
+  /* Side by side, Chromium would rather leave the first sheet empty than have a name at its foot. */
+  .print-compared .side-by-side .el:nth-child(-n + 120) { break-after: auto; }
   .print-compared * { print-color-adjust: exact; }
+}
+/* Chromium rounds the height of small letters, so their tips would stand on the sheet before. Firefox does not, and would cut them below. */
+@supports not (-moz-appearance: none) {
+  @media print {
+    .print-compared .side-by-side .el { top: 0.2em; }
+  }
 }

@@ -26,6 +26,38 @@ describe('words of a script that look like the numbers of pages', () => {
       left: [],
     });
   });
+  it('cards that are only a number', () => {
+    const cards = (numbers: readonly string[], above: string) => read('INT. SHED - DAY', '', 'Rain.', ...numbers.flatMap((n) => ['', above, '', n, '', 'INT. SHED - DAY', '', 'MARTHA', 'Is it over?', '', 'TOMAS', 'Not yet.']));
+    for (const [numbers, above] of [[['3', '2', '1'], 'CUT TO:'], [['2', '3', '4', '5'], 'FADE TO BLACK.'], [['12', '14', '16'], 'EXT. STREET - DAY'], [['0 0', '1 1', '2 2'], 'CUT TO:']] as const) {
+      const { lines, left } = cards(numbers, above);
+      expect(lines.filter((line) => /^action: \d/.test(line)), above).toEqual(numbers.map((n) => `action: ${n}`));
+      expect(left, above).toEqual([]);
+    }
+    // Without any empty lines a countdown is still none of the margin, where numbers rise.
+    expect(read(...['7', '5', '3', '1'].flatMap((n) => ['INT. LIFT - DAY', n, 'Nobody moves.'])).left).toEqual([]);
+    expect(read(...['7', '8', '9', '9A', '10'].flatMap((n) => ['INT. LIFT - DAY', n, 'Nobody moves.'])).left).toEqual(['7', '8', '9', '9A', '10'].map((n) => `sceneNumber: ${n}`));
+  });
+  it('titles that are counted in any language, beside the headings of scenes', () => {
+    const talk = Array.from({ length: 6 }, () => ['', 'LEO', 'I left it on the boat.', '', 'ADA', 'He always does.']).flat();
+    for (const title of [(n: number) => `KAPITEL ${n}`, (n: number) => `SESSION ${n}`, (n: number) => `${n} DAYS LATER`, (n: number) => `${n} October`]) {
+      const titles = [3, 4, 5, 6, 7, 8].map(title);
+      const { lines, left } = read(...titles.flatMap((words) => ['', words, '', 'INT. SHED - DAY', '', 'Rain.', ...talk]));
+      expect(lines.filter((line) => /\d/.test(line)), titles[0]).toEqual(titles.map((words) => `action: ${words}`));
+      expect(left, titles[0]).toEqual([]);
+    }
+  });
+  it('a voice that counts', () => {
+    const talk = Array.from({ length: 6 }, () => ['', 'LEO', 'I left it on the boat.', '', 'ADA', 'He always does.']).flat();
+    const { lines, left } = read('INT. SHED - DAY', ...[1, 2, 3, 4, 5].flatMap((n) => ['', 'KID (O.S.)', `${n}.`, ...talk]));
+    expect(lines.filter((line) => /\d/.test(line))).toEqual([1, 2, 3, 4, 5].map((n) => `dialogue: ${n}.`));
+    expect(left).toEqual([]);
+  });
+  it('stars that are no marks of a revision', () => {
+    const rows = ['INT. SHED - DAY', '', 'MARTHA', 'What the ****', '', 'TOMAS', 'You piece of ****', '', 'MARTHA', 'Oh ****', '', '* * *', '', 'Rain.', '', '* * *', '', 'Snow.', '', '* * *'];
+    const { lines, left } = read(...rows);
+    expect(lines.filter((line) => line.includes('*'))).toEqual(['dialogue: What the ****', 'dialogue: You piece of ****', 'dialogue: Oh ****', 'action: * * *', 'action: * * *', 'action: * * *']);
+    expect(left).toEqual([]);
+  });
   it('lines that count something, however far apart they are', () => {
     const rain = Array.from({ length: 24 }, (_, i) => ['', `It rains for the ${i + 1}th hour, and the harbour is empty again.`]).flat();
     for (const what of ['SUPER: DAY', 'Take', 'Strike', 'CHAPTER']) {

@@ -282,7 +282,7 @@ When somebody changes the password of that mailbox, Google ends the app password
 2. Change the line `DOMAIN=` in `.env`. If there is a line `APP_ORIGIN=`, delete it.
 3. Run `./writers-room settings`. The last line shows the new address; compare it letter by letter.
 
-Everybody signs in once more at the new address. Links in old invitations lead to the old one.
+Everybody signs in once more at the new address. Links in old invitations lead to the old one, and so do reading links that were sent already. Whoever made a reading link copies it again under **Share** and sends it once more: it is the same link with the new address.
 
 ## People and passwords
 

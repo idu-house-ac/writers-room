@@ -97,9 +97,14 @@ test('a version is shown as its pages, with its title page, bold and italics', a
   await expect(first.locator('.italic')).toHaveText('enters');
   await expect(first).toContainText('single sock');
 
-  const [download] = await Promise.all([page.waitForEvent('download'), dialog.getByRole('link', { name: 'Download PDF' }).click()]);
+  // The same window as in the File menu, but for this version.
+  await dialog.getByRole('button', { name: 'Download…' }).click();
+  const files = page.getByRole('dialog', { name: 'Download Working title, Draft 1' });
+  const [download] = await Promise.all([page.waitForEvent('download'), files.getByRole('button', { name: 'Download', exact: true }).click()]);
   expect(download.suggestedFilename()).toBe('The Long Night - Draft 1.pdf');
-  await expect(dialog).toBeVisible();
+  await expect(files).toHaveCount(0);
+  await expect(dialog.getByRole('status')).toContainText('The Long Night - Draft 1.pdf');
+  await expect(dialog.getByRole('button', { name: 'Download…' })).toBeFocused();
 });
 
 test('a long version can be scrolled with the keyboard, searched and printed as a whole', async ({ script }) => {

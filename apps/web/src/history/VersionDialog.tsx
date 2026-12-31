@@ -2,6 +2,7 @@ import { startTransition, useDeferredValue, useEffect, useLayoutEffect, useMemo,
 import { can, getProfile, runsText, sheets, type ProjectDetail, type SnapshotDetail } from '@writers-room/shared';
 import { Dialog } from '../components/Dialog';
 import { profileCss } from '../editor/pageStyles';
+import { DownloadDialog } from '../files/DownloadDialog';
 import { Fitted, fitInto, useRoom } from '../sheets/fit';
 import { usePrintable } from '../sheets/print';
 import { Sheets } from '../sheets/Sheets';
@@ -13,17 +14,6 @@ import './history.css';
 interface Restoring {
   canRestore: boolean;
   onRestore: (version: SnapshotDetail, byMouse: boolean) => void;
-}
-
-/** The version as a PDF, with its title page. */
-function DownloadPdf({ project, version }: { project: ProjectDetail; version: SnapshotDetail }) {
-  if (!can(project.myRole, 'export')) return null;
-  const choices = new URLSearchParams({ format: 'pdf', titlePage: '1', version: version.id });
-  return (
-    <a className="btn btn-sm" href={`/api/projects/${project.id}/export?${choices}`} download>
-      Download PDF
-    </a>
-  );
 }
 
 const PrintButton = () => (
@@ -75,23 +65,49 @@ export function PreviewDialog({ project, version, onClose, ...restoring }: { pro
   const fit = fitInto(room, profile);
   useSamePlace(body, fit.zoom);
   const all = useAll();
+  const [isDownloading, setDownloading] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
   return (
-    <Dialog title={`Preview: ${snapshotName(version)}`} onClose={onClose} wide="xl">
-      <div className="row wrap version-tools">
-        <span className="small muted">Read-only copy. {aboutPages(isWritten ? drawn.length - Number(hasTitlePage) : 0, hasTitlePage)}</span>
-        <div className="grow" />
-        <DownloadPdf project={project} version={version} />
-        <PrintButton />
-        <RestoreButton version={version} {...restoring} />
-      </div>
-      <div className="version-body" ref={body} tabIndex={0} role="region" aria-label="Pages of this version">
-        {room > 0 && (
-          <Fitted fit={fit} profile={profile}>
-            <Sheets sheets={all ? drawn : drawn.slice(0, 3)} profile={profile} />
-          </Fitted>
-        )}
-      </div>
-    </Dialog>
+    <>
+      <Dialog title={`Preview: ${snapshotName(version)}`} onClose={onClose} wide="xl">
+        <div className="row wrap version-tools">
+          <span className="small muted">Read-only copy. {aboutPages(isWritten ? drawn.length - Number(hasTitlePage) : 0, hasTitlePage)}</span>
+          <div className="grow" />
+          {can(project.myRole, 'export') && (
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setDone(null);
+                setDownloading(true);
+              }}
+            >
+              Download…
+            </button>
+          )}
+          <PrintButton />
+          <RestoreButton version={version} {...restoring} />
+        </div>
+        <div role="status">{done && <p className="notice">{done}</p>}</div>
+        <div className="version-body" ref={body} tabIndex={0} role="region" aria-label="Pages of this version">
+          {room > 0 && (
+            <Fitted fit={fit} profile={profile}>
+              <Sheets sheets={all ? drawn : drawn.slice(0, 3)} profile={profile} />
+            </Fitted>
+          )}
+        </div>
+      </Dialog>
+      {isDownloading && (
+        <DownloadDialog
+          project={project}
+          script={null}
+          version={{ id: version.id, name: snapshotName(version) }}
+          onClose={(file) => {
+            setDownloading(false);
+            setDone(file ?? null);
+          }}
+        />
+      )}
+    </>
   );
 }
 

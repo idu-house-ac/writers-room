@@ -19,7 +19,7 @@ export const schema = getSchema(baseExtensions);
 
 /** The parts of ProseMirror's EditorView that plugins use, without a page behind them. */
 export class TestView {
-  readonly dom = { ownerDocument: new EventTarget(), closest: () => null };
+  readonly dom = { ownerDocument: new EventTarget(), closest: () => null, querySelectorAll: () => [] };
   state: EditorState;
   focused = false;
   /** Nobody else is there: what somebody does here must stay exactly as they did it. */

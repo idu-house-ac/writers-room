@@ -4,10 +4,10 @@ import { ELEMENT_TYPES, type ElementType, type FormatProfile } from '@writers-ro
 import { Menu } from '../components/Menu';
 import { selectedElement } from './commands';
 import type { ViewMode } from './pagination';
+import { isMac } from './places';
 import type { ScriptUndo } from './sync/undo';
 import { MAX_ZOOM, MIN_ZOOM, nextZoom } from './zoom';
 
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 export const MOD = isMac ? '⌘' : 'Ctrl';
 
 export function Toolbar(props: {

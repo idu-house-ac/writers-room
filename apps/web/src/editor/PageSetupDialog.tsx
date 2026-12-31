@@ -11,7 +11,9 @@ const WORDS: Record<HeadingSpace, string> = { 2: 'Two, as in most scripts', 1: '
 /** How the pages of a project are laid out. It counts for everybody, so nothing happens before "Save". `blocks`: the script as it is now. */
 export function PageSetupDialog({ project, blocks, onSaved, onClose }: { project: ProjectDetail; blocks: ScriptBlock[]; onSaved: (project: ProjectDetail) => void; onClose: () => void }) {
   const now = project.headingSpace ?? USUAL_HEADING_SPACE;
-  const [space, setSpace] = useState(now);
+  /** Nothing is chosen at first, so that the window shows it when a colleague changes this in the meantime. */
+  const [chosen, choose] = useState<HeadingSpace | null>(null);
+  const space = chosen ?? now;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hasText = blocks.some(({ text }) => text.trim());
@@ -38,7 +40,7 @@ export function PageSetupDialog({ project, blocks, onSaved, onClose }: { project
         <fieldset className="choices">
           <legend>Blank lines above a scene heading</legend>
           {HEADING_SPACES.map((each, i) => (
-            <Choice key={each} name="heading-space" label={WORDS[each]} about={hasText && pagesText(pages[i]!, '')} checked={each === space} autoFocus={each === space} onChoose={() => setSpace(each)} />
+            <Choice key={each} name="heading-space" label={WORDS[each]} about={hasText && pagesText(pages[i]!, '')} checked={each === space} autoFocus={each === space} onChoose={() => choose(each)} />
           ))}
         </fieldset>
         <p>

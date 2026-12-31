@@ -42,6 +42,43 @@ test('a selection never holds more than what was selected', async ({ room }) => 
   await ben.reads(expected);
 });
 
+test('a chosen word stays the only one while one colleague is right in front of it and another writes above it', async ({ room, newcomer }) => {
+  const words = Array.from({ length: 14 }, (_, i) => `Rain falls on house number ${i + 100}.`).join(' ');
+  const { project, olive, ben } = await room({ script: ['sceneHeading: EXT. STREET - DAY', `action: ${words}`] });
+  const cleo = await newcomer('Cleo', project);
+  const chosen = () => olive.page.evaluate(() => getSelection()!.toString().trim());
+  const word = await cleo.placeOf('109', 'Rain falls');
+  await cleo.page.mouse.click(word.left, word.y);
+  await expect(olive.paper.locator('.remote-caret', { hasText: 'Cleo' })).toHaveCount(1);
+  await olive.select('109', 'Rain falls');
+  const above = await ben.placeOf('101', 'Rain falls');
+  await ben.page.mouse.click(above.left, above.y);
+  // A row may end behind each of the dashes, and Ben's caret says so.
+  await ben.type('wait--no, half-open ');
+  await olive.shows('wait--no, half-open ');
+  expect(await chosen()).toBe('109');
+  await olive.type('5');
+  const now = `action: ${words.replace('101', 'wait--no, half-open 101').replace('109', '5')}`;
+  await ben.shows(now.slice(8));
+  await olive.shows(now.slice(8));
+});
+
+test('End stays in its row when a page ends below it', async ({ room }) => {
+  const words = Array.from({ length: 60 }, (_, i) => `Rain falls on house number ${i + 100}.`).join(' ');
+  const { olive, ben } = await room({ script: ['sceneHeading: EXT. STREET - DAY', `action: ${words}`, `action: ${words}`, 'action: The end.'] });
+  const end = olive.paper.locator('[data-element] .page-break');
+  await end.evaluate((dom) => dom.scrollIntoView({ block: 'center' }));
+  const { x, y } = (await end.boundingBox())!;
+  await olive.page.mouse.click(x + 60, y - 8);
+  await olive.page.waitForTimeout(100);
+  await olive.page.keyboard.press('End');
+  const caret = await olive.page.evaluate(() => getSelection()!.getRangeAt(0).getBoundingClientRect().top);
+  expect(caret).toBeLessThan(y);
+  await olive.type(' And stops.');
+  // Behind the last sentence of the page, and in front of the first one of the next.
+  await ben.shows('. And stops. Rain falls');
+});
+
 test('Undo takes back your own words and leaves those of a colleague', async ({ room }) => {
   const { olive, ben } = await room();
   await olive.click('Rain. Tomas drags');

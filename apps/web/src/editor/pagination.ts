@@ -26,6 +26,8 @@ function pageBreakDom(page: number, more: string | null, contd: string | null, u
   const el = document.createElement('div');
   el.className = 'page-break';
   el.contentEditable = 'false';
+  // Not to be read aloud in the middle of a speech.
+  el.setAttribute('aria-hidden', 'true');
   el.dataset.page = String(page);
   if (more) {
     const m = document.createElement('div');
@@ -140,11 +142,13 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
   });
 }
 
-/** Where in this line a new page begins: behind how many of its characters. */
-export function pageBreaksIn(state: EditorState, pos: number, line: PmNode): number[] {
-  const widgets = paginationKey.getState(state)!.decorations.find(pos + 2, pos + line.nodeSize - 2, ({ key }) => typeof key === 'string' && key.startsWith('pb-'));
-  return widgets.map(({ from }) => from - pos - 1).sort((a, b) => a - b);
-}
+/** Where new pages begin, in lines and between them. */
+export const pageBreaksOf = (state: EditorState): number[] =>
+  paginationKey
+    .getState(state)!
+    .decorations.find(undefined, undefined, ({ key }) => typeof key === 'string' && key.startsWith('pb-'))
+    .map(({ from }) => from)
+    .sort((a, b) => a - b);
 
 /** The profile that the pages are laid out with now. */
 export const profileOf = (state: EditorState): FormatProfile => paginationKey.getState(state)!.profile;

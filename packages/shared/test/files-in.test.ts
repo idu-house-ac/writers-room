@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { leftOut, readScriptFile, UnreadableFile } from '../src/files/in';
 import { SCRIPT_LIMITS, toFdx, toFountain, toText, type ScriptFile } from '../src/files/index';
 import { readFountain } from '../src/files/fountainRead';
-import { titlePageOf } from '../src/format/titlePage';
+import type { FileLine } from '../src/files/script';
+import { EMPTY_TITLE_PAGE, titlePageOf } from '../src/format/titlePage';
 import { runsText } from '../src/script/runs';
 
 const bytes = (words: string) => new TextEncoder().encode(words);
@@ -123,6 +124,15 @@ describe('any file', () => {
     expect(open('script.txt', 'INT. A - DAY\n\n          ANNA\n     Hi.')).toMatchObject({ kind: 'txt', lines: [{ element: 'sceneHeading' }, { element: 'character' }, { element: 'dialogue' }] });
     expect(open('script.txt', 'Title: A\n\n.SHED\n\n@Mc\nHi.')).toMatchObject({ kind: 'fountain', lines: [{ element: 'sceneHeading' }, { element: 'character' }, { element: 'dialogue' }] });
     expect(open('script.txt', '<?xml version="1.0"?><FinalDraft><Content><Paragraph Type="Shot"><Text>x</Text></Paragraph></Content></FinalDraft>')).toMatchObject({ kind: 'fdx', lines: [{ element: 'shot' }] });
+  });
+  it('our own text is no Fountain, whatever somebody has written in it', () => {
+    const long = 'The rain has stopped, and water runs down the windows of the last bus to the harbour, where nobody waits.';
+    const lines: FileLine[] = [['action', '====='], ['action', long], ['character', 'ANNA'], ['dialogue', long], ['action', '# 7 [[sic]]']].map(([element, text]) => ({ element: element as FileLine['element'], runs: [{ text: text! }] }));
+    for (const titlePage of [null, { ...EMPTY_TITLE_PAGE, title: 'A', contact: 'Contact: Ann Other' }]) {
+      const back = open('a.txt', toText({ title: 'x', lines, titlePage, setup: { formatProfile: 'feature', headingSpace: 2 } }));
+      expect(back.kind).toBe('txt');
+      expect(back.lines.map(({ runs }) => runsText(runs))).toEqual(expect.arrayContaining(lines.map(({ runs }) => runsText(runs))));
+    }
   });
   it.each([
     ['a.pdf', '%PDF-1.7', 'pdf'],

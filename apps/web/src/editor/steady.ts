@@ -39,6 +39,21 @@ function hold(view: EditorView): void {
 const isAtTop = ({ selection: { empty, head } }: EditorState) => empty && head === 1;
 
 /**
+ * When what is chosen begins or ends beside the end of a page or a colleague's caret, and that is drawn anew, Chrome (159)
+ * says that the same is chosen as before, but shows more and types over more: up to hundreds of letters. The editor sees
+ * nothing to do then. Choosing what it says is chosen makes both the same.
+ */
+function chooseAgain(view: EditorView, before: EditorState): void {
+  // Not after somebody's own step with Shift and an arrow: the browser remembers how far from the left they began.
+  const isOwnStep = before.doc === view.state.doc && !before.selection.eq(view.state.selection);
+  if (isOwnStep || view.composing || held.has(view) || !view.hasFocus()) return;
+  const chosen = view.dom.ownerDocument.getSelection();
+  if (!chosen?.anchorNode || !chosen.focusNode) return;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = chosen;
+  if (anchorNode.nodeType === Node.ELEMENT_NODE || focusNode.nodeType === Node.ELEMENT_NODE) chosen.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+}
+
+/**
  * The same goes for what this person does next. When the page is busy for a moment, an arrow key and a
  * letter arrive together. Without this the letter would replace the lines that were selected before.
  */
@@ -60,8 +75,9 @@ export function hearCaretPlugin(): Plugin {
          * nothing to do then. Putting the caret where it says that it is makes both the same.
          */
         update(_view, before) {
-          const { $head, empty } = view.state.selection;
-          if (!isAtTop(before) || !empty || $head.parentOffset || !$head.index(0) || view.composing || !view.hasFocus()) return;
+          if (!view.state.selection.empty) return chooseAgain(view, before);
+          const { $head } = view.state.selection;
+          if (!isAtTop(before) || $head.parentOffset || !$head.index(0) || view.composing || !view.hasFocus()) return;
           const caret = ownerDocument.getSelection();
           if (caret?.anchorNode) caret.collapse(caret.anchorNode, caret.anchorOffset);
         },

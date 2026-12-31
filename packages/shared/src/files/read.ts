@@ -34,8 +34,13 @@ function checkSize(text: string): void {
 
 const starts = (bytes: Uint8Array, text: string) => [...text].every((char, i) => bytes[i] === char.charCodeAt(0));
 
+/** The first line of a title page in Fountain. */
+const TITLE_PAGE = /^\s*(?:Title|Credit|Authors?|Source|Draft date|Contact):/;
 /** Signs that nobody but Fountain uses for this. */
-const FOUNTAIN = /^(?:Title|Credit|Authors?|Source|Draft date|Contact):|^\.[A-Z][^.]|^@\S.*\n\S|^>.*<$|^={3,}$|^#{1,6} \S|\[\[[^\]]+\]\]|^.*\S #[\w.-]+#$|^!\S|^~\S/m;
+const SIGNS = /^\.[A-Z][^.]|^@\S.*\n\S|^>.*<$|^={3,}$|^#{1,6} \S|\[\[[^\]]+\]\]|^.*\S #[\w.-]+#$|^!\S|^~\S/m;
+/** A name in the middle of the paper, and its speech below it: this is how a page looks. There "=====" is only a row of signs, and lines end where the paper ends. */
+const LAID_OUT = /^(?: {10,}|\t{2,})\S.*\n(?: {4,}|\t)\S/m;
+const isFountain = (text: string) => TITLE_PAGE.test(text) || (SIGNS.test(text) && !LAID_OUT.test(text));
 
 function read(name: string, bytes: Uint8Array): ReadScript & Pick<ScriptFromFile, 'kind'> & { guessed: boolean } {
   if (starts(bytes, '%PDF')) throw new UnreadableFile('pdf');
@@ -50,7 +55,7 @@ function read(name: string, bytes: Uint8Array): ReadScript & Pick<ScriptFromFile
   if (text.slice(0, 5000).includes('\0')) throw new UnreadableFile('document');
   if (bytes.length > MOST_BYTES.text) throw new UnreadableFile('too large');
   checkSize(text);
-  if (/\.(?:fountain|spmd)$/i.test(name) || FOUNTAIN.test(text)) return { ...readFountain(text), kind: 'fountain', guessed };
+  if (/\.(?:fountain|spmd)$/i.test(name) || isFountain(text)) return { ...readFountain(text), kind: 'fountain', guessed };
   return { lines: readPlainText(text).lines, titlePage: null, headingSpace: null, left: [], kind: 'txt', guessed };
 }
 

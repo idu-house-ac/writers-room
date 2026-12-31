@@ -8,6 +8,7 @@ import { writingPlugin } from './commands';
 import type { Leaving } from './leaving';
 import { lineBreaksPlugin } from './lineBreaks';
 import { paginationPlugin, type ViewMode } from './pagination';
+import { placesPlugin } from './places';
 import { remoteCaretsPlugin, type Presence } from './presence';
 import { searchPlugin } from './search';
 import { hearCaretPlugin } from './steady';
@@ -48,6 +49,7 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
       autocompletePlugin(profile, undo, leaving),
       paginationPlugin(profile, mode),
       lineBreaksPlugin(),
+      placesPlugin(),
       searchPlugin(profile),
       commentMarksPlugin(binding.script),
       remoteCaretsPlugin(binding, presence),

@@ -224,6 +224,22 @@ test('Page setup says how many pages there would be, and colleagues hear who has
   await ben.shows('Number 6: a ballerina crosses. And bows.');
 });
 
+test('a Page setup window that stands open does not set back what a colleague changes', async ({ room }) => {
+  const { olive, ben } = await room({ script: LONG });
+  await file(olive.page, 'Page setup…');
+  const hers = window_(olive.page, 'Page setup');
+  await expect(hers.getByRole('radio', { name: 'Two' })).toBeChecked();
+  await file(ben.page, 'Page setup…');
+  await window_(ben.page, 'Page setup').getByRole('radio', { name: 'One' }).check();
+  await window_(ben.page, 'Page setup').getByRole('button', { name: 'Save' }).click();
+  await expect(hers.getByRole('radio', { name: 'One' })).toBeChecked();
+  await hers.getByRole('button', { name: 'Save' }).click();
+  await expect(hers).toHaveCount(0);
+  await expect(toast(ben.page, 'Olive has changed the page setup')).toHaveCount(0);
+  await file(ben.page, 'Page setup…');
+  await expect(window_(ben.page, 'Page setup').getByRole('radio', { name: 'One' })).toBeChecked();
+});
+
 test('a PDF waits for the last words, and is saved under the name of the title page', async ({ room }) => {
   const { olive } = await room();
   await titlePage(olive, 'Title');

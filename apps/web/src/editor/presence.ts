@@ -67,9 +67,10 @@ export const presenceKey = new PluginKey<PresenceState>('presence');
 /** Everybody else who is in this script now. */
 export const collaborators = (state: EditorState): Collaborator[] => presenceKey.getState(state)?.people ?? [];
 
-function caretDom({ name, color, behind }: Collaborator, atBreak: boolean): HTMLElement {
+function caretDom({ clientId, name, color, behind }: Collaborator): HTMLElement {
   const caret = document.createElement('span');
-  caret.className = atBreak ? 'remote-caret at-break' : 'remote-caret';
+  caret.className = 'remote-caret';
+  caret.dataset.who = String(clientId);
   caret.style.setProperty('--c', color);
   caret.style.setProperty('--behind', String(behind));
   const label = document.createElement('span');
@@ -93,6 +94,14 @@ function isAtBreak(doc: PmNode, pos: number): boolean {
   return parentOffset > 0 && parentOffset < text.length && text[parentOffset - 1] !== ' ' && breakPlaces(text).includes(parentOffset);
 }
 
+/** On the carets that stand there already. One that is made anew changes what others in the same line have chosen, in Chrome (159). */
+function markBreaks({ dom, state }: EditorView): void {
+  for (const caret of dom.querySelectorAll<HTMLElement>('.remote-caret')) {
+    const person = collaborators(state).find(({ clientId }) => String(clientId) === caret.dataset.who);
+    caret.classList.toggle('at-break', typeof person?.pos === 'number' && isAtBreak(state.doc, person.pos));
+  }
+}
+
 /**
  * Spaces at the end of a full row take no room, but anything that stands behind them begins a new row.
  * So a caret behind or between them goes into the page in front of them, and the style sheet moves it to
@@ -103,8 +112,7 @@ function draw(doc: PmNode, people: readonly Collaborator[]): DecorationSet {
   for (const person of people) {
     const { pos, anchor, behind, clientId, name, color } = person;
     if (pos === null) continue;
-    const atBreak = isAtBreak(doc, pos);
-    decorations.push(Decoration.widget(pos - behind, () => caretDom(person, atBreak), { side: -1, relaxedSide: true, key: `caret-${clientId}-${color}-${name}-${behind}-${atBreak}`, ignoreSelection: true }));
+    decorations.push(Decoration.widget(pos - behind, () => caretDom(person), { side: -1, relaxedSide: true, key: `caret-${clientId}-${color}-${name}-${behind}`, ignoreSelection: true }));
     if (anchor !== null && anchor !== pos) decorations.push(Decoration.inline(Math.min(anchor, pos), Math.max(anchor, pos), { class: 'remote-selection', style: `--c: ${color}` }));
   }
   return DecorationSet.create(doc, decorations);
@@ -174,9 +182,11 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
         show();
       };
       presence.on('change', changed);
+      markBreaks(view);
       return {
         update(_view, previous) {
           if (view.state.doc !== previous.doc) show();
+          if (collaborators(view.state) !== collaborators(previous)) markBreaks(view);
           tell(view);
         },
         destroy: () => presence.off('change', changed),

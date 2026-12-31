@@ -38,6 +38,10 @@ describe('a script that comes as plain text', () => {
     ['from a PDF, without places', paper.replace(/^ +/gm, '').replace(/\n+/g, '\n')],
     ['one paragraph per line', shown.join('\n')],
     ['an empty line everywhere', shown.join('\n\n')],
+    ['from a web page: an empty line everywhere but below headings', SCRIPT.map((_, i) => (SCRIPT[i - 1]?.element === 'sceneHeading' ? '\n' : i ? '\n\n' : '') + shown[i]).join('')],
+    ['no-break spaces of a word processor', shown.map((text) => text.replaceAll(' ', '\u00a0')).join('\n\u00a0\n')],
+    ['signs that nobody sees', shown.map((text) => `\u200b${text.replaceAll('st', 's\u00adt')}\u200b`).join('\n\ufeff\n')],
+    ['line breaks within one paragraph', shown.join('\u2028')],
     ['an empty line where the page has one', SCRIPT.map(({ element }, i) => (['dialogue', 'parenthetical'].includes(element) ? '\n' : i ? '\n\n' : '') + shown[i]).join('')],
   ])('%s', (_: string, text: string) => {
     expect(plain(text)).toEqual(wanted);
@@ -54,9 +58,34 @@ describe('a script that comes as plain text', () => {
     expect(plain(text)).toEqual([['sceneHeading', 'INT. SHED - DAY'], ['action', 'She sits down on the bench.'], ['sceneHeading', 'EXT. SHED - DAY'], ['action', 'Rain.']]);
   });
 
+  it('puts a heading together that is broken over two lines', () => {
+    const text = '                 INT. THE OLD LIGHTHOUSE ON THE FAR SIDE OF THE LITTLE\n                 HARBOUR - NIGHT\n\n                 Rain on the glass of the big lamp, and nobody to see\n                 it turn.';
+    expect(plain(text)).toEqual([['sceneHeading', 'INT. THE OLD LIGHTHOUSE ON THE FAR SIDE OF THE LITTLE HARBOUR - NIGHT'], ['action', 'Rain on the glass of the big lamp, and nobody to see it turn.']]);
+  });
+
+  it('keeps bold and italics on the words that had them, wherever those come to stand', () => {
+    const text = '12  INT. SHED - DAY  12\n\nMartha reads the long, long letter that came with the\nmorning boat.';
+    // "long letter" is bold and "morning" is in italics.
+    const letters = text.replace(/\s/g, '');
+    const has = (word: string, letter: number) => letter >= letters.indexOf(word) && letter < letters.indexOf(word) + word.length;
+    const { lines } = readPlainText(text, [], { marksOf: (letter) => (has('longletter', letter) ? ['bold'] : has('morning', letter) ? ['italic'] : []) });
+    expect(lines).toEqual([line('sceneHeading', 'INT. SHED - DAY'), { element: 'action', runs: [{ text: 'Martha reads the long, ' }, { text: 'long letter', marks: ['bold'] }, { text: ' that came with the ' }, { text: 'morning', marks: ['italic'] }, { text: ' boat.' }] }]);
+  });
+
+  it('takes half a heading for one when somebody has said that it is a script', () => {
+    const text = 'Int. shed\nMartha waits for the boat.\nExt. harbour\nRain.';
+    expect(readPlainText(text)).toMatchObject({ isScript: false, hasHeading: true });
+    expect(readPlainText(text, [], { asked: true }).lines.map(({ element }) => element)).toEqual(['sceneHeading', 'action', 'sceneHeading', 'action']);
+  });
+
+  it('does not take a long sentence for half a heading', () => {
+    const text = `Ext. ${'is what they call the outside, and I never knew why. '.repeat(3)}\nBest\nT.`;
+    expect(readPlainText(text)).toMatchObject({ isScript: false, hasHeading: false });
+  });
+
   it('knows who speaks in this script', () => {
     expect(readPlainText('MARTHA\nNot tonight.').isScript).toBe(false);
-    expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')] });
+    expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')] });
   });
 });
 
@@ -71,7 +100,23 @@ it.each([
   ['a wrapped e-mail', 'I have read the new pages and I think the second act is much stronger\nnow. What I still miss is a reason for Tomas to come back. INT. or EXT.,\nit does not matter to me where they meet, as long as they do.'],
   ['a chat', 'Martha: are you there?\nTomas: yes\nMartha: ok'],
   ['a poem', 'O SEA\nyou were here first\nO SEA\nyou will be here last'],
+  ['a song', 'VERSE 1\nThe tide is out, the lamp is low\n\nCHORUS\nTurn, turn, turn\n\nVERSE 2\nThe tide is in\n\nCHORUS\nTurn, turn, turn'],
+  ['a call sheet', 'CALL SHEET\nDay 3 of 20\nCALL TIME\n7 AM\nLOCATION\nHarbour, pier 4\nCALL TIME\n9 AM'],
+  ['minutes of a meeting', 'PRESENT\nDana, Tomas\nACTIONS\nDana: write to the harbour (by Friday)\nACTIONS\nTomas: buy rope'],
+  ['who is in it', 'MARTHA (60s)\nKeeper of the light.\n\nTOMAS (50s)\nComes from the mainland.'],
+  ['a warning', 'WARNING\nDo not open.\nWARNING\nHigh voltage.'],
+  ['an interview', 'Q\nWhere were you born?\nA\nOn the island.\nQ\nAnd then?\nA\nThen I stayed.'],
+  ['a table', 'NAME\tROLE\tAGE\nMARTHA\tkeeper\t60\nTOMAS\tsailor\t50'],
+  ['e-mails about scenes', 'On Monday, Dana wrote:\n> INT. or EXT.? I do not care.\n> D.\n\nInt. please - it rains.\n\nT.'],
+  ['a telephone number', 'Dear Dana,\n\nhere is my number.\n\nTel. 555 0100\nExt. 12\n\nBest,\nTomas'],
   ['nothing', '\n\n'],
 ])('leaves alone: %s', (_: string, text: string) => {
   expect(readPlainText(text).isScript).toBe(false);
+});
+
+it('is not kept busy for long by odd lines', () => {
+  const long = ['1', '12 ', 'A ', ' ', '(', 'A (V.O. ', 'INT. A - ', '*', '. ', "(CONT'D"].map((piece) => piece.repeat(20_000 / piece.length));
+  const start = performance.now();
+  for (const piece of long) readPlainText(`MARTHA\n12  ${piece}\nINT. A - DAY\n${piece}x`);
+  expect(performance.now() - start).toBeLessThan(3000);
 });

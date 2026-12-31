@@ -1,0 +1,170 @@
+// Text from another program: what becomes of a script, what stays as it is, and the way to have it differently.
+import type { Page } from '@playwright/test';
+import { SCRIPT, expect, test, withLines, type ScriptPage } from './script';
+
+const TEXT = 'INT. LAUNDROMAT - LATER\n\nNobody but the machines.\n\nNADIA\nWhere is he?\n\nTOMAS (O.S.)\nBehind you.\n';
+/** The same as a word processor gives it, with a bold and an underlined word. */
+const HTML = `<html><body><!--StartFragment--><p>INT.&nbsp;LAUNDROMAT - LATER</p><p>&nbsp;</p><p>Nobody but the <b>machines</b>.</p><p>&nbsp;</p>
+  <p style="margin-left: 2in">NADIA<br>Where is <u>he</u>?</p><p>TOMAS (O.S.)</p><p>Behind you.</p><!--EndFragment--></body></html>`;
+const RECOGNISED = ['sceneHeading: INT. LAUNDROMAT - LATER', 'action: Nobody but the machines.', 'character: NADIA', 'dialogue: Where is he?', 'character: TOMAS (O.S.)', 'dialogue: Behind you.'];
+const AS_LINES = ['INT. LAUNDROMAT - LATER', 'Nobody but the machines.', 'NADIA', 'Where is he?', 'TOMAS (O.S.)', 'Behind you.'];
+
+const message = (page: Page) => page.locator('.toast');
+const asLines = (page: Page) => page.getByRole('button', { name: 'Paste as plain lines' });
+const asScript = (page: Page) => page.getByRole('button', { name: 'Make it a script' });
+const inScript = (page: Page) => page.evaluate(() => document.activeElement?.classList.contains('paper'));
+
+/** Copies this in another program. */
+async function copied({ page }: ScriptPage, text: string, html?: string): Promise<void> {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(
+    async ([text, html]) => {
+      const data: Record<string, Blob> = { 'text/plain': new Blob([text!], { type: 'text/plain' }) };
+      if (html) data['text/html'] = new Blob([html], { type: 'text/html' });
+      await navigator.clipboard.write([new ClipboardItem(data)]);
+    },
+    [text, html],
+  );
+}
+const paste = ({ page }: ScriptPage) => page.keyboard.press('ControlOrMeta+v');
+
+test('a script from another program is one here, for everybody, and one press of Undo takes it back', async ({ room }) => {
+  const { olive, ben } = await room();
+  await copied(olive, TEXT, HTML);
+  // In the middle of a line: both halves stay what they are.
+  await olive.click('Rain. Tomas', 'start');
+  for (let i = 0; i < 5; i++) await olive.page.keyboard.press('ArrowRight');
+  await paste(olive);
+  const pasted = SCRIPT.flatMap((line) => (line.startsWith('action: Rain.') ? ['action: Rain.', ...RECOGNISED, 'action:  Tomas drags a chair under the awning.'] : [line]));
+  await olive.reads(pasted);
+  await ben.reads(pasted);
+  for (const { paper } of [olive, ben]) {
+    await expect(paper.locator('[data-element="action"] strong')).toHaveText('machines');
+    await expect(paper.locator('[data-element="dialogue"] u')).toHaveText('he');
+  }
+  await expect(message(olive.page)).toContainText('Pasted as a script: 1 scene, 2 characters.');
+  await expect(message(ben.page)).toHaveCount(0);
+  expect(await inScript(olive.page)).toBe(true);
+
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await olive.reads(SCRIPT);
+  await ben.reads(SCRIPT);
+  await expect(message(olive.page)).toHaveCount(0);
+  await olive.page.keyboard.press('ControlOrMeta+Shift+z');
+  await ben.reads(pasted);
+  // The caret is behind it: whoever goes on writing does so in the last speech.
+  await olive.type('!');
+  await ben.reads(pasted.map((line) => (line === 'dialogue: Behind you.' ? `${line}!` : line)));
+});
+
+test('the message has the same text as plain lines, by keyboard too, and goes away with the next letter', async ({ room }) => {
+  const { olive } = await room();
+  await copied(olive, TEXT, HTML);
+  await olive.click('Rain. Tomas');
+  await paste(olive);
+  await expect(asLines(olive.page)).toBeVisible();
+  // Tab writes in a script. After Esc it leaves it, and the button comes first.
+  await olive.page.keyboard.press('Escape');
+  await olive.page.keyboard.press('Tab');
+  await expect(asLines(olive.page)).toBeFocused();
+  await olive.page.keyboard.press('Enter');
+  const [first, ...more] = AS_LINES;
+  const plain = withLines(SCRIPT, 'action: Rain.', ...more.map((line) => `action: ${line}`)).map((line) => (line.startsWith('action: Rain.') ? `${line}${first}` : line));
+  await olive.reads(plain);
+  await expect(message(olive.page)).toHaveText('Pasted as plain lines.');
+  await expect.poll(() => inScript(olive.page)).toBe(true);
+  await expect(olive.paper.locator('strong')).toHaveText('machines');
+  // One press for what the button did, one for the paste.
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await olive.reads(withLines(SCRIPT, 'action: Rain.', ...RECOGNISED));
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await olive.reads(SCRIPT);
+
+  await paste(olive);
+  await expect(asLines(olive.page)).toBeVisible();
+  await olive.type('x');
+  await expect(asLines(olive.page)).toHaveCount(0);
+  await olive.reads(withLines(SCRIPT, 'action: Rain.', ...RECOGNISED).map((line) => (line === 'dialogue: Behind you.' ? `${line}x` : line)));
+});
+
+test('half a heading is not enough, but one press makes a script of it, whatever a colleague writes meanwhile', async ({ room }) => {
+  const { olive, ben } = await room();
+  await copied(olive, 'Int. basement\nThe pipes sing.');
+  await olive.click('You will have to read it');
+  await paste(olive);
+  await expect(message(olive.page)).toContainText('Pasted as plain lines. It looks like a script.');
+  const last = SCRIPT.at(-1)!;
+  await ben.reads([...SCRIPT.slice(0, -1), `${last}Int. basement`, 'action: The pipes sing.']);
+  // In other lines.
+  await ben.click('Rain. Tomas');
+  await ben.type(' Slowly.');
+  const slowly = (lines: string[]) => lines.map((line) => (line.startsWith('action: Rain.') ? `${line} Slowly.` : line));
+  await olive.shows('Slowly.');
+  await asScript(olive.page).click();
+  const made = slowly([...SCRIPT, 'sceneHeading: Int. basement', 'action: The pipes sing.']);
+  await olive.reads(made);
+  await ben.reads(made);
+  await expect(message(olive.page)).toHaveText('It is a script now: 1 scene.');
+  expect(await inScript(olive.page)).toBe(true);
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await olive.reads(slowly(SCRIPT));
+
+  // In the lines themselves: then the button would take that away.
+  await paste(olive);
+  await expect(asScript(olive.page)).toBeVisible();
+  await ben.click('The pipes sing');
+  await ben.type(' Again.');
+  await olive.shows('sing. Again.');
+  await expect(asScript(olive.page)).toHaveCount(0);
+  await expect(message(olive.page)).toContainText('It looks like a script.');
+});
+
+test('only the words with Shift, and ordinary text stays as it is', async ({ room }) => {
+  const { olive } = await room();
+  await olive.click('Rain. Tomas');
+  await olive.page.keyboard.press('Enter');
+  await copied(olive, TEXT, HTML);
+  await olive.page.keyboard.press('ControlOrMeta+Shift+v');
+  await olive.reads(withLines(SCRIPT, 'action: Rain.', ...AS_LINES.map((line) => `action: ${line}`), 'action: '));
+  await expect(olive.paper.locator('strong')).toHaveCount(0);
+  await expect(message(olive.page)).toHaveCount(0);
+  await olive.page.keyboard.press('ControlOrMeta+z');
+
+  await copied(olive, 'FOR THE SET\nmilk\nbread\n\nThe\u00a0pier\u200b,\ttoo.');
+  await paste(olive);
+  await olive.reads(withLines(SCRIPT, 'action: Rain.', 'action: FOR THE SET', 'action: milk', 'action: bread', 'action: The pier, too.'));
+  await expect(message(olive.page)).toHaveCount(0);
+});
+
+test('in the boxes around the script everything is pasted as it was copied', async ({ room }) => {
+  const { olive } = await room();
+  const { page } = olive;
+  await copied(olive, 'INT.\u00a0SHED\u00a0- DAY\nNADIA\nNo.', '<p><b>INT.&nbsp;SHED&nbsp;- DAY</b><br>NADIA<br>No.</p>');
+
+  await olive.select('Rain', 'Rain. Tomas');
+  await page.keyboard.press('ControlOrMeta+Alt+m');
+  const comment = page.getByPlaceholder('Comment on this selection.');
+  await comment.focus();
+  await paste(olive);
+  await expect(comment).toHaveValue('INT.\u00a0SHED\u00a0- DAY\nNADIA\nNo.');
+  await comment.fill('');
+  await page.keyboard.press('Escape');
+
+  await olive.click('Rain. Tomas');
+  await page.keyboard.press('ControlOrMeta+f');
+  const find = page.getByRole('textbox', { name: 'Find', exact: true });
+  await expect(find).toBeFocused();
+  await paste(olive);
+  await expect(find).toHaveValue(/^INT\.\u00a0SHED\u00a0- DAY/);
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'File', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Title page…' }).click();
+  const notes = page.getByRole('dialog').getByLabel('Contact');
+  await notes.focus();
+  await paste(olive);
+  await expect(notes).toHaveValue(/^INT\..SHED.- DAY\nNADIA\nNo\.$/);
+  await expect(message(page)).toHaveCount(0);
+  await olive.reads(SCRIPT);
+});

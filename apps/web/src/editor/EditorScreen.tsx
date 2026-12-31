@@ -26,6 +26,7 @@ import { FileMenu } from './FileMenu';
 import { FindBar } from './FindBar';
 import { paginationKey, setViewMode, type ViewMode } from './pagination';
 import { ScreenplayKit } from './ScreenplayKit';
+import type { Pasted } from './clipboard';
 import type { Notice, OpenScript, SyncStatus } from './collab';
 import { collaborators } from './presence';
 import { PresenceBar } from './PresenceBar';
@@ -41,12 +42,13 @@ import { Ended } from './Ended';
 import { Leaving } from './leaving';
 import { Notices } from './Notices';
 import { PageSetupDialog } from './PageSetupDialog';
+import { tellPasted } from './pasted';
 import { showChange } from './place';
 import { Sidebar } from './Sidebar';
 import { keepSteady } from './steady';
 import { SmartType } from './smartType';
 import { savedText, statusText } from './statusText';
-import { Toolbar } from './Toolbar';
+import { MOD, Toolbar } from './Toolbar';
 import { useEditorTick } from './useEditorTick';
 import { useProfile } from './useProfile';
 import { docBlocks } from './blocks';
@@ -141,6 +143,7 @@ export function EditorScreen(props: {
   const tabLeaves = useSyncExternalStore(leaving.subscribe, leaving.get);
   /** What is said in passing: set further below. */
   const tell = useRef<(text: string) => void>(() => undefined);
+  const pasted = useRef<(what: Pasted) => void>(() => undefined);
 
   useEffect(() => applyTheme(theme), [theme]);
 
@@ -152,7 +155,7 @@ export function EditorScreen(props: {
         ...baseExtensions,
         ScreenplayKit.configure({ profile: firstProfile, undo: script.undo, leaving, onMixed: () => tell.current(MIXED) }),
         SmartType.configure({ step: () => script.undo.pause() }),
-        EditorPlugins.configure({ profile: firstProfile, mode: 'page', binding: script.binding, undo: script.undo, leaving, presence: script.presence }),
+        EditorPlugins.configure({ profile: firstProfile, mode: 'page', binding: script.binding, undo: script.undo, leaving, presence: script.presence, onPasted: (what) => pasted.current(what) }),
       ],
       editable: canEdit,
       autofocus: false,
@@ -189,6 +192,10 @@ export function EditorScreen(props: {
   }, [editor, loaded, canEdit]);
 
   tell.current = say;
+  pasted.current = (what) => {
+    const change = (work: () => void) => Boolean(editor?.isEditable && (script.undo.instead(editor.state, work), true));
+    tellPasted(what, script, change, { stay, withoutButton, close: closeToast }, `${MOD}+Z`);
+  };
 
   useEffect(() => {
     // "Amadin went back to Draft 2"
@@ -198,10 +205,10 @@ export function EditorScreen(props: {
       if (message.type !== 'restore') return;
       const { before } = message;
       hasGoneBack = true;
-      stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => (script.binding.letGo(), goBackTo(project.id, before)) } : undefined);
+      const id = stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => (script.binding.letGo(), goBackTo(project.id, before)) } : undefined);
       // Later it would take back what somebody has written since. The copy stays in History.
       forget?.();
-      forget = before ? onceChanged(script.script, withoutButton) : undefined;
+      forget = before ? onceChanged(script.script, () => withoutButton(id)) : undefined;
       setHistoryKey((k) => k + 1);
     });
     script.undo.onNothing = (what, none) => {
@@ -380,6 +387,12 @@ export function EditorScreen(props: {
     if (editor && canEdit && (e.metaKey || e.ctrlKey) && !e.altKey && /^[yz]$/i.test(e.key) && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable], [role=dialog]'))) {
       e.preventDefault();
       script.undo[redo ? 'redo' : 'undo'](editor.state);
+    }
+    // Whoever leaves the script comes to the button of the message first, because that is soon gone.
+    if (e.key === 'Tab' && !e.shiftKey && tabLeaves && editor?.view.dom.contains(e.target as Node)) {
+      const button = document.querySelector<HTMLElement>('.toast .btn:not(.btn-icon)');
+      if (button) e.preventDefault();
+      button?.focus();
     }
     if (e.key === 'Escape') {
       if (findOpen) setFindOpen(false);

@@ -80,6 +80,32 @@ export class ScriptUndo {
     this.pause();
   }
 
+  /**
+   * Take back what was done last, and do something else there. That is one deed: one press of Undo brings back what was there
+   * before it. `work` finds the caret, or what was selected, where it was the first time.
+   */
+  instead(state: EditorState, work: () => void): void {
+    const last = this.done[this.done.length - 1];
+    if (!last) return;
+    const { binding } = this;
+    const { script } = binding;
+    const before = binding.saveChoice(state);
+    const was = script.read();
+    const deeds: Deed[] = [];
+    binding.batch(() => {
+      script.doc.transact(() => new Pen(script, deeds).takeBack(last.deeds), OWN_ACTION);
+      binding.notCut(deeds);
+      binding.want(last.before);
+    });
+    const step: Step = { deeds, before, nothing: false };
+    this.add(step);
+    this.pause();
+    work();
+    this.pause();
+    for (const next of this.done.splice(this.done.indexOf(step) + 1)) for (const deed of next.deeds) deeds.push(deed);
+    step.nothing = readTheSame(was, script.lines);
+  }
+
   undo(state: EditorState): void {
     this.step('undo', state);
   }

@@ -58,7 +58,8 @@ const Line = Node.create({
       },
       id: {
         default: null,
-        parseHTML: (el: HTMLElement) => el.dataset.id ?? null,
+        // Other editors have ids as well. Those are not ours.
+        parseHTML: (el: HTMLElement) => (isElementType(el.dataset.element) && el.dataset.id) || null,
         renderHTML: ({ id }: Record<string, unknown>) => (id ? { 'data-id': id } : {}),
       },
     };

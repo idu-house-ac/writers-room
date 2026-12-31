@@ -6,8 +6,8 @@ import type { EditorView } from '@tiptap/pm/view';
 import { Fragment, Slice, type Node as PmNode } from '@tiptap/pm/model';
 import * as Y from 'yjs';
 import { Pen, ScriptDoc, isUntidy, runsText, tidy, type MarkName, type ScriptLine } from '@writers-room/shared/script';
-import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
-import { clipboardPlugin, isWhole, moveSelected, putIn } from '../src/editor/clipboard';
+import { FEATURE_PROFILE, pastedText, type ElementType } from '@writers-room/shared';
+import { clipboardPlugin, isWhole, moveSelected, putIn, putInText, type Pasted } from '../src/editor/clipboard';
 import { enterCommand } from '../src/editor/commands';
 import { baseExtensions } from '../src/editor/elements';
 import { ScriptBinding, scriptSyncPlugin } from '../src/editor/sync/binding';
@@ -200,6 +200,15 @@ export class Person {
   /** Put copied text in place of what is selected. */
   insert({ slice, whole }: Copied): void {
     putIn(this.view, slice, FEATURE_PROFILE, whole, false);
+  }
+
+  /** Put text from another program in place of what is selected, as one step. Says what has come of it. */
+  insertText(text: string, plain = false): Pasted | null {
+    this.undo.pause();
+    const shown = text.split(/\n+/).map((line) => (line ? [{ text: line }] : []));
+    const pasted = putInText(this.view, pastedText(shown, text, false), FEATURE_PROFILE, plain, false);
+    this.undo.pause();
+    return pasted;
   }
 
   /** Cut what is selected, as a browser does it. */

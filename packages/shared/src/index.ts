@@ -316,6 +316,9 @@ export * from './format/script';
 export * from './format/titlePage';
 export * from './format/sheets';
 export * from './files/index';
+export { pastedText, type PastedText } from './files/pasted';
+export type { Recognised } from './files/plainText';
+export { nameOf, type FileLine } from './files/script';
 export { MARKS, runsText, type MarkName, type TextRun } from './script/runs';
 
 // ---- Comments and notifications (M3) ----

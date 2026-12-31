@@ -4,6 +4,7 @@ import type { Node as PmNode } from '@tiptap/pm/model';
 import type { ElementType } from '@writers-room/shared';
 import { MARKS, runsText, type MarkName } from '@writers-room/shared/script';
 import { nodeRuns } from '../src/editor/sync/lines';
+import type { Pasted } from '../src/editor/clipboard';
 import { L, Room, type Copied, type Person } from './room';
 import { random } from './simulate';
 
@@ -12,9 +13,11 @@ export const KINDS = {
   everything: ['type', 'type', 'over', 'enter', 'enter', 'enterOver', 'join', 'join', 'erase', 'erase', 'cut', 'copy', 'paste', 'paste', 'pasteOver', 'drop', 'drag', 'element', 'mark', 'replace', 'undo', 'undo', 'undo', 'redo', 'redo'],
   'cutting and pasting': ['type', 'enter', 'join', 'cut', 'cut', 'paste', 'paste', 'pasteOver', 'drop', 'copy', 'undo', 'undo', 'redo'],
   'the same few words': ['type', 'over', 'erase', 'erase', 'replace', 'mark', 'undo', 'undo', 'redo'],
+  'text from elsewhere': ['type', 'over', 'enter', 'join', 'erase', 'cut', 'paste', 'script', 'script', 'script', 'mark', 'element', 'undo', 'undo', 'redo'],
   'lines and scenes': ['type', 'enter', 'enter', 'join', 'join', 'drag', 'drag', 'element', 'cut', 'paste', 'undo', 'undo', 'redo'],
 } as const;
-type Kind = (typeof KINDS)[keyof typeof KINDS][number];
+/** `other`: the button that comes with a paste from elsewhere, to have it the other way. */
+type Kind = (typeof KINDS)[keyof typeof KINDS][number] | 'other';
 
 /** Something to do by chance. `dice` are the random numbers for it. */
 export interface Act {
@@ -32,6 +35,17 @@ type Spot = [row: number, offset: number];
 const ELEMENTS: ElementType[] = ['action', 'dialogue', 'character', 'sceneHeading'];
 const START = [L('1', 'Hall', 'sceneHeading'), L('2', 'one two one'), L('3', 'Bar', 'sceneHeading'), L('4', 'a 😀 b'), L('5', 'go on', 'dialogue'), L('6', 'Car', 'sceneHeading'), L('7', 'end')];
 
+/** What comes from other programs. The first ones are scripts, with their elements; the next could be one; the last ones are not. */
+export const ELSEWHERE: { text: string; elements: ElementType[]; is: 'script' | 'maybe' | 'text' }[] = [
+  { text: 'INT. A - DAY\none two', elements: ['sceneHeading', 'action'], is: 'script' },
+  { text: 'one\nEXT. B - DAY\nNINA\nOne end.\n', elements: ['action', 'sceneHeading', 'character', 'dialogue'], is: 'script' },
+  { text: '\n\nNINA (V.O.)\ngo on.\n\nBO\nend.\nCUT TO:', elements: ['character', 'dialogue', 'character', 'dialogue', 'transition'], is: 'script' },
+  { text: 'Int. a\none two\n', elements: ['sceneHeading', 'action'], is: 'maybe' },
+  { text: '\nInt. a\n\nend', elements: ['sceneHeading', 'action'], is: 'maybe' },
+  { text: 'one\ntwo\n\nend', elements: [], is: 'text' },
+  { text: 'one two', elements: [], is: 'text' },
+];
+
 export function plan(seed: number, kinds: readonly Kind[], steps = 25): Act[] {
   const next = random(seed);
   const acts: Act[] = [];
@@ -45,7 +59,10 @@ export function plan(seed: number, kinds: readonly Kind[], steps = 25): Act[] {
       const times = 1 + Math.floor(next() * 5);
       add(kind, times);
       if (kind === 'undo' && next() < 0.5) add('redo', times);
-    } else add(kind);
+    } else {
+      add(kind);
+      if (kind === 'script' && next() < 0.6) add('other');
+    }
   }
   return acts;
 }
@@ -68,6 +85,12 @@ export function withPasted(all: string, at: number, copied: Copied, text: string
   const [begins, ends] = [at === 0 || all[at - 1] === '\n', at === all.length || all[at] === '\n'];
   if (lines === null || (!begins && !ends)) return all.slice(0, at) + text + all.slice(at);
   return all.slice(0, at) + (begins ? (ends ? lines : `${lines}\n`) : `\n${lines}`) + all.slice(at);
+}
+
+/** A text with the lines of a script from elsewhere, which stay lines of their own. */
+export function withScript(all: string, from: number, to: number, script: string): string {
+  const [above, below] = [all.slice(0, from), all.slice(to)];
+  return `${above}${/(^|\n)$/.test(above) ? '' : '\n'}${script}${/^(\n|$)/.test(below) ? '' : '\n'}${below}`;
 }
 
 /** What the copy of several whole lines consists of, or null when it is something else. The line break behind them is not one of them. */
@@ -97,6 +120,8 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
   /** What is held was cut, so it goes back exactly to where it was. */
   let wasCut = false;
   let words = 0;
+  /** What was just pasted from elsewhere, and what there is if it goes in the other way. */
+  let offered: { pasted: Pasted; want: string; elements: string | null } | null = null;
 
   const index = ([row, offset]: Spot) => p.lines.slice(0, row).reduce((n, l) => n + l.text.length + 1, 0) + offset;
   /** The lines of the scene with this heading, and all others. */
@@ -117,8 +142,14 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
     };
     if (kind === 'undo' || kind === 'redo') return [kind];
     // Now and then it follows so quickly that it is part of the last step.
-    const quick = open && next() < 0.15 && kind !== 'enter' && kind !== 'enterOver' && kind !== 'drag';
+    const quick = open && next() < 0.15 && kind !== 'enter' && kind !== 'enterOver' && kind !== 'drag' && kind !== 'script' && kind !== 'other';
     const step = (what: string, ...args: (number | string)[]): Step => [quick ? `+${what}` : what, ...args];
+    if (kind === 'other') return step(offered ? kind : 'wait');
+    if (kind === 'script') {
+      const [a, b] = [spot(), spot()];
+      const one = next() < 0.6 || index(a) === index(b);
+      return step(kind, ...(one ? [...a, ...a] : index(a) < index(b) ? [...a, ...b] : [...b, ...a]), Math.floor(next() * ELSEWHERE.length));
+    }
     if (kind === 'type' || kind === 'enter' || kind === 'paste') {
       // Somewhere, or right where the caret is.
       const at = next() < 0.25 ? [p.caret.row, p.caret.offset] : spot();
@@ -165,6 +196,8 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
     const { lines } = p;
     const was = text(p);
     const before = look(p.state.doc);
+    const offer = offered;
+    if (!['wait', 'select', 'copy', 'other'].includes(kind)) offered = null;
     const done = () => void log.push(`${JSON.stringify(step)}  ${JSON.stringify(text(p))}`);
 
     if (kind === 'undo' || kind === 'redo') {
@@ -197,7 +230,35 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
     /** What else is right: beside an empty line, where it was cut. */
     const alsoRight: string[] = [];
 
-    if (kind === 'drag') {
+    /** The elements of all lines, when the text decides about them. */
+    let elements: string | null = null;
+
+    if (kind === 'other') {
+      if (!offer) return null;
+      ({ want, elements } = offer);
+      p.undo.instead(p.state, offer.pasted.other);
+      offered = null;
+    } else if (kind === 'script') {
+      const { text: found, elements: own, is } = ELSEWHERE[places[4]!]!;
+      p.goTo(row, offset, toRow, toOffset);
+      const pasted = p.insertText(found);
+      if ((is === 'script') !== Boolean(pasted?.isScript) || (is === 'text') !== !pasted) return `${JSON.stringify(found)} was taken for something else`;
+      const as = {
+        lines: { want: was.slice(0, from) + found.replace(/\n+/g, '\n') + was.slice(to), elements: null },
+        script: {
+          want: withScript(was, from, to, found.replace(/\n+/g, '\n').replace(/^\n|\n$/g, '')),
+          elements: [
+            ...lines.slice(0, row).map((l) => l.element),
+            ...(offset ? [lines[row]!.element] : []),
+            ...own,
+            ...(toOffset < lines[toRow]!.text.length ? [lines[toRow]!.element] : []),
+            ...lines.slice(toRow + 1).map((l) => l.element),
+          ].join(' '),
+        },
+      };
+      ({ want, elements } = is === 'script' ? as.script : as.lines);
+      if (pasted) offered = { pasted, ...(is === 'script' ? as.lines : as.script) };
+    } else if (kind === 'drag') {
       const { scene, rest } = apart(row);
       p.dragScene(row, rest[offset - 1]?.id ?? null);
       want = [...rest.slice(0, offset), ...scene, ...rest.slice(offset)].map((l) => l.text).join('\n');
@@ -244,10 +305,12 @@ export function play(acts: readonly (Act | Step)[], log: string[] = []): { fault
     const now = look(p.state.doc);
     if (now !== before) {
       if (!quick) past.push({ look: before, selected: kind === 'drag' ? null : first });
-      open = kind !== 'drag';
+      open = !['drag', 'script', 'other'].includes(kind);
     }
     // Also after an edit that nobody sees, such as Enter over a line break.
     if (now !== before || !p.undo.canRedo) future.length = 0;
+    const have = p.lines.map((l) => l.element).join(' ');
+    if (elements !== null && have !== elements) return `${kind} made ${have} instead of ${elements}`;
     // Text from a heading arrives in capitals in other lines.
     return [want, ...alsoRight].some((each) => text(p).toLowerCase() === each.toLowerCase()) ? null : `${kind} gave ${JSON.stringify(text(p))} instead of ${JSON.stringify(want)}`;
   };

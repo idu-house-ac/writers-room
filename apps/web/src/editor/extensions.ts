@@ -3,7 +3,7 @@ import type { FormatProfile } from '@writers-room/shared';
 import { commentMarksPlugin } from '../comments/commentMarks';
 import { autocompletePlugin } from './autocomplete';
 import { byItselfPlugin } from './byItself';
-import { clipboardPlugin } from './clipboard';
+import { clipboardPlugin, type Pasted } from './clipboard';
 import { writingPlugin } from './commands';
 import type { Leaving } from './leaving';
 import { lineBreaksPlugin } from './lineBreaks';
@@ -22,6 +22,7 @@ export interface EditorPluginOptions {
   undo: ScriptUndo;
   leaving: Leaving;
   presence: Presence;
+  onPasted?: (pasted: Pasted) => void;
 }
 
 /**
@@ -33,10 +34,10 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
   name: 'editorPlugins',
   priority: 1000,
   addOptions() {
-    return { profile: undefined, mode: 'page', binding: undefined, undo: undefined, leaving: undefined, presence: undefined } as unknown as EditorPluginOptions;
+    return { profile: undefined, mode: 'page', binding: undefined, undo: undefined, leaving: undefined, presence: undefined, onPasted: undefined } as unknown as EditorPluginOptions;
   },
   addProseMirrorPlugins() {
-    const { profile, mode, binding, undo, leaving, presence } = this.options;
+    const { profile, mode, binding, undo, leaving, presence, onPasted } = this.options;
     const step = () => undo.pause();
     return [
       hearCaretPlugin(),
@@ -50,7 +51,7 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
       searchPlugin(profile),
       commentMarksPlugin(binding.script),
       remoteCaretsPlugin(binding, presence),
-      clipboardPlugin(profile, step),
+      clipboardPlugin(profile, step, onPasted),
     ];
   },
 });

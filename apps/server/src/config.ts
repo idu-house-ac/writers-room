@@ -137,7 +137,7 @@ function readConfig(raw: NodeJS.ProcessEnv, warn: (problem: string) => void): Co
   const c = parsed.data;
   if (c.NODE_ENV === 'production') {
     if (c.SESSION_SECRET === EXAMPLE_VALUES.SESSION_SECRET) {
-      warn('SESSION_SECRET still has the example value, which anybody can read. Replace it with the output of: openssl rand -hex 32 (everyone signs in once more).');
+      warn('SESSION_SECRET still has the example value, which anybody can read. Replace it with the output of: openssl rand -hex 32 (everyone signs in once more). Until then nobody can make reading links.');
     }
     if (/^https?:\/\/(localhost|127\.|\[::1\])/.test(c.APP_ORIGIN)) {
       warn(`APP_ORIGIN is ${c.APP_ORIGIN}, so links in invitations only work on this computer. Set it to the address people open, for example https://writers.example.com`);

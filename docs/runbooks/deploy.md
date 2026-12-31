@@ -213,7 +213,7 @@ One line must never be changed on a running site: `POSTGRES_PASSWORD`. The datab
 
 ### Sending emails
 
-Without this, everything works except that no emails are sent, and you pass on the links yourself. To invite somebody, open a script, click **Share**, enter the address, click **Make an invitation link** and then **Copy link**, and send them the link. A link for a new password is on the page [People](#people-and-passwords).
+Without this, everything works except that no emails are sent, and you pass on the links yourself. To invite somebody, open a script, click **Share**, enter the address, click **Make an invitation link** and then **Copy invitation link**, and send them the link. A link for a new password is on the page [People](#people-and-passwords).
 
 To have invitations and links for new passwords sent by email, you need an account at a company that sends emails for programs, or a mailbox that allows it. Look for "SMTP" in its settings. It gives you a server name, a user name and a password for these lines:
 
@@ -327,7 +327,7 @@ docker compose exec app node --import tsx src/cli.ts open-account --email THE-AD
 
 ### Somebody leaves
 
-- **One project:** open it, click **Share**, and click **Remove** next to the name. That works at once, also in a script that is open.
+- **One project:** open it, click **Share**, and click **Remove** next to the name. That works at once, also in a script that is open. The reading links that they have made end with it.
 - **Everything:** click **Close account** on the page **People**. What they wrote stays, and you can open the account again at any time. If they were the only Owner of a project, the page then lists that project, and you can take it over.
 
 Somebody who once had a script open may still have a copy of it on their computer, as with any document that you have shown to somebody.
@@ -669,7 +669,7 @@ If it says `These settings in .env must be corrected first`, do that with `nano 
 
 1. Open the address. If the browser warns about the certificate, wait a minute and load the page again.
 2. Sign in with the email address and password from step 5.
-3. Click **New project**, give it a title and click **Create project**. Open it and click **Share**. Enter the email address of somebody, choose what they may do and click **Make an invitation link**. Then click **Copy link** and send them the link; it works once, for seven days. Whoever joins is a guest at first: they see only the projects they are invited to. Your account is the administrator: on the page **People**, in the menu at your name, you put others [on the team](#people-and-passwords).
+3. Click **New project**, give it a title and click **Create project**. Open it and click **Share**. Enter the email address of somebody, choose what they may do and click **Make an invitation link**. Then click **Copy invitation link** and send them the link; it works once, for seven days. Whoever joins is a guest at first: they see only the projects they are invited to. Your account is the administrator: on the page **People**, in the menu at your name, you put others [on the team](#people-and-passwords).
 4. Your password is still in the settings file, and it is not needed there any more. Open the file with `nano .env`, delete the line `BOOTSTRAP_OWNER_PASSWORD`, save and leave.
 
 What is left for the next days: [sending emails](#sending-emails) and, more important, [the copy in a second place](backups.md#a-copy-in-a-second-place).
@@ -813,7 +813,7 @@ The app is one container: API, web files and the collaboration WebSocket (`/coll
 | --- | --- |
 | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` | the database; the password may contain any character |
 | `DATABASE_URL` | the same as one address, `postgres://user:password@host:5432/name`; wins over the five above |
-| `SESSION_SECRET` | signs the cookies; at least 16 characters |
+| `SESSION_SECRET` | signs the cookies, and the addresses of reading links are made from it; at least 16 characters. When it is changed, everybody signs in once more, and the reading links that were sent out open nothing any more. As long as it has the example value, no reading links can be made |
 | `APP_ORIGIN` | the address people open, for example `https://writers.example.com`. Links in emails begin with it, and requests from other sites are refused |
 | `BOOTSTRAP_OWNER_EMAIL`, `BOOTSTRAP_OWNER_NAME`, `BOOTSTRAP_OWNER_PASSWORD` | the first account, an administrator; made at the start if there is no account at all |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | outgoing email, see [Sending emails](#sending-emails) |

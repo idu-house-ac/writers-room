@@ -597,7 +597,8 @@ explain() {
       REASON='The database could not do it at the moment.' FAULT=server ;;
     *'invalid page'* | *'could not read block'* | *'missing chunk number'* | *'invalid memory alloc request'* | *'data is corrupt'* | \
       *'corrupted page'* | *'unexpected zero page'* | *'could not access status of transaction'* | *'could not open file "base/'* | \
-      *'could not open critical system index'*) REASON=$DAMAGED FAULT=server ;;
+      *'could not open critical system index'* | *'record(s) missing for relation'* | *'system catalogs might be corrupted'*)
+      REASON=$DAMAGED FAULT=server ;;
     *'server closed the connection'* | *'could not connect'* | *'onnection refused'* | *'terminating connection'* | \
       *'shutting down'* | *'starting up'* | *'in recovery mode'* | *'not yet accepting connections'* | \
       *'could not receive data from server'* | *'could not send data to server'*)

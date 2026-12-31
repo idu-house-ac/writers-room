@@ -2,6 +2,20 @@
 
 Kept short, newest first. Each entry says what was chosen, why, and what was checked.
 
+## Stage 4: pages, files and reading links (Dec 2026)
+
+**Reading links** (`apps/server/src/links.ts`) let somebody read a script without an account. The address is `/read/` and 58 letters and digits: the id of the link, and the first 128 bits of an HMAC-SHA256 of that id. The key for it is derived from `SESSION_SECRET` with HKDF and a label of its own, so nothing that is signed anywhere else can be taken for one. The address itself is not stored. So its maker can copy it again at any time, and whoever gets hold of a backup can open nothing with it. (The keys of invitations are random, and only their hash is stored; there a new one can be made for the next copy, but a producer who has been sent one address should not need another.) The letters are small ones and digits only, because some mail programs change capitals or leave out a sign at the end. What is stored is a hash of the address: with another `SESSION_SECRET` the list says that a link does not work any more, instead of offering an address that nobody was sent. While the server has the example value for `SESSION_SECRET`, no links can be made or opened: with it and a backup, anybody could work out the addresses.
+
+**Whose link it is.** Only whoever made a link can copy it or make it work for longer; every Owner can stop it. It ends for good when its maker is no Owner any more, in the same place as invitations do (`withdrawInvites`), for the same reason: whoever had to go must not let others in. The other Owners are told for whom these links were, or they would hear it from those people. Each time that somebody opens one, the server also looks whether its maker is still an Owner. While a project is archived, its links open nothing. Putting back a backup ends all of them, because one of them may have been stopped since then.
+
+**What goes out** is put together field by field, and a test compares the names of all fields with a list. It is the text of finished lines and not the shared document, so words that were taken out are not in it, nor are comments, names other than the sender's, or ids. "As it is right now" makes a named draft, "Sent to ..."; the reader does not get that name, because it says for whom it was. An answer is kept in memory for as long as the script and the settings are the same, so a script that a whole company opens at once is put together once. No cookie is set, nothing is stored on the way (`no-store`), and search engines are told not to list the page. It takes 30 requests a minute from one place.
+
+**"Opened"** is said by the page after five seconds in sight, once for each visit: programs that look at every link in a message do not count. It does not count either when a member of the project is signed in in that browser. The server decides that, without putting off the end of their session. The list never says that somebody has read the script; nobody can know that.
+
+**The reading page is a program of its own.** `main.tsx` loads either it or the app. It brings along 84 kB (compressed) instead of 330, knows nothing of accounts, and shows the same sheets as the PDF. In a window narrower than the paper it leaves out the white margins, so that the letters on a phone are about 10 px high; how much, it works out from the format profile. For the app this means one more round trip to the server before it starts.
+
+**Without the buttons** a link shows no PDF and prints only a sentence. That is a wish and no lock: whoever can read a text can also copy it. The Share window says so, and offers a name across every page.
+
 ## Stage 3: typing and finding your way (Dec 2026)
 
 **When the program writes by itself.** It puts in letters only in answer to a key or a choice of this person, never while a letter is being composed, and never because of what a colleague did. What it puts in (dots, brackets, a suggestion) is one step of its own for Undo. A colleague who is typing at that place stays in front of a bracket that comes by itself.
@@ -185,7 +199,7 @@ If the rows cannot be counted, or the two counts differ, there is no backup, wha
 
 An update that was cut off has to be finished before a restore, with two exceptions: it could not put its own backup back (then the journal says `stuck`), or the backup needs a new volume anyway. Without them, each of the two commands would send people to the other one for ever. In these two cases the new version starts with the backup, because it can read every backup, also one that it has made itself. Only when it is known not to work, or did not start with the backup the first time, is it the version from before.
 
-A page of zeros in one of Postgres' own lists reads like an empty list, without an error. So a database without our tables, but with objects that Postgres has not made itself, counts as damaged and not as new.
+A page of zeros in one of Postgres' own lists reads like an empty list, without an error. So a database without our tables, but with objects that Postgres has not made itself, counts as damaged and not as new. And if the list of keys and rules has lost the rules for what may stand in a table (`check`; the first ones came with Stage 4), `pg_dump` crashes and leaves no file. Postgres itself says that they are missing, and that counts as damage, too.
 
 **When a backup is due is read off the files**, not remembered: due means that no good file has been made here since the last `BACKUP_TIME`. A restart, a clock that jumps or a slow dump can therefore neither skip a night nor cause a loop. All times are UTC.
 

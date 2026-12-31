@@ -135,7 +135,7 @@ SQL
 
 # end_sessions: whoever signed out or had an access ended since the backup was made must not be signed in again by it.
 # Links for a new password and for confirming an address that were sent before then stop working as well, and so do
-# invitations: one of them may have been withdrawn since.
+# invitations and reading links: one of them may have been withdrawn or stopped since.
 end_sessions() {
   sql -d "$1" >/dev/null <<'SQL'
 select format('delete from public.%I', table_name) from information_schema.tables
@@ -143,6 +143,9 @@ select format('delete from public.%I', table_name) from information_schema.table
 \gexec
 select 'update public.invites set revoked_at = now() where revoked_at is null and accepted_at is null'
  where to_regclass('public.invites') is not null
+\gexec
+select 'update public.read_links set revoked_at = now(), ended = ''backup'' where revoked_at is null'
+ where to_regclass('public.read_links') is not null
 \gexec
 SQL
 }
@@ -161,6 +164,7 @@ select format('select %L, to_jsonb(t) from (select %s from public.%I) t', tab, c
                ('projects', 'id, title, format_profile, updated_by, archived_at, updated_at'),
                ('project_members', 'project_id, user_id, role'),
                ('invites', 'id, email, project_id, role, expires_at, accepted_at, revoked_at'),
+               ('read_links', 'id, expires_at, revoked_at'),
                ('comment_threads', 'id, quoted_text, resolved_at'),
                ('comments', 'id, thread_id, body, edited_at'),
                ('snapshots', 'id, project_id, name, created_at')) as v(tab, cols)

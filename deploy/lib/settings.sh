@@ -158,7 +158,7 @@ check_settings() {
   elif [ ${#value} -lt 16 ]; then
     problem SESSION_SECRET "It is too short (${#value} characters, at least 16 are needed). If it contains a \$, it was cut there." 'SESSION_SECRET=<the output of: openssl rand -hex 32>'
   elif is_example SESSION_SECRET; then
-    $new SESSION_SECRET "It still has the example value, which anybody can read.$([ "$kind" = new ] || echo ' After the change everybody signs in once more.')" 'SESSION_SECRET=<the output of: openssl rand -hex 32>'
+    $new SESSION_SECRET "It still has the example value, which anybody can read.$([ "$kind" = new ] || echo ' After the change everybody signs in once more, and the Owners can make reading links.')" 'SESSION_SECRET=<the output of: openssl rand -hex 32>'
   fi
   if [ -z "$(setting POSTGRES_PASSWORD)" ]; then
     if [ "$kind" = new ]; then

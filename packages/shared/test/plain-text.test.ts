@@ -78,6 +78,11 @@ describe('a script that comes as plain text', () => {
     expect(readPlainText(text, [], { asked: true }).lines.map(({ element }) => element)).toEqual(['sceneHeading', 'action', 'sceneHeading', 'action']);
   });
 
+  it('does not take a long sentence for half a heading', () => {
+    const text = `Ext. ${'is what they call the outside, and I never knew why. '.repeat(3)}\nBest\nT.`;
+    expect(readPlainText(text)).toMatchObject({ isScript: false, hasHeading: false });
+  });
+
   it('knows who speaks in this script', () => {
     expect(readPlainText('MARTHA\nNot tonight.').isScript).toBe(false);
     expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')] });

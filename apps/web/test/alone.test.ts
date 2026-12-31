@@ -48,6 +48,9 @@ const FOUND: [what: string, ...steps: Step[]][] = [
   ['lines cut, what was around them typed over, and pasted', ['cut', 2, 0, 4, 5], ['over', 1, 3, 3, 1, 'X'], ['over', 0, 2, 1, 6, 'Y'], ['paste', 0, 1]],
   ['a joined line cut into, and that pasted over the rest of it', ['erase', 3, 1, 5, 0], ['cut', 1, 4, 3, 2], ['pasteOver', 0, 2, 1, 6]],
   ['the whole script cut, and pasted behind a new word', ['cut', 0, 0, 6, 3], ['type', 0, 0, '<1>'], ['paste', 0, 3]],
+  ['a script from elsewhere over almost everything, and as plain lines, which read the same', ['script', 0, 0, 4, 5, 0], ['other'], ['undo'], ['redo'], ['type', 1, 0, 'x']],
+  ['a script into the middle of a line, as plain lines, and the caret goes somewhere else first', ['script', 1, 4, 1, 4, 1], ['select', 5, 0], ['other'], ['undo'], ['redo'], ['undo'], ['undo'], ['redo'], ['redo'], ['cut', 2, 0, 4, 1], ['paste', 1, 0]],
+  ['half a heading over some words, and as a script', ['script', 1, 4, 4, 2, 3], ['other'], ['enter', 2, 3], ['undo'], ['undo'], ['undo'], ['redo']],
   ['the same with an empty line in it, and pasted where the word was', ['cut', 2, 0, 2, 3], ['cut', 0, 0, 6, 3], ['type', 0, 0, '<1>'], ['erase', 0, 0, 0, 3], ['paste', 0, 0]],
 ];
 

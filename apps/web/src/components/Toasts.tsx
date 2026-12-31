@@ -6,6 +6,8 @@ import { focusAgain } from '../lib/focus';
 export interface Toast {
   id: number;
   text: string;
+  /** More for those who hear it. */
+  aside?: string;
   /** What can be done about it. */
   button?: ToastButton;
   /** So long it can be seen, and longer while the mouse or the keyboard is on it. */
@@ -24,9 +26,13 @@ export function useToasts() {
   const [staying, setStaying] = useState<Toast | null>(null);
   const [passing, setPassing] = useState<Toast | null>(null);
   const say = useCallback((text: string) => setPassing({ id: ++count, text, seconds: PASSING }), []);
-  const stay = useCallback((text: string, seconds: number, button?: ToastButton) => setStaying({ id: ++count, text, seconds, button }), []);
-  /** What the button would do is not right any more. The words stay. */
-  const withoutButton = useCallback(() => setStaying((toast) => toast && { ...toast, button: undefined }), []);
+  const stay = useCallback((text: string, seconds: number, button?: ToastButton, aside?: string): number => {
+    const id = ++count;
+    setStaying({ id, text, seconds, button, aside });
+    return id;
+  }, []);
+  /** What the button of this one would do is not right any more. The words stay. */
+  const withoutButton = useCallback((id: number) => setStaying((toast) => (toast?.id === id ? { ...toast, button: undefined, aside: undefined } : toast)), []);
   const close = useCallback((id: number) => {
     const without = (toast: Toast | null) => (toast?.id === id ? null : toast);
     setStaying(without);
@@ -47,7 +53,7 @@ export function Toasts({ toasts, onClose, onLeft }: { toasts: readonly Toast[]; 
   );
 }
 
-function Card({ toast: { text, button, seconds }, onClose, onLeft }: { toast: Toast; onClose: () => void; onLeft: () => void }) {
+function Card({ toast: { text, aside, button, seconds }, onClose, onLeft }: { toast: Toast; onClose: () => void; onLeft: () => void }) {
   const card = useRef<HTMLDivElement>(null);
   const [held, setHeld] = useState({ mouse: false, keyboard: false });
   const [busy, setBusy] = useState(false);
@@ -106,6 +112,7 @@ function Card({ toast: { text, button, seconds }, onClose, onLeft }: { toast: To
     >
       <div className="grow">
         <p>{text}</p>
+        {aside && <p className="sr-only">{aside}</p>}
         {error && <p className="error">{error}</p>}
       </div>
       {button && (

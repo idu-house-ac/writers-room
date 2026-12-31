@@ -1,13 +1,15 @@
 // What goes to the clipboard is the text as the page shows it, so that capitals and blank lines
 // arrive in e-mails and other programs too. The text as it was typed travels along, for pasting it
 // into a script again (see `typedContent` in elements.ts).
-import { DOMSerializer, Fragment, type Node as PmNode, type ResolvedPos, type Slice } from '@tiptap/pm/model';
+import { DOMSerializer, Fragment, Slice, type Node as PmNode, type ResolvedPos } from '@tiptap/pm/model';
 import { Plugin, PluginKey, Selection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
-import { shownText, type ElementType, type FormatProfile } from '@writers-room/shared';
+import { pastedText, shownText, type ElementType, type FileLine, type FormatProfile, type PastedText } from '@writers-room/shared';
+import { docBlocks, lineId, LISTS } from './blocks';
 import { LINE, elementOf } from './elements';
 import { paginationKey } from './pagination';
 import { bindingOf, wasAtEnd } from './sync/binding';
+import { changedWindow, nodeRuns, textNodes } from './sync/lines';
 
 function linesOf(fragment: Fragment): PmNode[] {
   const lines: PmNode[] = [];
@@ -132,6 +134,36 @@ export function pasteLines(state: EditorState, slice: Slice, profile: FormatProf
   return tr.setSelection(TextSelection.create(tr.doc, behind + sizeOf(below) - 1));
 }
 
+/**
+ * Put a script from another program in place of what is selected. Its lines stay lines of their own wherever the caret is, so
+ * that no heading ends up in a line of action: in the middle of a line they go between its two halves, and both of those stay
+ * what they are. `select`: they are selected afterwards.
+ */
+export function pasteScript(state: EditorState, script: readonly FileLine[], select = false): Transaction {
+  const { tr, schema } = state;
+  const lines = script.map(({ element, runs }) => schema.nodes[LINE]!.create({ element }, textNodes(schema, runs)));
+  const { $to, empty } = tr.selection;
+  const atEnd = empty && wasAtEnd(state);
+  if (!empty) tr.deleteSelection();
+  if (!tr.selection.$from.depth) tr.setSelection(Selection.atStart(tr.doc));
+  const { $from: $at } = tr.selection;
+  const { size } = $at.parent.content;
+  /** What the text behind the caret is a part of. */
+  const element = elementOf(empty || !$to.depth ? $at.parent : $to.parent);
+  let place = $at.before(1);
+  if (!size) tr.replaceWith(place, $at.after(1), lines);
+  else {
+    if (atEnd || $at.parentOffset === size) place = $at.after(1);
+    else if ($at.parentOffset) {
+      tr.split($at.pos, 1, [{ type: $at.parent.type, attrs: { ...$at.parent.attrs, element } }]);
+      place = $at.pos + 1;
+    } else if (element !== elementOf($at.parent)) tr.setNodeAttribute(place, 'element', element);
+    tr.insert(place, lines);
+  }
+  const end = place + sizeOf(lines) - 1;
+  return tr.setSelection(TextSelection.create(tr.doc, select ? place + 1 : end, end));
+}
+
 const sizeOf = (lines: readonly PmNode[]) => lines.reduce((sum, line) => sum + line.nodeSize, 0);
 
 /** Whether these are lines from their beginning to their end, or up to the beginning of the next one. */
@@ -152,6 +184,9 @@ function closeGap(tr: Transaction): number | null {
   tr.setSelection(Selection.near(tr.doc.resolve(gap), gap < tr.doc.content.size ? 1 : -1));
   return gap;
 }
+
+/** Stays when the editor reads HTML, and is a line break again afterwards (see `plainCharacters` in packages/shared). */
+const LINE_BREAK = '\u2028';
 
 const isMarkedWhole = (html: string | undefined) => /<p[^>]* data-whole="true"/.test(html ?? '');
 
@@ -190,6 +225,55 @@ export function putIn(page: Page, slice: Slice, profile: FormatProfile, whole: b
   page.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'));
 }
 
+/** Something that has been pasted from another program, and looks like a script. */
+export interface Pasted {
+  /** Whether it is one now. Otherwise its lines are plain ones, because it was not sure. */
+  isScript: boolean;
+  /** What it is as a script. */
+  script: readonly FileLine[];
+  /** The lines that it is in now, by their ids. */
+  ids: readonly (string | null)[];
+  /** Puts the same text in where the caret is, in the other way. */
+  other: () => void;
+}
+
+/** What comes from other editors has no ids. */
+const isFromHere = (slice: Slice) => linesOf(slice.content).some((line) => line.type.name === LINE && lineId(line) !== null);
+
+/** The text of another program, as its look was understood (`slice`) and as it came. */
+function textFrom(slice: Slice, data: DataTransfer | null): PastedText {
+  const shown: PmNode[][] = [];
+  // A piece of a paragraph can come without it.
+  let loose: PmNode[] | null = null;
+  slice.content.forEach((node) => {
+    if (!node.isInline) return void ((loose = null), shown.push([node]));
+    if (!loose) shown.push((loose = []));
+    loose.push(node);
+  });
+  const lines = shown.map((nodes) => nodeRuns(nodes[0]!.isInline ? Fragment.from(nodes) : nodes[0]!.content));
+  return pastedText(lines, data?.getData('text/plain') || lines.map((runs) => runs.map((run) => run.text).join('')).join('\n'), Boolean(data?.getData('text/html')));
+}
+
+/** Paste text from another program where the caret is. Says what has come of it if it looks like a script. `plain`: somebody has asked for the bare lines. */
+export function putInText(page: Page, text: PastedText, profile: FormatProfile, plain: boolean, select: boolean): Pasted | null {
+  const { doc, schema } = page.state;
+  const names = LISTS.characters.names(docBlocks(doc).blocks).map(({ name }) => name);
+  const isLong = text.lines.filter((runs) => runs.length).length > 1;
+  const found = isLong && !plain ? text.read(names) : null;
+  const asLines = () => {
+    const lines = text.lines.map((runs) => schema.nodes[LINE]!.create(null, textNodes(schema, runs)));
+    if (lines.length) putIn(page, new Slice(Fragment.from(lines), 1, 1), profile, false, select);
+  };
+  const asScript = (script: readonly FileLine[]) => page.dispatch(pasteScript(page.state, script, select).scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'));
+  const isScript = found?.isScript ?? false;
+  if (isScript) asScript(found!.lines);
+  else asLines();
+  if (!found || !(isScript || found.hasHeading)) return null;
+  const script = isScript ? found.lines : text.read(names, true).lines;
+  if (!isScript && !script.some(({ element }) => element === 'sceneHeading')) return null;
+  return { isScript, script, ids: changedWindow(doc, page.state.doc).after.map(({ id }) => id), other: isScript ? asLines : () => asScript(script) };
+}
+
 /**
  * Move what is selected somewhere else, the way that cutting and pasting does it. Dragging takes a
  * while, and colleagues write in the meantime, so it is what is selected now.
@@ -206,10 +290,18 @@ export function moveSelected(page: Page, to: number, profile: FormatProfile): vo
   putIn(page, slice, profile, whole, true);
 }
 
-/** `step`: called around cutting and pasting, so that each is one step for Undo. */
-export function clipboardPlugin(profile: FormatProfile, step: () => void): Plugin {
+/** `step`: called around cutting and pasting, so that each is one step for Undo. `onPasted`: told about what comes from another program and looks like a script. */
+export function clipboardPlugin(profile: FormatProfile, step: () => void, onPasted?: (pasted: Pasted) => void): Plugin {
   let serializer: DOMSerializer | null = null;
   let whole = false;
+  /** Ctrl+Shift+V: only the bare words are wanted. */
+  let plain = false;
+  /** Text that is dropped here is selected afterwards. */
+  const put = (view: EditorView, slice: Slice, data: DataTransfer | null, select: boolean) => {
+    if (isFromHere(slice)) return putIn(view, slice, profile, isMarkedWhole(data?.getData('text/html')), select);
+    const pasted = putInText(view, textFrom(slice, data), profile, plain, select);
+    if (pasted) onPasted?.(pasted);
+  };
   return new Plugin<LastCut | null>({
     key: cutKey,
     state: {
@@ -254,10 +346,21 @@ export function clipboardPlugin(profile: FormatProfile, step: () => void): Plugi
       handleDOMEvents: {
         cut: () => (step(), false),
       },
+      // One of these two comes before everything that is pasted or dropped.
+      transformPastedText: (text, asked) => ((plain = asked), text),
+      transformPastedHTML(html) {
+        plain = false;
+        if (html.includes(' data-element="')) return html;
+        // The editor would put the words on both sides of a line break, and of the edge of a table cell, together.
+        return html
+          .replace(/<br class="?Apple-interchange-newline"?>/gi, '')
+          .replace(/\s{0,99}<br\b[^>]*>\s{0,99}/gi, LINE_BREAK)
+          .replace(/<\/t[dh]>(\s{0,99}<\/tr>)?/gi, (end, row) => (row ? LINE_BREAK : ' ') + end);
+      },
       handlePaste(view, event, slice) {
         if (!slice.content.size) return false;
         step();
-        putIn(view, slice, profile, isMarkedWhole(event.clipboardData?.getData('text/html')), false);
+        put(view, slice, event.clipboardData, false);
         step();
         return true;
       },
@@ -269,7 +372,7 @@ export function clipboardPlugin(profile: FormatProfile, step: () => void): Plugi
         if (moved) moveSelected(view, place.pos, profile);
         else {
           view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(place.pos))));
-          putIn(view, slice, profile, isMarkedWhole(event.dataTransfer?.getData('text/html')), true);
+          put(view, slice, event.dataTransfer, true);
         }
         step();
         return true;

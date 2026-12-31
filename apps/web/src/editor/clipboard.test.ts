@@ -5,17 +5,17 @@ import { getSchema } from '@tiptap/core';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { EditorView } from '@tiptap/pm/view';
 import { FEATURE_PROFILE, type ElementType } from '@writers-room/shared';
-import { clipboardPlugin } from './clipboard';
+import { clipboardPlugin, type Pasted } from './clipboard';
 import { baseExtensions } from './elements';
 
 const schema = getSchema(baseExtensions);
 
-function open(lines: [ElementType, string, string?][]): EditorView {
+function open(lines: [ElementType, string, string?][], onPasted?: (pasted: Pasted) => void): EditorView {
   const doc = schema.nodes.doc!.create(
     null,
     lines.map(([element, text, id], i) => schema.nodes.line!.create({ element, id: id ?? `l${i}` }, text ? schema.text(text) : null)),
   );
-  return new EditorView(document.createElement('div'), { state: EditorState.create({ doc, plugins: [clipboardPlugin(FEATURE_PROFILE, () => undefined)] }) });
+  return new EditorView(document.createElement('div'), { state: EditorState.create({ doc, plugins: [clipboardPlugin(FEATURE_PROFILE, () => undefined, onPasted)] }) });
 }
 
 function select(view: EditorView, row: number, offset: number, toRow = row, toOffset = offset): void {
@@ -38,7 +38,25 @@ const copy = (view: EditorView) => {
   return { html: dom.innerHTML, text };
 };
 
-const paste = (view: EditorView, html: string) => view.pasteHTML(html, { clipboardData: { getData: () => html } } as unknown as ClipboardEvent);
+const paste = (view: EditorView, html: string) => view.pasteHTML(html, { clipboardData: { getData: (type: string) => (type === 'text/html' ? html : '') } } as unknown as ClipboardEvent);
+
+/** What another program has put on the clipboard, and the keys for it. */
+function pasteFrom(view: EditorView, data: { text?: string; html?: string }, shiftKey = false): void {
+  const key = (type: string) => new KeyboardEvent(type, { key: 'v', keyCode: 86, ctrlKey: true, shiftKey, bubbles: true, cancelable: true });
+  view.dom.dispatchEvent(key('keydown'));
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.assign(event, { clipboardData: { types: [], files: [], getData: (type: string) => (type === 'text/html' ? data.html : /^text/i.test(type) ? data.text : '') ?? '' } });
+  view.dom.dispatchEvent(event);
+  view.dom.dispatchEvent(key('keyup'));
+}
+/** The lines with *bold*, _italics_ and =underlines=. */
+const look = (view: EditorView) => {
+  const signs: Record<string, string> = { bold: '*', italic: '_', underline: '=' };
+  return view.state.doc.content.content.map((line) => {
+    const words = line.content.content.map((node) => node.marks.reduce((text, { type }) => `${signs[type.name]}${text}${signs[type.name]}`, node.text ?? ''));
+    return `${line.attrs.element}: ${words.join('')}`;
+  });
+};
 
 const script: [ElementType, string][] = [
   ['sceneHeading', 'int. kitchen - day'],
@@ -161,4 +179,81 @@ describe('text that is cut and put back at once', () => {
     }
     expect(wrong).toEqual([]);
   });
+});
+
+describe('text from another program', () => {
+  const TEXT = 'INT. SHED - DAY\n\nMartha never sits.\n\nMARTHA\nNot tonight.\n';
+  const page = (data: { text?: string; html?: string }, shiftKey = false) => {
+    const told: Pasted[] = [];
+    const view = open([['action', '']], (pasted) => told.push(pasted));
+    pasteFrom(view, data, shiftKey);
+    return { view, told, look: look(view) };
+  };
+  const RECOGNISED = ['sceneHeading: INT. SHED - DAY', 'action: Martha *never* sits.', 'character: _MARTHA_', 'dialogue: Not =tonight=.'];
+
+  it('gets its elements when it is a script', () => {
+    const { look, told } = page({ text: TEXT });
+    expect(look).toEqual(RECOGNISED.map((line) => line.replace(/[*_=]/g, '')));
+    expect(told).toMatchObject([{ isScript: true }]);
+  });
+  it('keeps bold, italics and underlines of a word processor', () => {
+    const html = `<html><body><!--StartFragment--><p class=MsoNormal>INT.&nbsp;SHED - DAY<o:p></o:p></p><p class=MsoNormal><o:p>&nbsp;</o:p></p>
+      <p class=MsoNormal>Martha <b>never</b> sits.</p><p class=MsoNormal style='margin-left:2.2in'><span style='font-style:italic'>MARTHA</span></p><p>Not <u>tonight</u>.</p><!--EndFragment--></body></html>`;
+    expect(page({ html, text: TEXT.replaceAll('\n', '\r\n') }).look).toEqual(RECOGNISED);
+  });
+  it('is not bold only because its copy says that it is one piece', () => {
+    const html = `<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><p dir="ltr"><span style="font-weight:400">INT. SHED - DAY</span></p><br><p dir="ltr"><span style="font-weight:400">Martha </span><span style="font-weight:700">never</span><span> sits.</span></p><p><span style="font-style:italic">MARTHA</span></p><p>Not <span style="text-decoration:underline">tonight</span>.</p></b>`;
+    expect(page({ html, text: TEXT }).look).toEqual(RECOGNISED);
+  });
+  it('has its lines where one paragraph of a web page has line breaks', () => {
+    const html = '<p>INT. SHED - DAY<br>Martha <b>never</b> sits.</p><p><i>MARTHA</i><br class="x" />Not <u>tonight</u>.</p>';
+    expect(page({ html, text: TEXT }).look).toEqual(RECOGNISED);
+    // Some programs give no plain text along with it.
+    expect(page({ html }).look).toEqual(RECOGNISED);
+  });
+  it('keeps the words of a table apart', () => {
+    const html = '<table><tr><td>milk</td><td>two</td></tr><tr><th>bread</th><td><b>one</b></td></tr></table>';
+    expect(page({ html, text: 'milk\ttwo\nbread\tone' }).look).toEqual(['action: milk two', 'action: bread *one*']);
+    expect(page({ html }).look).toEqual(['action: milk two', 'action: bread *one*']);
+  });
+  it('has one line for each entry of a list, without the signs in front', () => {
+    expect(page({ html: '<ul><li>milk</li><li>bread<ul><li>white</li></ul></li></ul>', text: 'milk\nbread\nwhite' }).look).toEqual(['action: milk', 'action: bread', 'action: white']);
+  });
+  it('is cleaned in a single line, too', () => {
+    expect(page({ text: 'She\u00a0waits\there\u200b.' }).look).toEqual(['action: She waits here.']);
+    expect(page({ html: 'light<b>&shy;house</b>&nbsp;keeper', text: 'light\u00adhouse\u00a0keeper' }).look).toEqual(['action: light*house* keeper']);
+  });
+  it('is only its lines with Ctrl+Shift+V', () => {
+    const { look, told } = page({ text: TEXT, html: '<p>INT. SHED - DAY</p><p>Martha <b>never</b> sits.</p><p>MARTHA</p><p>Not tonight.</p>' }, true);
+    expect(look).toEqual(['action: INT. SHED - DAY', 'action: Martha never sits.', 'action: MARTHA', 'action: Not tonight.', 'action: ']);
+    expect(told).toEqual([]);
+  });
+  it('is recognised again the next time', () => {
+    const view = open([['action', '']]);
+    pasteFrom(view, { text: TEXT }, true);
+    view.dispatch(view.state.tr.delete(0, view.state.doc.content.size));
+    pasteFrom(view, { text: TEXT });
+    expect(look(view)[2]).toBe('character: MARTHA');
+  });
+  it('knows who speaks in this script', () => {
+    const view = open([['character', 'Tomas (V.O.)'], ['dialogue', 'Yes.'], ['action', '']]);
+    select(view, 2, 0);
+    pasteFrom(view, { text: 'TOMAS\nNo.' });
+    expect(look(view).slice(2)).toEqual(['character: TOMAS', 'dialogue: No.']);
+  });
+  it('is not taken for a piece of a script from here, whatever its ids are', () => {
+    const { look } = page({ html: '<p data-id="7">INT. SHED - DAY</p><p data-id="8">Martha <b>never</b> sits.</p><p data-id="9"><i>MARTHA</i></p><p data-id="10">Not <u>tonight</u>.</p>', text: TEXT });
+    expect(look).toEqual(RECOGNISED);
+  });
+});
+
+it('a script from here is pasted as it is, also when it does not look like one', () => {
+  const told: Pasted[] = [];
+  const view = open([['action', 'INT. SHED\u00a0- DAY'], ['dialogue', 'NINA'], ['dialogue', 'NINA'], ['transition', 'Not tonight.'], ['action', '']], (pasted) => told.push(pasted));
+  select(view, 0, 0, 3, 12);
+  const { html, text } = copy(view);
+  select(view, 4, 0);
+  pasteFrom(view, { html, text });
+  expect(lines(view).slice(4)).toEqual(lines(view).slice(0, 4));
+  expect(told).toEqual([]);
 });

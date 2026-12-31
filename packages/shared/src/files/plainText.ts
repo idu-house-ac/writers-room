@@ -220,9 +220,11 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   const add = (element: FileLine['element'], row: Row) => lines.push({ element, runs: markedRuns(row.text, row.from, marksOf) });
   /** Behind the words of the row above. A word that was cut at its hyphen is one word again. */
   const goOn = (row: Row, above: string) => {
-    const { runs } = lines[lines.length - 1]!;
+    const last = lines[lines.length - 1]!;
+    const runs = [...last.runs];
     if (!/[\p{L}\p{N}]-$/u.test(above)) pushRun(runs, ' ', marksOf ? between(marksOf, row.from) : []);
     for (const run of markedRuns(row.text, row.from, marksOf)) pushRun(runs, run.text, run.marks);
+    last.runs = runs;
   };
   /** `open`: how many more rows a parenthetical may take until its bracket has to close. */
   let [speech, open, speaker, headings, speeches, certain] = [false, 0, '', 0, 0, 0];
@@ -286,5 +288,5 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     (speeches > 0 && certain === speeches && known.size > 0) ||
     // Name, speech and action stand in three columns.
     (placed && speeches > 0 && rows.some((row, i) => isName[i - 1] && row.indent - left >= 3));
-  return { lines, isScript: rows.length > 1 && enough, hasHeading: headings > 0 || rows.some((row) => HALF_HEADING.test(row.text)) };
+  return { lines, isScript: rows.length > 1 && enough, hasHeading: headings > 0 || rows.some((row) => isHeading(row.text, true)) };
 }

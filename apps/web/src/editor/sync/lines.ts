@@ -1,5 +1,5 @@
 // Small helpers to read and build the editor's lines.
-import type { Node as PmNode, Schema } from '@tiptap/pm/model';
+import type { Fragment, Node as PmNode, Schema } from '@tiptap/pm/model';
 import { Mapping, type StepMap } from '@tiptap/pm/transform';
 import { MARKS, pushRun, sliceIds, sliceRuns, type IdRun, type MarkName, type Piece, type TextPlace, type TextRun } from '@writers-room/shared/script';
 
@@ -62,7 +62,7 @@ export function changedWindow(before: PmNode, after: PmNode): Window {
   return { before: collect(before), after: collect(after) };
 }
 
-export function nodeRuns(node: PmNode): TextRun[] {
+export function nodeRuns(node: PmNode | Fragment): TextRun[] {
   const runs: TextRun[] = [];
   node.forEach((child) => {
     if (child.isText) pushRun(runs, child.text ?? '', child.marks.map((m) => m.type.name).filter((name): name is MarkName => (MARKS as readonly string[]).includes(name)));

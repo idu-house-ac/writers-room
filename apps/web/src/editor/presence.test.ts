@@ -5,7 +5,7 @@ import type { Plugin, PluginView } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { L, Room, type Person } from '../../test/room';
 import { LOOK_MS } from './patience';
-import { collaborators, hideColleagues, leaveColleague, presenceKey, readPerson, remoteCaretsPlugin, type Presence } from './presence';
+import { collaborators, hideColleagues, leaveColleague, goBeforeColleague, presenceKey, readPerson, remoteCaretsPlugin, type Presence } from './presence';
 
 /** A shared list of who is here, as the server keeps it. */
 class Lobby {
@@ -204,40 +204,81 @@ describe("a colleague's caret", () => {
 });
 
 describe('the caret of this person', () => {
-  /** A line with a colleague in it, and where the caret goes that a browser has put into theirs. */
-  const line = (before: string, after: string, behind = 0) => {
-    document.body.innerHTML = `<div><p>${before}<span class="remote-caret" style="--behind: ${behind}"><span class="remote-caret-label">Ben</span></span>${after}</p></div>`;
-    const dom = document.body.querySelector('div')!;
-    const colleague = dom.querySelector('.remote-caret')!;
+  /** Who stands behind spaces is drawn in front of them. */
+  const person = (behind = 0) => `<span class="remote-caret ProseMirror-widget" style="--behind: ${behind}"><span class="remote-caret-label">Ben</span></span>`;
+  const ben = person();
+  const shown = (html: string) => {
+    document.body.innerHTML = `<div><p data-element="action">${html}</p></div>`;
+    return { dom: document.body.querySelector('div')!, composing: false };
+  };
+  const place = (node: Node | null, offset: number) =>
+    node instanceof Text ? `${node.data.slice(0, offset)}|${node.data.slice(offset)}` : `${node!.nodeName} ${offset}`;
+
+  /** Where the caret goes that a browser has put into that of a colleague. */
+  const left = (html: string) => {
+    const view = shown(html);
     const caret = getSelection()!;
-    const spots = [[colleague, 0], [colleague.firstChild!, 0], [colleague.firstChild!.firstChild!, 2]] as const;
-    return spots.map(([node, offset]) => {
+    const spots = [...view.dom.querySelectorAll('.remote-caret')].flatMap((each) => [[each, 0], [each.firstChild!, 0], [each.firstChild!.firstChild!, 2]] as const);
+    const places = spots.map(([node, offset]) => {
       caret.collapse(node, offset);
-      leaveColleague({ dom, composing: true });
+      leaveColleague({ ...view, composing: true });
       expect([caret.focusNode, caret.focusOffset]).toEqual([node, offset]);
-      leaveColleague({ dom, composing: false });
-      const { focusNode, focusOffset } = caret;
-      return focusNode instanceof Text ? `${focusNode.data.slice(0, focusOffset)}|${focusNode.data.slice(focusOffset)}` : `${focusNode!.nodeName} ${focusOffset}`;
+      leaveColleague(view);
+      return place(caret.focusNode, caret.focusOffset);
     });
+    return [...new Set(places)];
   };
 
   it('does not stay in that of a colleague, where nothing can be written', () => {
-    const three = <T>(place: T) => [place, place, place];
-    expect(line('One ', 'two')).toEqual(three('P 2'));
-    expect(line('', 'two')).toEqual(three('P 1'));
-    expect(line('', '<br>')).toEqual(three('P 1'));
-    expect(line('One', '')).toEqual(three('One|'));
-    expect(line('One', '<br>')).toEqual(three('One|'));
-    // Ben has typed two spaces, and is drawn in front of them.
-    expect(line('One.', '  ', 2)).toEqual(three('  |'));
+    expect(left(`One ${ben}two`)).toEqual(['P 2']);
+    expect(left(`${ben}two`)).toEqual(['P 1']);
+    expect(left(`${ben}<br>`)).toEqual(['P 1']);
+    expect(left(`One${ben}`)).toEqual(['One|']);
+    expect(left(`One${ben}<br>`)).toEqual(['One|']);
+  });
+
+  it('goes into the words also when they have a comment or a look, are chosen by a colleague, or two stand there', () => {
+    expect(left(`One <span class="comment-mark">two</span>${ben}`)).toEqual(['two|']);
+    expect(left(`One <strong><span class="remote-selection">two</span></strong>${ben}`)).toEqual(['two|']);
+    expect(left(`One${ben}${ben}`)).toEqual(['One|']);
+    expect(left(`One<strong>two${ben}</strong>`)).toEqual(['two|']);
+  });
+
+  it('goes behind the spaces that a colleague has just typed', () => {
+    expect(left(`One.${person(2)}  `)).toEqual(['  |']);
+    expect(left(`OUT:${person(2)}<span class="hangs">  </span>`)).toEqual(['  |']);
+    expect(left(`One.${person(1)}${person(3)}<em> </em>  `)).toEqual(['  |']);
+    expect(left(`One.${person(1)}  two`)).toEqual([' | two']);
   });
 
   it('is left alone everywhere else', () => {
-    line('One ', 'two');
+    const view = shown(`One ${ben}two`);
     const text = document.querySelector('p')!.firstChild!;
     getSelection()!.collapse(text, 1);
-    leaveColleague({ dom: document.body.querySelector('div')!, composing: false });
-    expect([getSelection()!.focusNode, getSelection()!.focusOffset]).toEqual([text, 1]);
+    leaveColleague(view);
+    expect(getSelection()).toMatchObject({ focusNode: text, focusOffset: 1 });
+  });
+
+  it('is in the words in front of a colleague before a key takes it elsewhere', () => {
+    /** With | where the browser has the caret; with two of them, the first is where the choice began. */
+    const before = (html: string, [anchor, focus = anchor]: (readonly [string, number])[]) => {
+      const view = shown(html);
+      const [a, f] = [anchor!, focus!].map(([what, offset]) => [what ? document.querySelector(what)! : document.querySelector('p')!, offset] as const);
+      const caret = getSelection()!;
+      caret.setBaseAndExtent(...a!, ...f!);
+      goBeforeColleague({ ...view, composing: true });
+      expect(caret).toMatchObject({ focusNode: f![0], focusOffset: f![1] });
+      goBeforeColleague(view);
+      return [place(caret.anchorNode, caret.anchorOffset), place(caret.focusNode, caret.focusOffset)];
+    };
+    const line = `He is <strong>here${ben}</strong> now`;
+    expect(before(line, [['strong', 2]])).toEqual(['here|', 'here|']);
+    expect(before(line, [['strong', 2], ['p', 0]])).toEqual(['here|', 'P 0']);
+    expect(before(line, [['p', 0], ['strong', 2]])).toEqual(['P 0', 'here|']);
+    expect(before(`One <strong>two</strong>${ben}${ben} three`, [['p', 4]])).toEqual(['two|', 'two|']);
+    // Nobody in front of it, or nothing in front of them.
+    expect(before(line, [['strong', 1]])).toEqual(['STRONG 1', 'STRONG 1']);
+    expect(before(`${ben}two`, [['p', 1]])).toEqual(['P 1', 'P 1']);
   });
 });
 

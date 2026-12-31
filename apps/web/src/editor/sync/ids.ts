@@ -130,6 +130,8 @@ export function lineIdsPlugin(cutState: CutState): Plugin {
       if (pasted.length) tr.setMeta(lineIdsKey, pasted);
       for (const { pos, id } of set) tr.setNodeAttribute(pos, 'id', id);
       for (const { from, to } of [...remove].sort((a, b) => b.from - a.from)) tr.delete(from, to);
+      // The look of the next letter, which is forgotten with every change.
+      if (newState.storedMarks) tr.setStoredMarks(newState.storedMarks);
       return tr;
     },
   });

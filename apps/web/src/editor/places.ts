@@ -1,13 +1,27 @@
 // At some places the browser knows two spots for one place in the text. There the caret would stand still for one press
 // of an arrow key, or be seen at the top of the next page although it belongs at the end of this one.
-import type { Node as Doc } from '@tiptap/pm/model';
-import { AllSelection, Plugin, Selection, TextSelection } from '@tiptap/pm/state';
+import { AllSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { isFirefox, isMac } from '../lib/browser';
 import { lineBreaksKey } from './lineBreaks';
 import { pageBreaksOf, withoutPageBreaks } from './pagination';
 import { collaborators, hideColleagues } from './presence';
 import { hearCaret } from './steady';
+import { FROM_SCRIPT } from './sync/ids';
+
+/**
+ * The step to the short last row of a page: from where, and to where. The browser forgets the column when the caret is put
+ * there, so the next step starts at `from`. That is in front of the space when the walk began behind the last word of a row,
+ * because the same place is also the beginning of the next row; `at` is where the caret really was.
+ */
+interface Step {
+  from: number;
+  at: number;
+  to: number;
+  isUp: boolean;
+}
+
+const placesKey = new PluginKey<Step | null>('places');
 
 /** The page break at the caret, when a page ends there behind a space. */
 function pageEndAt(view: EditorView): Element | undefined {
@@ -23,15 +37,17 @@ const pageBreaksIn = (view: EditorView, line: number) => [...(view.nodeDOM(line)
  * Where a page ends in the middle of a line, the browser puts a caret that belongs at its end behind the last space, and
  * shows it at the top of the next page. So it goes in front of that space.
  */
-function stayOnPage(view: EditorView, isChoosing: boolean): void {
-  const { anchor, head } = view.state.selection;
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, isChoosing ? anchor : head - 1, head - 1)).scrollIntoView());
+function stayOnPage(view: EditorView, isChoosing: boolean, step: Omit<Step, 'to'> | null = null): void {
+  const { doc, selection, tr } = view.state;
+  const to = selection.head - 1;
+  tr.setSelection(TextSelection.create(doc, isChoosing ? selection.anchor : to, to));
+  view.dispatch(tr.setMeta(placesKey, step && step.from !== to ? { ...step, to } : null).scrollIntoView());
 }
 
 /** Behind the last word of a page. A click between two pages leaves the caret where it is, and that can be anywhere. */
 function click(view: EditorView, y: number): void {
   hearCaret(view);
-  step = null;
+  if (placesKey.getState(view.state)) view.dispatch(view.state.tr.setMeta(placesKey, null));
   const { empty, head } = view.state.selection;
   const end = empty && pageEndAt(view);
   if (!end) return;
@@ -39,42 +55,41 @@ function click(view: EditorView, y: number): void {
   if (y > row.top - (row.bottom - row.top) / 2 && y < end.getBoundingClientRect().top) stayOnPage(view, false);
 }
 
-/** The step to the short last row of a page: from where, and to where. The browser forgets the column when the caret is put there. */
-let step: { doc: Doc; from: number; to: number; isUp: boolean } | null = null;
-
 /** To the row above or below, when a page ends near there. The browser puts the caret in front of the page break for the last row of the page, and behind it for the first row of the next one. */
 function toNextRow(view: EditorView, isUp: boolean, isChoosing: boolean): boolean {
-  const { doc, selection } = view.state;
+  const { selection } = view.state;
   // With words chosen, the browser goes on from where the choice was led to last; on a Mac from the side that lies in this direction.
   const $from = isChoosing || !isMac ? selection.$head : isUp ? selection.$from : selection.$to;
   const breaks = pageBreaksIn(view, $from.before());
   if (!breaks.length) return false;
   const caret = view.dom.ownerDocument.getSelection();
   const row = view.coordsAtPos($from.pos);
-  const near = 1.5 * (row.bottom - row.top);
-  // Behind the last word of a row, the same place is also the beginning of the next one.
-  const from = view.coordsAtPos($from.pos, -1).top < row.top ? $from.pos - 1 : $from.pos;
+  const height = row.bottom - row.top;
+  const near = 1.5 * height;
+  const at = $from.pos;
+  /** Of the letter in front of a place. */
+  const top = (pos: number) => view.coordsAtPos(pos, -1).top;
+  const from = $from.parentOffset < $from.parent.content.size && top(at + 1) > top(at) + height / 2 ? at - 1 : at;
   // Firefox forgets the column when it is told to move the caret, so everything else is left to the browser.
   const isNear = breaks.some((element) => {
     const { top, bottom } = element.getBoundingClientRect();
     return isUp ? bottom < row.bottom && bottom > row.top - near : top > row.top && top < row.bottom + near;
   });
-  const last = step?.doc === doc && step.to === $from.pos ? step : null;
+  const step = placesKey.getState(view.state);
+  const last = step?.to === at ? step : null;
   if ((!isNear && !last) || !caret?.focusNode) return false;
+  const isBack = last && last.isUp !== isUp;
   if (last) {
-    const { node, offset } = view.domAtPos(last.from);
+    const { node, offset } = view.domAtPos(isBack && isChoosing ? last.at : last.from);
     if (isChoosing) caret.extend(node, offset);
     else caret.collapse(node, offset);
   }
-  for (let rows = !last ? 1 : last.isUp === isUp ? 2 : 0; rows; rows--) caret.modify(isChoosing ? 'extend' : 'move', isUp ? 'backward' : 'forward', 'line');
+  for (let rows = !last ? 1 : isBack ? 0 : 2; rows; rows--) caret.modify(isChoosing ? 'extend' : 'move', isUp ? 'backward' : 'forward', 'line');
   const range = view.dom.ownerDocument.createRange();
   const next = breaks.find((element) => (range.selectNode(element), range.comparePoint(caret.focusNode!, caret.focusOffset) < 0));
   hearCaret(view);
-  if (next && next === pageEndAt(view)) {
-    stayOnPage(view, isChoosing);
-    const to = view.state.selection.head;
-    step = from === to ? null : { doc, from, to, isUp };
-  } else view.dispatch(view.state.tr.scrollIntoView());
+  if (next && next === pageEndAt(view)) stayOnPage(view, isChoosing, { from, at, isUp });
+  else view.dispatch(view.state.tr.scrollIntoView());
   return true;
 }
 
@@ -146,7 +161,19 @@ function makeRoom(view: EditorView, event: CompositionEvent | InputEvent): void 
 }
 
 export function placesPlugin(): Plugin {
-  return new Plugin({
+  return new Plugin<Step | null>({
+    key: placesKey,
+    state: {
+      init: () => null,
+      apply(tr, previous) {
+        const step = tr.getMeta(placesKey) as Step | null | undefined;
+        if (step !== undefined) return step;
+        // The walk is over once this person writes, or is elsewhere. What colleagues write only moves its places along.
+        if (!previous || (tr.docChanged && !tr.getMeta(FROM_SCRIPT))) return null;
+        const [from, at, to] = [previous.from, previous.at, previous.to].map((pos) => tr.mapping.map(pos)) as [number, number, number];
+        return to === tr.selection.head ? { ...previous, from, at, to } : null;
+      },
+    },
     props: {
       handleDOMEvents: {
         compositionstart: (view, event) => (makeRoom(view, event), false),
@@ -155,7 +182,6 @@ export function placesPlugin(): Plugin {
       },
       handleKeyDown(view, { key, altKey, ctrlKey, metaKey, shiftKey }) {
         const { selection } = view.state;
-        if (!/^(Arrow(Up|Down)|Shift)$/.test(key)) step = null;
         if (altKey || ctrlKey || view.composing || !(selection instanceof TextSelection)) return false;
         // On a Mac, End is not for the caret.
         if (isMac ? metaKey && key === 'ArrowRight' : !metaKey && key === 'End') return toEndOfRow(view, shiftKey);

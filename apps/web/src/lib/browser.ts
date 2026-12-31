@@ -3,3 +3,5 @@ const { platform, userAgent } = typeof navigator === 'undefined' ? { platform: '
 
 export const isMac = /Mac|iPhone|iPad/.test(platform);
 export const isFirefox = /Firefox\//.test(userAgent);
+/** Safari, and every browser on an iPhone. Chrome names it too. */
+export const isWebKit = /AppleWebKit\//.test(userAgent) && !/Chrome\//.test(userAgent);

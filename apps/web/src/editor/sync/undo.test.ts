@@ -60,6 +60,20 @@ describe('one press of Undo', () => {
     expect(steps).toEqual(['shot Then wood|', 'shot Then wo|', 'action Then wo|', 'action Then |']);
   });
 
+  it('is not needed for an element that the line has already', async () => {
+    const p = await page(['action', 'Then ']);
+    const { view } = p;
+    p.pause();
+    expect(p.press('2', { ctrlKey: true })).toBe(true);
+    Object.defineProperty(view, 'composing', { value: true, configurable: true });
+    p.type('\u00b4');
+    p.pause();
+    p.erase(1);
+    p.type('\u00e9');
+    p.undo();
+    expect(p.reads).toEqual(['action Then |']);
+  });
+
   it('can only be taken back as long as nothing new was written', async () => {
     const p = await page(['action', '']);
     p.type('Rain.');

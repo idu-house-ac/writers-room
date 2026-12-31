@@ -7,7 +7,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/p
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { breakPlaces } from '@writers-room/shared';
-import { isFirefox } from '../lib/browser';
+import { isFirefox, isMac, isWebKit } from '../lib/browser';
 import type { Point, SavedSelection, ScriptBinding } from './sync/binding';
 import { positionOf } from './sync/lines';
 import { LOOK_MS } from './patience';
@@ -124,14 +124,64 @@ export function leaveColleague({ dom, composing }: Pick<EditorView, 'dom' | 'com
   const caret = dom.ownerDocument.getSelection();
   const at = caret?.isCollapsed && !composing ? caret.focusNode : null;
   const colleague = (at instanceof Element ? at : at?.parentElement)?.closest('.remote-caret');
-  if (!(colleague instanceof HTMLElement) || !dom.contains(colleague)) return;
-  const { previousSibling: before, nextSibling: after, parentNode: line } = colleague;
+  const line = colleague?.closest('[data-element]');
+  if (!line || !dom.contains(line)) return;
+  const texts = textsOf(line);
+  const after = texts.filter((text) => colleague!.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const before = texts[texts.length - after.length - 1];
   // Who stands behind spaces is drawn in front of them.
-  const behind = Number(colleague.style.getPropertyValue('--behind'));
-  if (behind && after instanceof Text) caret!.collapse(after, Math.min(behind, after.length));
+  let left = Math.max(...sideBySide(colleague!).map((each) => Number(each.style.getPropertyValue('--behind'))));
+  if (left && after.length) {
+    const text = after.find(({ length }) => left <= length || void (left -= length)) ?? after.at(-1)!;
+    caret!.collapse(text, Math.min(left, text.length));
+  }
   // From behind a colleague at the end of a line, Home would lead into their caret again.
-  else if (before instanceof Text && (!after || after instanceof HTMLBRElement)) caret!.collapse(before, before.length);
-  else caret!.collapse(line, [...line!.childNodes].indexOf(colleague) + 1);
+  else if (before && !after.length) caret!.collapse(before, before.length);
+  else caret!.collapse(colleague!.parentNode, [...colleague!.parentNode!.childNodes].indexOf(colleague!) + 1);
+}
+
+/** The texts of a line of the script, without what the page shows between them. */
+function textsOf(line: Element): Text[] {
+  const walker = line.ownerDocument.createTreeWalker(line, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+    if (node instanceof Text) return NodeFilter.FILTER_ACCEPT;
+    return (node as Element).matches('.ProseMirror-widget') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+  });
+  const texts: Text[] = [];
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  return texts;
+}
+
+const isColleague = (node: Node | null | undefined): node is HTMLElement => node instanceof HTMLElement && node.matches('.remote-caret');
+
+/** The carets of all who stand at the same place. */
+function sideBySide(colleague: Element): HTMLElement[] {
+  let first: Node = colleague;
+  while (isColleague(first.previousSibling)) first = first.previousSibling;
+  const all: HTMLElement[] = [];
+  for (let each: Node | null = first; isColleague(each); each = each.nextSibling) all.push(each);
+  return all;
+}
+
+/**
+ * Right behind a colleague at the end of words in bold, the browser has the caret in no text. From there WebKit takes the
+ * whole script for the row: Home and End go to its ends, with Shift they choose all of it, and Down leads out of it. In
+ * Firefox, Home does nothing. The end of the text in front of the colleague is the same place, and from there all is well.
+ */
+export function goBeforeColleague({ dom, composing }: Pick<EditorView, 'dom' | 'composing'>): void {
+  const caret = dom.ownerDocument.getSelection();
+  if (composing || !caret?.anchorNode || !caret.focusNode) return;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = caret;
+  const [anchor, focus] = [textBefore(anchorNode, anchorOffset), textBefore(focusNode, focusOffset)];
+  if (anchor || focus) caret.setBaseAndExtent(anchor ?? anchorNode, anchor?.length ?? anchorOffset, focus ?? focusNode, focus?.length ?? focusOffset);
+}
+
+/** The text in front of the colleagues that stand in front of a place. */
+function textBefore(node: Node, offset: number): Text | null {
+  let at: Node | null | undefined = node instanceof Element ? node.childNodes[offset - 1] : null;
+  if (!isColleague(at)) return null;
+  while (isColleague(at)) at = at.previousSibling;
+  while (at instanceof Element && !at.matches('.ProseMirror-widget')) at = at.lastChild;
+  return at instanceof Text ? at : null;
 }
 
 /**
@@ -196,6 +246,13 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
     },
     props: {
       decorations: (state) => presenceKey.getState(state)?.decorations,
+      handleDOMEvents: {
+        keydown(view, { key, ctrlKey }) {
+          // On a Mac there are more such keys: Ctrl+A, Ctrl+E, Ctrl+N.
+          if (isWebKit ? /^(Arrow|Home|End|Page)/.test(key) || (isMac && ctrlKey) : isFirefox && key === 'Home') goBeforeColleague(view);
+          return false;
+        },
+      },
     },
     view(view) {
       let sent = '';

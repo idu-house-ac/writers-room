@@ -33,11 +33,12 @@ export const ScreenplayKit = Extension.create<ScreenplayOptions>({
     return {
       setElement:
         (type) =>
-        ({ state, dispatch }) => {
-          // A step of its own for Undo. This runs before the editor has carried it out.
-          if (dispatch) undo.alone();
-          return setElement(type)(state, dispatch);
-        },
+        ({ state, dispatch }) =>
+          setElement(type)(state, dispatch && ((tr) => {
+            // A step of its own for Undo. This runs before the editor has carried it out.
+            if (tr.docChanged) undo.alone();
+            dispatch(tr);
+          })),
     };
   },
   addKeyboardShortcuts() {

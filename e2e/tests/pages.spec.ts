@@ -302,6 +302,16 @@ test('the caret stays on its page when the last row is short', async ({ playwrig
   for (const key of ['Shift+ArrowDown', 'Shift+ArrowDown', 'ArrowUp']) await page.keyboard.press(key);
   expect(await written(), 'up after choosing over the short row').toBe(atTheEnd);
 
+  // There and back leaves nothing chosen, also from behind the last word of a row, where the same place begins the next one.
+  for (const [there, back, row] of [['ArrowDown', 'ArrowUp', end.last - end.height], ['ArrowUp', 'ArrowDown', end.next]] as const) {
+    await page.mouse.click(end.edge - 1, row);
+    const from = await written();
+    await page.mouse.click(end.edge - 1, row);
+    for (const key of [there, back]) await page.keyboard.press(`Shift+${key}`);
+    expect(await written(), `Shift, ${there}, ${back}`).toBe(from);
+    expect((await olive.read())[1], 'nothing was replaced').toBe(`action: ${text}`);
+  }
+
   // Between two pages there is nothing to write in, so a click there changes nothing.
   const later = page.locator('.paper [data-element="action"] .page-break').nth(1);
   await later.evaluate((element) => element.scrollIntoView({ block: 'center' }));

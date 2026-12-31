@@ -3,6 +3,7 @@
 // and for how long, stores what is written and says so when it is stored, and takes the automatic
 // versions.
 import { Hocuspocus, isTransactionOrigin, OutgoingMessage, type Connection, type Document, type LocalTransactionOrigin } from '@hocuspocus/server';
+import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { z } from 'zod';
@@ -66,6 +67,8 @@ interface Which {
 
 /** A script that is loaded. */
 interface Room {
+  /** Another one every time a script is loaded. */
+  readonly id: string;
   readonly document: Document;
   readonly script: ScriptDoc;
   readonly edition: string;
@@ -347,6 +350,7 @@ export class LiveScripts {
     Y.applyUpdate(document, state);
     const script = new ScriptDoc(document);
     const room: Room = {
+      id: randomUUID(),
       document,
       script,
       edition,
@@ -575,22 +579,21 @@ export class LiveScripts {
   }
 
   /**
-   * Keep the script as it reads now under a name. It is credited to those who have written since the last version of any
-   * kind. They also stay with the next automatic one, which has their words in it as well.
+   * Keep the script as it reads now under a name, and say the id of that version. It is credited to those who have written since
+   * the last version of any kind. They also stay with the next automatic one, which has their words in it as well.
    */
-  async nameDraft(projectId: string, name: string, by: string): Promise<void> {
-    const keep = (reading: Reading, setup: PageSetup, authors: Iterable<string>) => takeSnapshot(this.db, projectId, reading, { kind: 'named', name, createdBy: by, authors: [...authors], setup });
+  async nameDraft(projectId: string, name: string, by: string): Promise<string> {
+    const keep = async (reading: Reading, setup: PageSetup, authors: Iterable<string>) => (await takeSnapshot(this.db, projectId, reading, { kind: 'named', name, createdBy: by, authors: [...authors], setup }))!;
     const room = this.room(projectId);
     if (!room) {
       const now = await this.read(projectId);
-      await keep(now, now.setup, []);
-      return;
+      return keep(now, now.setup, []);
     }
-    await this.alone(room, async () => {
+    return this.alone(room, async () => {
       const { since, setup } = room;
       room.since = new Set();
       try {
-        await keep((await this.storedNow(room)).reading, setup, since);
+        return await keep((await this.storedNow(room)).reading, setup, since);
       } catch (error) {
         for (const author of since) room.since.add(author);
         throw error;
@@ -606,6 +609,12 @@ export class LiveScripts {
     const doc = new Y.Doc();
     Y.applyUpdate(doc, state);
     return { ...readingOf(new ScriptDoc(doc)), setup };
+  }
+
+  /** Another text whenever a script that is open reads differently. Null when it is not open: then its revision in the database says it. */
+  markOf(projectId: string): string | null {
+    const room = this.room(projectId);
+    return room ? `${room.id} ${room.changes}` : null;
   }
 
   /** The pages of a project are laid out in another way from now on. */

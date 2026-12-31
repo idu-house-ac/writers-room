@@ -30,10 +30,14 @@ create table read_links (
   created_at  timestamptz not null default now(),
   expires_at  timestamptz,                               -- empty: until somebody stops it
   revoked_at  timestamptz,
-  revoked_by  uuid references users(id),                 -- empty: it ended because its maker is no Owner any more, or a backup was put back
+  ended       text check (ended in ('stopped', 'maker', 'backup')), -- why: somebody stopped it, its maker is no Owner any more, or a backup was put back
+  revoked_by  uuid references users(id),                 -- who stopped it
   opened_at   timestamptz,                               -- the last time
   opened      integer not null default 0,                -- how often
   -- A link shows a version of its own project and of no other.
-  foreign key (project_id, snapshot_id) references snapshots(project_id, id)
+  foreign key (project_id, snapshot_id) references snapshots(project_id, id),
+  check ((revoked_at is null) = (ended is null))
 );
 create index read_links_project_id_idx on read_links(project_id);
+-- For the other Owners, when links end because their maker is no Owner any more.
+alter type notification_type add value 'links_ended';

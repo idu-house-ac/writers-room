@@ -143,7 +143,7 @@ restore_skip() {
 # restore_words: what somebody has to know after a restore, whichever way it was done.
 restore_words() {
   say 'Everybody signs in again, with the address and the password from then. Invitations that were still open then do not work' \
-    'any more; send them again.' '' \
+    'any more; send them again. Reading links do not work any more either: the Owners make new ones, under Share.' '' \
     'Accounts that were closed since then are open again, and whoever was an administrator or on the team then is that again.' \
     'An administrator should look at the page People now, in the menu under their name.' '' \
     'Whoever was removed from a project since then is in it again. Ask the Owners of all projects to click Share and look.'

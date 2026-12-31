@@ -5,6 +5,7 @@ import type { AppContext } from './app';
 import { hashToken, randomToken } from './auth/password';
 import { withTransaction, type Queryable } from './db';
 import { conflict, forbidden, gone, HttpError, notFound } from './errors';
+import { endReadLinks } from './links';
 import { inviteEmail } from './mail';
 import { notifyProject } from './notify';
 import { requireAction } from './permissions';
@@ -162,10 +163,11 @@ export async function withdraw(ctx: AppContext, projectId: string, inviteId: str
 
 /**
  * Whoever has to go, or cannot be an Owner any more, must not come back in through an invitation, or let others in: the ones for
- * their own address end when `forThem`, and so do all links that they made. What was invited by somebody else as well stays.
- * Call this after `holdMembers`.
+ * their own address end when `forThem`, and so do all links that they made, those for reading as well. What was invited by
+ * somebody else as well stays. `by`: whoever does this and knows it. Call this after `holdMembers`.
  */
-export async function withdrawInvites(tx: Queryable, projectId: string, userId: string, forThem: boolean): Promise<void> {
+export async function withdrawInvites(tx: Queryable, projectId: string, userId: string, forThem: boolean, by: string | null = null): Promise<void> {
+  await endReadLinks(tx, projectId, userId, by);
   const { rows } = await tx.query<{ invite_id: string }>(
     `delete from invite_links l using invites i where i.id = l.invite_id and i.project_id = $1 and l.created_by = $2 and ${OPEN('i')} returning l.invite_id`,
     [projectId, userId],

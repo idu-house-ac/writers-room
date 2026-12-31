@@ -22,6 +22,7 @@ import { accountRoutes } from './routes/account';
 import { authRoutes } from './routes/auth';
 import { commentRoutes } from './routes/comments';
 import { exportRoutes } from './routes/export';
+import { linkRoutes, readRoutes } from './routes/links';
 import { peopleRoutes } from './routes/people';
 import { projectRoutes } from './routes/projects';
 import { snapshotRoutes } from './routes/snapshots';
@@ -61,6 +62,10 @@ const REFUSED: Record<number, string> = {
   413: 'This is too large to be sent at once.',
   429: 'There have been too many requests from your connection. Wait a minute and try again.',
 };
+/** The page of a reading link. If somebody puts the address where everybody can see it, search engines must not list the script: they look at the page, and not at what it asks for afterwards. */
+const NOT_LISTED = { 'x-robots-tag': 'noindex, nofollow, noarchive', 'cache-control': 'no-store' };
+const isReading = ({ url }: FastifyRequest) => /^\/read(?![^/?#])/i.test(url);
+
 /** Fastify itself did not take a request. Its own words are for programmers. */
 const refused = (status: number, code = 'error') => new HttpError(status, code, REFUSED[status] ?? 'This request is not one that Writers Room knows. Load the page again.');
 
@@ -84,6 +89,7 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
     // A link that was cut off in the middle of a sign like %C3. Nothing that is set up below sees it. The app says what is wrong with it.
     frameworkErrors: (error, request, reply: FastifyReply) => {
       reply.headers(headers);
+      if (isReading(request)) reply.headers(NOT_LISTED);
       if (root && isPage(request)) reply.type('text/html; charset=utf-8').send(createReadStream(path.join(root, 'index.html')));
       else sendError(reply, refused(error.statusCode ?? 400, error.code));
     },
@@ -150,6 +156,8 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
       await commentRoutes(api, ctx);
       await snapshotRoutes(api, ctx);
       await exportRoutes(api, ctx);
+      await linkRoutes(api, ctx);
+      await api.register((read) => readRoutes(read, ctx));
       api.get('/presence', async (request) => {
         const user = requireUser(request);
         const { rows } = await ctx.db.query<{ project_id: string }>('select project_id from project_members where user_id = $1', [user.id]);
@@ -162,7 +170,10 @@ export async function buildApp({ mailer, ...parts }: AppParts, { log }: { log?: 
   // Production: serve the built web app and let the client router handle unknown paths.
   if (root) {
     await app.register(fastifyStatic, { root, wildcard: false });
-    app.setNotFoundHandler((request, reply) => (isPage(request) ? reply.sendFile('index.html', root) : sendError(reply, notFound())));
+    app.setNotFoundHandler((request, reply) => {
+      if (!isPage(request)) return sendError(reply, notFound());
+      return isReading(request) ? reply.headers(NOT_LISTED).sendFile('index.html', root, { cacheControl: false }) : reply.sendFile('index.html', root);
+    });
   }
 
   return app;

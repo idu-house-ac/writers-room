@@ -144,6 +144,8 @@ export interface ProjectSummary {
   archivedAt: string | null;
   lastEditedBy: UserSummary | null;
   members: MemberSummary[];
+  /** Only for Owners: for whom there are reading links that have not ended. They open nothing as long as the project is archived. */
+  readers?: string[];
 }
 
 export interface InviteSummary {
@@ -163,10 +165,71 @@ export interface InviteSummary {
 
 export interface ProjectDetail extends ProjectSummary {
   invites: InviteSummary[]; // only filled for owners
+  links: ReadLink[]; // only filled for owners
+  /** False as long as the server still has the example value for SESSION_SECRET, with which anybody could make a link. */
+  canMakeLinks: boolean;
   /** Whether this server sends emails. Without that, links have to be passed on by hand. */
   sendsEmail: boolean;
   /** Changes when a backup is put back. Copies that browsers keep of another edition must not be mixed in. */
   edition: string;
+}
+
+/**
+ * A link with which somebody can read a script without an account, as Owners see it in the list. `broken`: SESSION_SECRET is
+ * another one now. `over`: its time is over. `stopped`: by an Owner. `maker`: whoever made it is no Owner any more. `backup`: a
+ * backup was put back.
+ */
+export interface ReadLink {
+  id: string;
+  state: 'works' | 'broken' | 'over' | 'stopped' | 'maker' | 'backup';
+  /** For whom it is, as the Owners call them. */
+  reader: string;
+  /** The draft that it shows. Null: always the newest script. */
+  draft: { name: string; createdAt: string } | null;
+  /** The name that stands across every page. */
+  watermark: string | null;
+  titlePage: boolean;
+  buttons: boolean;
+  /** Only they can copy it again. */
+  createdBy: UserSummary;
+  createdAt: string;
+  /** Null: until somebody stops it. */
+  expiresAt: string | null;
+  endedAt: string | null;
+  stoppedBy: { name: string } | null;
+  opened: number;
+  openedAt: string | null;
+}
+
+export const LINK_READS = ['now', 'draft', 'newest'] as const;
+/** `now`: a new draft of the script as it is. `newest`: whatever the script is when it is opened. */
+export type LinkReads = (typeof LINK_READS)[number];
+export const LINK_LASTS = ['week', 'month', 'always'] as const;
+export type LinkLasts = (typeof LINK_LASTS)[number];
+export const MOST_READER = 100;
+
+const SENT_TO = 'Sent to ';
+/** What the draft is called that is made for a link. Whoever reads it does not see that name: it says for whom it was, perhaps not for them. */
+export const sentTo = (reader: string): string => SENT_TO + reader;
+export const isSentTo = (draft: string): boolean => draft.startsWith(SENT_TO);
+
+/** What somebody gets who opens a reading link. Nothing else about the project goes out: no ids, no people but the sender, no comments. */
+export interface ReadingScript {
+  title: string;
+  /** The name of whoever made the link. */
+  from: string;
+  /** The name of the draft. */
+  draft: string | null;
+  /** It is the script as it is now, and can be another one the next time. */
+  newest: boolean;
+  changedAt: string;
+  lines: Pick<ScriptLine, 'element' | 'runs'>[];
+  /** Null: there is none, or whoever made the link has left it out. */
+  titlePage: TitlePage | null;
+  setup: PageSetup;
+  watermark: string | null;
+  /** Whether there are buttons for the PDF and for printing. */
+  buttons: boolean;
 }
 
 /** What somebody sees who opens the link of an invitation. */
@@ -237,7 +300,7 @@ export interface ApiError {
 }
 
 import type { ScriptBlock } from './format/pagination';
-import type { HeadingSpace } from './format/profiles';
+import type { HeadingSpace, PageSetup } from './format/profiles';
 import type { TitlePage } from './format/titlePage';
 import type { ScriptLine } from './script/model';
 
@@ -286,10 +349,10 @@ export interface CommentThread {
  * mention, reply: in a comment. joined, declined: an invitation, for Owners. role, removed, archived, unarchived, owner
  * (somebody made themselves Owner of a project that had none): for those it is about. standing, address, password_link:
  * what an administrator did to an account. stuck (cannot get a new password alone; `email`: because this one is not confirmed), kept (a script that only a browser still
- * had): for administrators. invite: until December 2026.
+ * had): for administrators. links_ended (the reading links of `actor`, who is no Owner any more): for the other Owners. invite: until December 2026.
  */
 export type NotificationType =
-  | 'mention' | 'reply' | 'joined' | 'declined' | 'role' | 'removed' | 'archived' | 'unarchived' | 'owner' | 'standing' | 'address' | 'password_link' | 'stuck' | 'kept' | 'invite';
+  | 'mention' | 'reply' | 'joined' | 'declined' | 'role' | 'removed' | 'archived' | 'unarchived' | 'owner' | 'standing' | 'address' | 'password_link' | 'stuck' | 'kept' | 'links_ended' | 'invite';
 
 export interface NotificationPayload {
   projectId?: string;
@@ -305,6 +368,8 @@ export interface NotificationPayload {
   otherAddress?: boolean;
   /** joined: through a link that was passed on by hand, so nobody knows whether the address is theirs. */
   unconfirmed?: boolean;
+  /** links_ended: for whom they were. */
+  readers?: string[];
 }
 
 export interface Notification {

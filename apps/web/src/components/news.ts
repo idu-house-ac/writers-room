@@ -1,6 +1,6 @@
 // What the bell says, and where it leads.
 import type { Notification } from '@writers-room/shared';
-import { aRole } from './sharing';
+import { aRole, listOf } from './sharing';
 
 /** One line. A page that is older than the server can meet things that it does not know. */
 export function newsLine({ type, payload }: Notification): string {
@@ -43,6 +43,11 @@ export function newsLine({ type, payload }: Notification): string {
       return `${who} cannot get a new password alone, because ${payload.email ? `${payload.email} is not confirmed` : 'the email could not be sent'}. You can make a link for them`;
     case 'kept':
       return `${who} still had ${project}, which was missing on the server. It is a project again`;
+    case 'links_ended': {
+      const readers = payload.readers ?? [];
+      const ended = readers.length === 1 ? `The reading link for ${readers[0]} has ended` : `The reading links for ${listOf(readers) || 'others'} have ended`;
+      return `${ended}, because ${who} is no longer an Owner of ${project}. You can make ${readers.length === 1 ? 'a new one' : 'new ones'}`;
+    }
     default:
       return payload.projectTitle ? `There is news about ${payload.projectTitle}` : 'There is news for you';
   }

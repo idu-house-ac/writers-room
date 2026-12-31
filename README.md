@@ -148,6 +148,7 @@ What somebody may do in a project depends on their role there. An Owner sets it,
 | Name drafts, go back to a version | Yes | Yes | No | No |
 | Duplicate, for people on the team | Yes | Yes | No | No |
 | Invite, remove, change roles, see email addresses | Yes | No | No | No |
+| Make and stop reading links, for people without an account | Yes | No | No | No |
 | Archive | Yes | No | No | No |
 
 What somebody is here at all, an administrator says, on the page **People**.

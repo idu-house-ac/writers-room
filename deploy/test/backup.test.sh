@@ -323,6 +323,8 @@ check 'and nothing was changed' is "$STATUS $(titles) $(databases 'restore|befor
 part 'An older backup over a newer database, live'
 LAST=$(basename "$(find "$SERVER/apps/server/migrations" -name '*.sql' | sort | tail -n 1)")
 sql "insert into invites (email, project_id, role, token_hash, invited_by, expires_at) select 'guest@example.com', p.id, 'reader', 'x', u.id, now() + interval '7 days' from projects p, users u limit 1"
+LINK="insert into read_links (project_id, reader, title_page, buttons, fingerprint, created_by) select p.id, 'Dana', true, true, 'x', u.id from projects p, users u limit 1"
+sql "$LINK"
 sql "insert into users (email, name, colour, password_hash) values ('closed@example.com', 'Closed later', '#888', '')"
 sql "insert into email_links (token_hash, user_id, email, expires_at) select 'x', id, email, now() + interval '1 day' from users limit 1"
 other_backup older.dump "delete from schema_migrations where name = '005_backup_runs.sql'; drop table backup_runs; update projects set title = 'From the older version'"
@@ -342,6 +344,8 @@ check 'with it the backup is live' is "$STATUS $(titles)" '0 From the older vers
 check 'and an update that was taken back counts as finished' test ! -e "$SERVER/.writers-room/journal"
 check 'nobody is signed in by a session from then' is "$(sql 'select count(*) from sessions')" 0
 check 'and no invitation from then opens anything' is "$(sql 'select count(*) from invites where revoked_at is null')" 0
+check 'nor any reading link, and the Owners can see why' is "$(sql "select string_agg(ended || ' ' || (revoked_at <= now()), ', ') from read_links")" 'backup true'
+check 'which is said' said 'Reading links do not work any more either'
 check 'nor does a link that confirms an address' is "$(sql 'select count(*) from email_links')" 0
 check 'it is said that a closed account is open again' said 'One account that was closed before this restore is open now.'
 check 'the app runs and has brought it up to date' is "$(app_is_up && sql 'select max(name) from schema_migrations')" "$LAST"
@@ -383,9 +387,11 @@ sql "update users set standing = 'admin' where id = $SOMEBODY"
 sql 'update users set closed_at = null, email_confirmed_at = null'
 COUNT=$(databases before)
 for from in 'the same version' 'the version before the accounts'; do
-  # The columns that came with migration 007, and what they say about everybody.
+  sql 'delete from read_links'
+  [ "$from" != 'the same version' ] || sql "$LINK"
+  # The columns that came with migration 007, and what they say about everybody. The reading links came even later.
   sql "insert into sessions (id, user_id, expires_at) select v, $SOMEBODY, now() + interval '30 days' from unnest(array['laptop', 'phone']) v on conflict do nothing"
-  other_backup before.dump "$([ "$from" = 'the same version' ] || echo "alter table users drop column standing, drop column closed_at, drop column email_confirmed_at; alter table invites drop column declined_at")"
+  other_backup before.dump "$([ "$from" = 'the same version' ] || echo "alter table users drop column standing, drop column closed_at, drop column email_confirmed_at; alter table invites drop column declined_at; drop table read_links")"
   box cp /work/before.dump /backups/before.dump
   PREPARED=$(with_functions 'backup_tool note restore.sh prepare before.dump keep-sessions; echo "${TOLD[database]}"')
   sql "delete from sessions where id = 'laptop'"
@@ -397,12 +403,16 @@ for from in 'the same version' 'the version before the accounts'; do
 an account was closed|update users set closed_at = now() where id = $SOMEBODY|update users set closed_at = null
 an address was confirmed|update users set email_confirmed_at = now() where id = $SOMEBODY|update users set email_confirmed_at = null
 an invitation was declined|update invites set declined_at = now() where email = 'asked@example.com'|update invites set declined_at = null
+a reading link was made|$LINK|delete from read_links where created_at = (select max(created_at) from read_links)
 somebody was given another place|insert into notifications (user_id, type, payload) values ($SOMEBODY, 'standing', '{}')|delete from notifications where type = 'standing'
 SQL
   if [ "$from" = 'the same version' ]; then
     sql "update users set standing = 'guest' where id = $SOMEBODY"
     check 'an administrator has stepped down' is "$(goes_back)" written
     sql "update users set standing = 'admin' where id = $SOMEBODY"
+    sql "update read_links set revoked_at = now(), ended = 'stopped'"
+    check 'a reading link was stopped' is "$(goes_back)" written
+    sql 'update read_links set revoked_at = null, ended = null'
   fi
   check "nothing at all, compared with $from: then it may" eval 'is "$(goes_back)" "" && is "$(databases before)" $((COUNT + 1))'
   check 'and whoever was signed out in the meantime stays so, but nobody else is' is "$(sql "select string_agg(id, ' ') from sessions where id in ('laptop', 'phone')")" phone
@@ -630,6 +640,12 @@ check 'nothing speaks of damage any more' eval 'said "  Last backup     " && ! s
 part 'A lost piece of a table, of which Postgres itself says nothing'
 wr '' backup
 GOOD=$(newest)
+# When it is a rule for what may stand in a table that is lost, Postgres cannot write the file any more, see below.
+sql "do 'declare c record; begin
+  for c in select conrelid::regclass as tab, conname from pg_constraint where contype = ''c'' and conrelid <> 0 loop
+    execute format(''alter table %s drop constraint %I'', c.tab, c.conname);
+  end loop; end'"
+sql vacuum # as after every backup: an index alone knows only what is in pages that have been tidied up
 spoil zero project_docs 0
 spoil zero pg_constraint "$(sql "select split_part(trim('()' from ctid::text), ',', 1) from pg_constraint where conname = 'project_docs_pkey'")"
 wr '' backup
@@ -642,6 +658,12 @@ wr '' practice
 check 'next to the last good one the numbers show what is missing' grep -qE '^  Scripts +1 +0$' "$WORK/out"
 wr $'RESTORE\nyes' restore "$GOOD"
 check 'the last good one brings it back' is "$STATUS $(sql 'select count(*) from project_docs')" '0 1'
+spoil zero pg_constraint "$(sql "select split_part(trim('()' from ctid::text), ',', 1) from pg_constraint where contype = 'c' and conrelid = 'projects'::regclass limit 1")"
+wr '' backup
+check 'when it is such a rule that is lost, no backup can be made, and the reason is the true one' \
+  eval 'is "$STATUS" 1 && said "A part of the database is damaged on the disk and cannot be read."'
+wr $'RESTORE\nyes' restore "$GOOD"
+check 'the last good one helps then as well' is "$STATUS $(sql "select count(*) > 0 from pg_constraint where contype = 'c' and conrelid = 'projects'::regclass")" '0 t'
 write 'Only on the site again'
 
 part 'So many of them that no other database can be made'

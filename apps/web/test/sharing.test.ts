@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { InviteSummary, MemberSummary, Notification, NotificationPayload, NotificationType, Role } from '@writers-room/shared';
+import type { InviteSummary, MemberSummary, Notification, NotificationPayload, NotificationType, ReadLink, Role } from '@writers-room/shared';
 import { newsLine, newsPlace } from '../src/components/news';
 import { archiveQuestion, endingWith, hereText, inviteAnswer, leaveQuestion, listOf, mayBecomeOwner, ownersOf, removeQuestion, roleLine, roleQuestion } from '../src/components/sharing';
 import { firstZoom, nextZoom } from '../src/editor/zoom';
@@ -8,7 +8,10 @@ const person = (id: string, role: Role, more: Partial<MemberSummary> = {}): Memb
 const [olive, ben, cleo] = [person('olive', 'owner'), person('ben', 'owner'), person('cleo', 'reader', { standing: 'guest' })];
 const invitation = (email: string, linksBy: string[]) => ({ email, linksBy }) as InviteSummary;
 
-describe('invitations that end with somebody', () => {
+const link = (reader: string, by: string, state: ReadLink['state'] = 'works') => ({ reader, createdBy: { id: by }, state }) as ReadLink;
+const nothing = { invites: [], links: [] };
+
+describe('invitations and reading links that end with somebody', () => {
   const invites = [invitation('a@x.org', ['ben']), invitation('b@x.org', ['ben', 'olive']), invitation('old@x.org', [])];
 
   it('are those for which nobody else has sent a link that is still good', () => {
@@ -17,12 +20,28 @@ describe('invitations that end with somebody', () => {
   });
 
   it('are named when somebody is removed, stops being an Owner or leaves', () => {
-    expect(removeQuestion(ben, 'Night Shift', invites)).toBe('Remove Ben from Night Shift? They can no longer open it, and they are told. Their open invitation to a@x.org ends too.');
-    expect(removeQuestion(cleo, 'Night Shift', invites)).toBe('Remove Cleo from Night Shift? They can no longer open it, and they are told.');
-    expect(roleQuestion(ben, 'writer', 'olive', invites).text).toContain('Their open invitation to a@x.org ends too.');
-    expect(leaveQuestion('Night Shift', 'owner', 'ben', [...invites, invitation('c@x.org', ['ben'])])).toContain('Your open invitations to a@x.org and c@x.org end too.');
-    expect(leaveQuestion('Night Shift', 'owner', 'ben', null)).toContain('Invitations that only you have sent end too.');
+    expect(removeQuestion(ben, 'Night Shift', { invites, links: [] })).toBe('Remove Ben from Night Shift? They can no longer open it, and they are told. Their open invitation to a@x.org ends too.');
+    expect(removeQuestion(cleo, 'Night Shift', { invites, links: [] })).toBe('Remove Cleo from Night Shift? They can no longer open it, and they are told.');
+    expect(roleQuestion(ben, 'writer', 'olive', { invites, links: [] }).text).toContain('Their open invitation to a@x.org ends too.');
+    expect(leaveQuestion('Night Shift', 'owner', 'ben', { links: [], invites: [...invites, invitation('c@x.org', ['ben'])] })).toContain('Your open invitations to a@x.org and c@x.org end too.');
+    expect(leaveQuestion('Night Shift', 'owner', 'ben', null)).toContain('Invitations and reading links that only you have made end too.');
     expect(leaveQuestion('Night Shift', 'reader', 'cleo', null)).toBe('Leave Night Shift? You can then no longer open it. Only an Owner can invite you again.');
+  });
+});
+
+describe('reading links that end with somebody', () => {
+  const links = [link('Dana Reed', 'ben'), link('Kite Films', 'olive'), link('Long ago', 'ben', 'over')];
+
+  it('are named in the same questions, those that still open something', () => {
+    expect(removeQuestion(ben, 'Night Shift', { invites: [], links })).toBe('Remove Ben from Night Shift? They can no longer open it, and they are told. Their reading link for Dana Reed stops too.');
+    expect(roleQuestion(ben, 'writer', 'olive', { invites: [], links }).text).toMatch(/Their reading link for Dana Reed stops too\.$/);
+    expect(leaveQuestion('Night Shift', 'owner', 'ben', { invites: [invitation('a@x.org', ['ben'])], links: [...links, link('The network', 'ben')] })).toMatch(/Your open invitation to a@x\.org ends too\. Your reading links for Dana Reed and The network stop too\.$/);
+  });
+
+  it('open nothing while the project is archived', () => {
+    expect(archiveQuestion(1, ['Dana Reed'])).toMatch(/ The reading link for Dana Reed opens nothing as long as it is archived\.$/);
+    expect(archiveQuestion(3, ['Dana Reed', 'Kite Films'])).toMatch(/ The reading links for Dana Reed and Kite Films open nothing as long as it is archived\.$/);
+    expect(archiveQuestion(3)).not.toContain('reading');
   });
 });
 
@@ -34,12 +53,12 @@ describe('roles', () => {
   });
 
   it('says what a role means before it is given', () => {
-    expect(roleQuestion(cleo, 'owner', 'olive', [])).toEqual({
+    expect(roleQuestion(cleo, 'owner', 'olive', nothing)).toEqual({
       text: 'Owner: Can write, invite people, change their roles and archive the project. An Owner can also remove you. This also puts Cleo on your team: they can start projects and invite people.',
       button: 'Make Cleo an Owner',
     });
-    expect(roleQuestion({ ...cleo, role: 'writer' }, 'reader', 'olive', [])).toEqual({ text: 'Reader: Can read the script and its comments, and download the script.', button: 'Change to Reader' });
-    expect(roleQuestion(olive, 'writer', 'olive', []).text).toContain('Only another Owner can give you that back.');
+    expect(roleQuestion({ ...cleo, role: 'writer' }, 'reader', 'olive', nothing)).toEqual({ text: 'Reader: Can read the script and its comments, and download the script.', button: 'Change to Reader' });
+    expect(roleQuestion(olive, 'writer', 'olive', nothing).text).toContain('Only another Owner can give you that back.');
   });
 
   it('tells those who may not write what they can do and whom to ask', () => {

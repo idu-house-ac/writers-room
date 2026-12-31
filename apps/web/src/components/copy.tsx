@@ -16,7 +16,7 @@ export async function copyText(text: string, field?: HTMLInputElement | HTMLText
 }
 
 /** A link to pass on, in a field where it can also be copied by hand. */
-export function CopyLink({ link, label, copied = false }: { link: string; label: string; copied?: boolean }) {
+export function CopyLink({ link, label, button, about, copied = false }: { link: string; label: string; button: string; /** What somebody should know who sends it. */ about: string; copied?: boolean }) {
   const field = useRef<HTMLInputElement>(null);
   const [done, setDone] = useState<'yes' | 'no' | null>(copied ? 'yes' : null);
   return (
@@ -24,12 +24,12 @@ export function CopyLink({ link, label, copied = false }: { link: string; label:
       <div className="row" style={{ gap: 8 }}>
         <input ref={field} className="input" readOnly value={link} aria-label={label} onFocus={(e) => e.target.select()} />
         <button type="button" className="btn btn-sm" onClick={async () => setDone((await copyText(link, field.current)) ? 'yes' : 'no')}>
-          Copy link
+          {button}
         </button>
       </div>
       <span className="small muted" role="status">
         {done === 'yes' ? 'Copied. ' : done === 'no' ? 'Your browser did not copy it. Select the link and copy it yourself. ' : ''}
-        It works for 7 days, for one person.
+        {about}
       </span>
     </div>
   );

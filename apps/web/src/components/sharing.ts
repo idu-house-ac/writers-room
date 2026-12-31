@@ -1,5 +1,5 @@
 // The words around roles, members and invitations. What is allowed, the server decides.
-import { can, ROLE_DESCRIPTIONS, ROLE_LABELS, type InviteSummary, type MailResult, type MemberSummary, type Role } from '@writers-room/shared';
+import { can, ROLE_DESCRIPTIONS, ROLE_LABELS, type InviteSummary, type MailResult, type MemberSummary, type ReadLink, type Role } from '@writers-room/shared';
 import { ApiError } from '../api';
 
 /** The roles that an invitation can have. An Owner is made afterwards. */
@@ -24,11 +24,23 @@ export const endingWith = (invites: readonly InviteSummary[], userId: string): s
 const invitesEnd = (whose: 'Their' | 'Your', emails: readonly string[]) =>
   !emails.length ? [] : [emails.length === 1 ? `${whose} open invitation to ${emails[0]} ends too.` : `${whose} open invitations to ${listOf(emails)} end too.`];
 
+/** What ends when somebody goes or stops being an Owner: they must not let others in, or let them read on. */
+export interface Ending {
+  invites: readonly InviteSummary[];
+  links: readonly ReadLink[];
+}
+
+const linksEnd = (whose: 'Their' | 'Your', links: readonly ReadLink[], userId: string) => {
+  const readers = links.filter(({ state, createdBy }) => state === 'works' && createdBy.id === userId).map(({ reader }) => reader);
+  return !readers.length ? [] : [readers.length === 1 ? `${whose} reading link for ${readers[0]} stops too.` : `${whose} reading links for ${listOf(readers)} stop too.`];
+};
+const allEnd = (whose: 'Their' | 'Your', { invites, links }: Ending, userId: string) => [...invitesEnd(whose, endingWith(invites, userId)), ...linksEnd(whose, links, userId)];
+
 /** Only people on the team can be Owners, and only administrators put somebody there. */
 export const mayBecomeOwner = (member: MemberSummary, iAmAdmin: boolean): boolean => member.role === 'owner' || (!member.closed && (member.standing !== 'guest' || iAmAdmin));
 
 /** What to know before somebody gets another role. */
-export function roleQuestion(member: MemberSummary, to: Role, me: string, invites: readonly InviteSummary[]): { text: string; button: string } {
+export function roleQuestion(member: MemberSummary, to: Role, me: string, ending: Ending): { text: string; button: string } {
   const mine = member.id === me;
   const sentences = [`${ROLE_LABELS[to]}: ${ROLE_DESCRIPTIONS[to]}`];
   if (to === 'owner') {
@@ -37,25 +49,27 @@ export function roleQuestion(member: MemberSummary, to: Role, me: string, invite
   }
   if (member.role === 'owner' && to !== 'owner') {
     if (mine) sentences.push('You can then no longer invite people, change roles or archive the project. Only another Owner can give you that back.');
-    sentences.push(...invitesEnd(mine ? 'Your' : 'Their', endingWith(invites, member.id)));
+    sentences.push(...allEnd(mine ? 'Your' : 'Their', ending, member.id));
   }
   return { text: sentences.join(' '), button: to === 'owner' ? `Make ${member.name} an Owner` : `Change to ${ROLE_LABELS[to]}` };
 }
 
-export const removeQuestion = (member: MemberSummary, title: string, invites: readonly InviteSummary[]): string =>
-  [`Remove ${member.name} from ${title}? They can no longer open it, and they are told.`, ...invitesEnd('Their', endingWith(invites, member.id))].join(' ');
+export const removeQuestion = (member: MemberSummary, title: string, ending: Ending): string =>
+  [`Remove ${member.name} from ${title}? They can no longer open it, and they are told.`, ...allEnd('Their', ending, member.id)].join(' ');
 
-/** Without the list of invitations (null) it is not known whether there are any. */
-export const leaveQuestion = (title: string, role: Role, me: string, invites: readonly InviteSummary[] | null): string =>
+/** Without the lists (null) it is not known whether there are any. */
+export const leaveQuestion = (title: string, role: Role, me: string, ending: Ending | null): string =>
   [
     `Leave ${title}? You can then no longer open it. Only an Owner can invite you again.`,
-    ...(role !== 'owner' ? [] : invites ? invitesEnd('Your', endingWith(invites, me)) : ['Invitations that only you have sent end too.']),
+    ...(role !== 'owner' ? [] : ending ? allEnd('Your', ending, me) : ['Invitations and reading links that only you have made end too.']),
   ].join(' ');
 
-export function archiveQuestion(members: number): string {
+/** `readers`: for whom there are reading links. */
+export function archiveQuestion(members: number, readers: readonly string[] = []): string {
+  const links = !readers.length ? '' : ` The reading ${readers.length === 1 ? `link for ${readers[0]} opens` : `links for ${listOf(readers)} open`} nothing as long as it is archived.`;
   const back = 'can still open it under \u201cShow archived\u201d, and an Owner can bring it back at any time.';
-  if (members < 2) return 'It leaves your list of projects. You can still open it under \u201cShow archived\u201d, and bring it back at any time.';
-  return `It leaves the lists of all ${members} members, and they are told. Everybody ${back}`;
+  if (members < 2) return 'It leaves your list of projects. You can still open it under \u201cShow archived\u201d, and bring it back at any time.' + links;
+  return `It leaves the lists of all ${members} members, and they are told. Everybody ${back}${links}`;
 }
 
 /** The answer to a question about a project itself, when somebody has been removed from it. */

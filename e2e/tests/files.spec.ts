@@ -185,9 +185,8 @@ test('a file that cannot be read says why and what to do, and the next one can b
   await expect(start(page).getByText('Some accents may be wrong')).toContainText('Look at these: CAFÉ');
 });
 
-test('a file can be dropped anywhere on the list of projects by the team, and never takes the page away', async ({ room, arrive }) => {
-  const { project, ben } = await room({ script: SCRIPT });
-  const olive = await arrive(OLIVE);
+test('a file can be dropped anywhere on the list of projects by the team, and never takes the page away', async ({ room, newcomer }) => {
+  const { project, olive } = await room({ script: SCRIPT });
   await olive.page.goto('/');
   await expect(olive.page.getByRole('heading', { name: 'Projects' })).toBeVisible();
   expect(await drop(olive.page, '.topbar', { name: 'home.fountain', text: FOUNTAIN })).toEqual([true, true]);
@@ -198,12 +197,13 @@ test('a file can be dropped anywhere on the list of projects by the team, and ne
   expect(await drop(olive.page, '.file-place', { name: 'shed.txt', text: 'INT. SHED - DAY\n\nShe waits.' })).toEqual([true, true]);
   await expect(start(olive.page).getByRole('textbox', { name: 'Title' })).toHaveValue('shed');
 
-  // Ben is a guest.
-  await ben.page.goto('/');
-  await expect(ben.page.getByRole('link', { name: `Open ${project.title}` })).toBeVisible();
-  await expect(ben.page.getByRole('button', { name: 'Import a script' })).toHaveCount(0);
-  expect(await drop(ben.page, 'main', { name: 'home.fountain', text: FOUNTAIN })).toEqual([true, true]);
-  await expect(ben.page.getByRole('dialog')).toHaveCount(0);
+  // Cleo is a guest.
+  const { page } = await newcomer('Cleo', project);
+  await page.goto('/');
+  await expect(page.getByRole('link', { name: `Open ${project.title}` })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Import a script' })).toHaveCount(0);
+  expect(await drop(page, 'main', { name: 'home.fountain', text: FOUNTAIN })).toEqual([true, true]);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
 test('with the keyboard alone, and a window that is closed while the project is being made', async ({ arrive, made }) => {
@@ -219,9 +219,12 @@ test('with the keyboard alone, and a window that is closed while the project is 
   await page.keyboard.press('ArrowDown');
   await expect(start(page).getByRole('radio', { name: 'A file from another program' })).toBeFocused();
   await expect(start(page).getByLabel('Choose a file')).toBeVisible();
+  // Asked for early: it takes a moment until the browser hands over its window instead of opening it.
+  const choosing = page.waitForEvent('filechooser');
   await page.keyboard.press('Tab');
   await expect(start(page).getByLabel('Choose a file')).toBeFocused();
-  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')]);
+  await page.keyboard.press('Enter');
+  const chooser = await choosing;
   const title = `Closed ${Date.now()}`;
   await chooser.setFiles(file(`${title}.fountain`, 'INT. SHED - DAY\n\nShe waits.\n'));
   await expect(heading(page)).toBeFocused();

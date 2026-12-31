@@ -71,7 +71,7 @@ test('whoever withdraws an invitation too late is told who has joined with it', 
   }
   // Nothing tells this window, because no script is open.
   await box.getByRole('button', { name: `Copy invitation link for ${eve}` }).click();
-  const link = await box.getByLabel(`Invitation link for ${eve}`).inputValue();
+  const link = await box.getByRole('textbox', { name: `Invitation link for ${eve}` }).inputValue();
   const person = await connect(playwright);
   await join(person, link, { name: 'Eve Stranger', password: PASSWORD });
   await person.dispose();
@@ -108,10 +108,10 @@ test('whoever invites several people can type the next address while the first e
   await expect(box.getByRole('button', { name: 'One moment…' })).toBeVisible();
   await field.fill(fay);
   goOn();
-  await expect(box.getByLabel(`Invitation link for ${eve}`)).toBeVisible();
+  await expect(box.getByRole('textbox', { name: `Invitation link for ${eve}` })).toBeVisible();
   await expect(field).toHaveValue(fay);
   await field.press('Enter');
-  await expect(box.getByLabel(`Invitation link for ${fay}`)).toBeVisible();
+  await expect(box.getByRole('textbox', { name: `Invitation link for ${fay}` })).toBeVisible();
   await expect(field).toHaveValue('');
 });
 
@@ -164,7 +164,7 @@ test('the link of an invitation goes from the window when somebody else withdraw
   const email = newAddress('Fay');
   await box.getByLabel('Email address').fill(email);
   await box.getByRole('button', { name: /^(Send invitation|Make an invitation link)$/ }).click();
-  const link = box.getByLabel(`Invitation link for ${email}`);
+  const link = box.getByRole('textbox', { name: `Invitation link for ${email}` });
   await expect(link).toBeVisible();
   const { project: now } = (await (await owner.get(`/api/projects/${project.id}`)).json()) as { project: { invites: { id: string }[] } };
   await owner.delete(`/api/projects/${project.id}/invites/${now.invites[0]!.id}`);

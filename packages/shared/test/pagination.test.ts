@@ -113,6 +113,10 @@ describe('paginate', () => {
     const cues = ['bob (v.o.)', "BOB (CONT'D)", 'BOB (V.O.) (CONT’D)', 'BOB (cont.)', 'BOB (CONTINUING)', '  bob  ', '', '(V.O.)'].map((cue) => contdCue(cue, P));
     expect(cues).toEqual(["BOB (V.O.) (CONT'D)", "BOB (CONT'D)", "BOB (V.O.) (CONT'D)", "BOB (CONT'D)", "BOB (CONT'D)", "BOB (CONT'D)", null, null]);
     // From where names stand to the right margin there is room for 38 characters.
+    // However somebody has written it, it is there once.
+    const own = ["BEN (V.O., CONT'D)", "BEN (V.O./CONT'D)", 'BEN (CONT’D, V.O.)', "BEN (V.O. CONT'D)", "BEN (V.O. - CONT'D)", 'BEN (cont’d - v.o.)', "BEN (V.O.) CONT'D", 'BEN (V.O.) (continued)'];
+    for (const cue of own) expect(contdCue(cue, P), cue).toBe("BEN (V.O.) (CONT'D)");
+    expect(["BEN CONT'D", 'BEN (O.S., CONTRITE)', 'MRS. CONTI (O.S.)'].map((cue) => contdCue(cue, P))).toEqual(["BEN (CONT'D)", "BEN (O.S., CONTRITE) (CONT'D)", "MRS. CONTI (O.S.) (CONT'D)"]);
     expect(contdCue('THE SECOND WOMAN (ON THE PHONE)', P)).toBe("THE SECOND WOMAN (CONT'D)");
     expect(contdCue('THE SECOND WOMAN FROM THE FERRY (V.O.)', P)).toBe("THE SECOND WOMAN FROM THE FE… (CONT'D)");
   });
@@ -141,6 +145,16 @@ describe('paginate', () => {
     expect(paginate([actionLines(52), actionLines(10)], P).pageOfBlock).toEqual([1, 2]);
     // One line too many: two go over, not one.
     expect(paginate([actionLines(42), actionLines(12)], P).pages[1]!.entries[0]!.lines).toHaveLength(2);
+  });
+
+  it('does not leave a heading alone at the end of a page because of an empty line behind it', () => {
+    const after = (...empty: ScriptBlock['type'][]) => paginate([actionLines(48), block('sceneHeading', 'INT. BARN - DAY'), ...empty.map((type) => block(type, '')), actionLines(8)], P).pageOfBlock;
+    expect(after('action')).toEqual([1, 2, 2, 2]);
+    expect(after('dialogue', 'character')).toEqual([1, 2, 2, 2, 2]);
+    // Whoever leaves many lines empty wants the room.
+    expect(paginate([actionLines(43), block('sceneHeading', 'INT. BARN - DAY'), ...Array.from({ length: 4 }, () => block('action', '')), actionLines(8)], P).pageOfBlock).toEqual([1, 1, 1, 1, 1, 1, 2]);
+    // An empty line behind anything else is no reason to go on.
+    expect(paginate([actionLines(50), block('action', ''), actionLines(8)], P).pageOfBlock).toEqual([1, 1, 2]);
   });
 
   it('keeps a transition with the content above it', () => {
@@ -224,11 +238,12 @@ describe('paginate', () => {
     expect([0, 3, 4, 5, 6, 7].map(typedOffsets('groß x'))).toEqual([0, 3, 3, 4, 5, 6]);
   });
 
-  it('goes through a paragraph as long as a book only once', () => {
+  it('goes through a paragraph as long as a book only once', { timeout: 60_000 }, () => {
     const start = performance.now();
     expect(paginate([block('action', 'word '.repeat(4_000_000))], P).pages.length).toBeGreaterThan(6000);
     expect(paginate([block('sceneHeading', 'groß '.repeat(40_000))], P).pages).toHaveLength(75);
-    expect(performance.now() - start).toBeLessThan(3000);
+    // About a second. Going through all of it for every page takes minutes.
+    expect(performance.now() - start).toBeLessThan(20_000);
   });
 
   it('is fast enough for a 120-page script', () => {

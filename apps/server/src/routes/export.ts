@@ -23,7 +23,7 @@ const yes = z
   .transform((value) => value === '1');
 export const watermarkSchema = z
   .string()
-  .transform((text) => text.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim())
+  .transform((text) => text.replace(/(?:[\s\p{Cc}]|(?!\u200d)\p{Cf})+/gu, ' ').trim())
   .refine((text) => Array.from(text).length <= MOST_WATERMARK, `Use at most ${MOST_WATERMARK} characters for the name across the pages.`);
 /** The day by the clock of whoever gets the file, for its name: here it can be tomorrow already. For a version it has its time as well. */
 export const daySchema = z

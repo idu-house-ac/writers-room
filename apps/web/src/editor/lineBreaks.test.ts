@@ -64,8 +64,15 @@ it('counts anew when a line becomes something else', async () => {
 it('goes by the capitals that the page shows, also when one letter becomes two', async () => {
   // "ß" is shown as "SS", so what stands behind it is one letter further on.
   const it = await page(['sceneHeading', 'int. straße of the first door of the corridor at the en 10-12']);
-  const place = lineBreaksKey.getState(it.view.state)!.find()[0]!;
-  expect(it.view.state.doc.textBetween(place.from - 3, place.to)).toBe('10-1');
+  expect(hints(it)).toEqual(['grows . stra|ß', 'no-break en 10-|1']);
+});
+
+it('takes the room from spaces at the end that nobody sees on paper', async () => {
+  const it = await page(['transition', 'cut to:  '], ['transition', 'cut to:'], ['centered', 'the end '], ['action', 'She leaves.  ']);
+  expect(hints(it)).toEqual(['hangs ut to:|  ', 'hangs he end| ']);
+  it.view.dispatch(it.view.state.tr.insertText('b', 10));
+  expect(hints(it)).toEqual(['hangs he end| ']);
+  same(it);
 });
 
 it('counts anew from where a page begins', async () => {

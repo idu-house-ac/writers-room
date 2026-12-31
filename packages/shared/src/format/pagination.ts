@@ -43,7 +43,20 @@ export interface PaginationResult {
 /** What has been wrapped already, by element and text. Never more than about a page of each. */
 export type WrapCache = Map<string, WrappedLine[]>;
 
-const CONTD = /\s*\(\s*CONT(?:['’]?D|INUED|INUING)?\.?\s*\)/giu;
+/** Between two notes in one pair of brackets, or at its edge. */
+const CONTD_NOTE = /(?:^|[,/;&–—-]+)\s*CONT(?:['’]?D|INUED|INUING)?\.?\s*(?=$|[,/;&–—-])/giu;
+/** With a D it cannot be anything else, even without a comma. */
+const CONTD_WORD = /(?:^|[\s,/;&–—-]+)CONT['’]?D\b\.?/giu;
+
+/** "BEN (V.O.)" for "BEN (V.O., CONT'D)", "BEN (V.O.) CONT'D" and however else somebody has written it. */
+const withoutContd = (name: string) =>
+  name
+    .replace(/\s*\(([^()]*)\)/g, (whole, notes: string) => {
+      const rest = notes.replace(CONTD_NOTE, '').replace(CONTD_WORD, '');
+      const kept = rest.replace(/^[\s,/;&–—-]+/, '').trim();
+      return rest === notes ? whole : kept && ` (${kept})`;
+    })
+    .replace(/(\S)\s+CONT['’]D\.?\s*$/iu, '$1');
 
 /**
  * Name for the top of the next page. Notes such as (V.O.) stay, an earlier (CONT'D) goes. It has one line
@@ -53,7 +66,7 @@ const CONTD = /\s*\(\s*CONT(?:['’]?D|INUED|INUING)?\.?\s*\)/giu;
 export function contdCue(cue: string, profile: FormatProfile): string | null {
   const { page, elements, continuation } = profile;
   // One line of it is shown. A damaged file can have a name of a million letters.
-  const name = shownText(profile, 'character', cue.slice(0, 500)).replace(CONTD, '').replace(/\s+/g, ' ').trim();
+  const name = withoutContd(shownText(profile, 'character', cue.slice(0, 500))).replace(/\s+/g, ' ').trim();
   if (!characterName(name)) return null;
   const room = Math.floor((page.widthIn - page.rightIn - elements.character.leftIn) * page.charsPerInch) - 1 - cellsOf(continuation.contd);
   const fits = (text: string) => cellsOf(text) <= room;
@@ -82,7 +95,8 @@ interface Break {
 /**
  * Paginate script blocks. The page is filled, and ends at the last place that is allowed:
  *
- * - never behind a scene heading, a shot, a character name or a parenthetical, and never in front of a transition;
+ * - never behind a scene heading, a shot, a character name or a parenthetical, also when one or two empty lines follow it,
+ *   and never in front of a transition;
  * - in a speech or in action behind the end of a sentence, wherever in the line that is, with at least
  *   `minSplitLines` lines on both sides. What is left is wrapped anew on the next page;
  * - a speech is one thing, with all its parentheticals: when it is cut anywhere, (MORE) stands below it and
@@ -112,6 +126,15 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
     let sum = 0;
     for (let k = i; goesOn(k) && sum < least; k++) sum += linesOf(k, 0).length;
     return sum;
+  };
+
+  /** Whether a page must not end behind block i. An empty line or two behind a heading do not show that anything follows it; more are there on purpose. */
+  const holds = (i: number): boolean => {
+    for (let k = i; k >= 0 && i - k <= least; k--) {
+      if (profile.elements[blocks[k]!.type].keepWithNext) return true;
+      if (blocks[k]!.text.trim()) return false;
+    }
+    return false;
   };
 
   let shownBlock = -1;
@@ -198,7 +221,7 @@ export function paginate(blocks: ScriptBlock[], profile: FormatProfile, cache?: 
       const next = blocks[i + 1];
       if (next) {
         last = { block: i + 1, at: 0, lines: 0, used };
-        const allowed = !rule.keepWithNext && !profile.elements[next.type].keepWithPrevious && (!goesOn(i + 1) || (spoken >= least && speechFrom(i + 1) >= least));
+        const allowed = !holds(i) && !profile.elements[next.type].keepWithPrevious && (!goesOn(i + 1) || (spoken >= least && speechFrom(i + 1) >= least));
         if (allowed) best = last;
       }
     }

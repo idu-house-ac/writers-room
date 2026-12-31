@@ -117,12 +117,13 @@
 /* Browsers on Linux round every letter to whole pixels (10 instead of 9.6) unless the text asks for exact shapes. Then fewer fit into a line than in the PDF. */
 .paper { text-rendering: geometricPrecision; background: var(--paper); color: var(--paper-ink); font-family: var(--font-mono); font-variant-ligatures: none; box-shadow: 0 2px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.25); outline: none; caret-color: var(--paper-ink); position: relative; }
 .paper[contenteditable='false'] { caret-color: transparent; }
-.paper .el { margin: 0; -webkit-nbsp-mode: normal; white-space: pre-wrap; overflow-wrap: break-word; hyphens: none; min-height: var(--line); }
+.paper .el { margin: 0; -webkit-nbsp-mode: normal; white-space: pre-wrap; tab-size: 1; overflow-wrap: break-word; hyphens: none; min-height: var(--line); }
 .paper .el u { text-decoration: underline; }
 /* Browsers do not agree where a line may end. These signs have no width and say so, see lineBreaks.ts. The empty words behind the
    stroke keep them from being read out; a browser that does not know them takes the line above. */
 .paper .no-break::before { content: '\2060'; content: '\2060' / ''; }
 .paper .may-break::before, .paper .at-break::after { content: '\200b'; content: '\200b' / ''; }
+.paper .hangs { margin-right: calc(-1 * var(--hangs) * var(--char)); }
 .paper::after { content: ''; display: block; height: calc(var(--fill-lines, 0) * var(--line)); }
 .paper ::selection { background: rgba(224, 176, 74, 0.35); }
 

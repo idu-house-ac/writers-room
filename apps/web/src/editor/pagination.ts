@@ -79,7 +79,7 @@ function compute(state: EditorState, profile: FormatProfile, mode: ViewMode, cac
     const pos = first.charFrom === 0 ? blockPos : blockPos + 1 + first.charFrom;
     const more = prevLast?.more ? profile.continuation.more : null;
     const contd = first.contdCue ?? null;
-    decos.push(Decoration.widget(pos, () => pageBreakDom(page.number, more, contd, unused), { side: -1, key: `pb-${page.number}-${first.charFrom}-${unused}-${more}-${contd}`, ignoreSelection: true }));
+    decos.push(Decoration.widget(pos, () => pageBreakDom(page.number, more, contd, unused), { side: -1, marks: [], key: `pb-${page.number}-${first.charFrom}-${unused}-${more}-${contd}`, ignoreSelection: true }));
     if (first.charFrom === 0) decos.push(Decoration.node(blockPos, blockPos + nodes[first.block]!.nodeSize, { class: 'page-start' }));
   }
   return { result, decorations: DecorationSet.create(state.doc, decos) };

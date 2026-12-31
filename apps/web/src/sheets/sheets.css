@@ -4,12 +4,14 @@
 .sheet :is(p, h3) { margin: 0; font: inherit; letter-spacing: 0; }
 /* Whoever copies a few lines across two pages does not want these. */
 .sheet [aria-hidden] { user-select: none; }
-.row-of-text { position: absolute; top: calc(var(--sheet-top) + var(--row) * var(--line)); white-space: pre; }
+.row-of-text { position: absolute; top: calc(var(--sheet-top) + var(--row) * var(--line)); white-space: pre; tab-size: 1; }
 .sheet .sign { display: inline-block; text-align: center; }
 .sheet .bold { font-weight: 700; }
 .sheet .italic { font-style: italic; }
-.sheet .underline { text-decoration: underline; }
+.sheet .underline, .sheet .underline .sign { text-decoration: underline; }
 .sheet-mark { position: absolute; left: 50%; top: 50%; line-height: 1; font-weight: 700; white-space: pre; user-select: none; pointer-events: none; }
+/* Pictures have colours of their own. */
+.sheet-mark.pictures { filter: grayscale(1); }
 
 /* While the browser prints, see print.tsx. */
 .print-sheets { display: none; }

@@ -49,7 +49,7 @@ const SheetView = memo(function SheetView({ sheet, watermark, profile }: { sheet
   return (
     <section className="sheet" aria-label={sheet.number === null ? 'Title page' : `Page ${sheet.number}`} data-page={sheet.number ?? 0}>
       {mark && (
-        <div className="sheet-mark" aria-hidden="true" style={{ fontSize: `${mark.sizePt}pt`, transform: `translate(-50%, -50%) rotate(${-mark.degrees}deg)`, color: `rgb(${Array(3).fill(Math.round(WATERMARK_GREY * 255)).join(' ')})` }}>
+        <div className={/\p{Extended_Pictographic}/u.test(watermark!) ? 'sheet-mark pictures' : 'sheet-mark'} aria-hidden="true" style={{ fontSize: `${mark.sizePt}pt`, transform: `translate(-50%, -50%) rotate(${-mark.degrees}deg)`, opacity: 1 - WATERMARK_GREY }}>
           {watermark}
         </div>
       )}

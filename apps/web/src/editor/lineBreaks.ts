@@ -17,12 +17,16 @@ function hintsIn(node: PmNode, pos: number, profile: FormatProfile, begins: read
   const same = shown.length === typed.length;
   const parts = [0, ...begins.map((at) => (same ? at : shownText(profile, type, typed.slice(0, at)).length))];
   const hints: BreakHint[] = [];
+  const inline = (from: number, to: number, attributes: { class: string; style?: string }) => Decoration.inline(pos + 1 + from, pos + 1 + to, attributes);
   parts.forEach((from, i) => wrapText(shown.slice(0, parts[i + 1]), columnChars(profile, type), from, Infinity, hints));
   const place = same ? (at: number) => at : typedOffsets(typed);
-  return hints.map(({ at, to, kind }) => {
-    const from = pos + 1 + place(at);
-    return Decoration.inline(from, pos + 1 + place(to), { class: kind === 'hold' ? 'no-break' : 'may-break' });
-  });
+  const out = hints.map(({ at, to, kind }) => inline(place(at), place(to), { class: kind === 'hold' ? 'no-break' : 'may-break' }));
+  // WebKit counts one letter too few for each ß that it shows as SS, and then divides a word. Not when the letter stands alone.
+  if (!same) for (const { index, 0: letter } of typed.matchAll(/[ßŉǰΐΰևẖ-ẚﬀ-ﬗ]/g)) out.push(inline(index, index + letter.length, { class: 'grows' }));
+  // On paper nobody sees a space at the end of a line. Here it would push away what is not aligned on the left.
+  const spaces = / *$/.exec(typed)![0].length;
+  if (spaces && spaces < typed.length && profile.elements[type].align !== 'left') out.push(inline(typed.length - spaces, typed.length, { class: 'hangs', style: `--hangs: ${spaces}` }));
+  return out;
 }
 
 function hintsBetween(state: EditorState, first: number, end: number): Decoration[] {

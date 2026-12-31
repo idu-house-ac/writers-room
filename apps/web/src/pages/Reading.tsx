@@ -5,7 +5,7 @@ import { getProfile, NO_NAME, runsText, sheets as sheetsOf, type FormatProfile, 
 import { api, ApiError } from '../api';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { pagesText } from '../lib/pages';
-import { timeAgo } from '../lib/time';
+import { shortDay, timeAgo } from '../lib/time';
 import { isNewVisit, keyIn, loadPlace, loadSize, storePlace, storeSize, storeVisit, type Place } from '../reading/kept';
 import { fit, nextSize, PX_PER_INCH } from '../reading/trim';
 import { usePrintable } from '../sheets/print';
@@ -14,12 +14,6 @@ import './reading.css';
 
 /** So long the script has to be in sight before the link counts as opened. */
 const LOOKED_AT_MS = 5000;
-
-/** "Dec 30", and "Dec 30, 2025" when that is not this year. */
-const dayText = (iso: string): string => {
-  const day = new Date(iso);
-  return day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(day.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) });
-};
 
 function Message({ title, children, button }: { title: string; children?: ReactNode; button?: ReactNode }) {
   return (
@@ -216,14 +210,23 @@ function Script({ readKey, script }: { readKey: string; script: ReadingScript })
     '--trim-bottom': `${trim.bottom}in`,
   } as CSSProperties;
   // What the writers call it on the title page, when the version has no name of its own.
-  const facts = [draft ?? titlePage?.draft.trim().split('\n')[0], newest ? null : dayText(changedAt), pages > 0 ? pagesText(pages, '') : null].filter(Boolean).join(' · ');
+  const facts = [draft ?? titlePage?.draft.trim().split('\n')[0], newest ? null : shortDay(changedAt), pages > 0 ? pagesText(pages, '') : null].filter(Boolean).join(' · ');
   return (
     <div className="reading" style={shape}>
       <header className="reading-head">
         <div className="reading-title">
-          <h1>{title}</h1>
-          {facts && <p className="muted">{facts}</p>}
-          <p>{from ? `${from} has sent you this to read.` : 'Somebody has sent you this to read.'}</p>
+          {/* Names can be written from right to left, and what stands around them must not turn round with them. */}
+          <h1>
+            <bdi>{title}</bdi>
+          </h1>
+          {facts && (
+            <p className="muted">
+              <bdi>{facts}</bdi>
+            </p>
+          )}
+          <p>
+            <bdi>{from ?? 'Somebody'}</bdi> has sent you this to read.
+          </p>
           {newest && <p className="small muted">Last changed {timeAgo(changedAt)}. Load the page again to see the newest.</p>}
           {watermark && <p className="sr-only">The name {watermark} stands across every page.</p>}
         </div>

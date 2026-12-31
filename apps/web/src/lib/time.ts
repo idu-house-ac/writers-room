@@ -8,10 +8,16 @@ export function timeAgo(iso: string, now = Date.now()): string {
   if (h < 24) return `${h} h ago`;
   const d = Math.round(h / 24);
   if (d < 7) return `${d} d ago`;
-  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return shortDay(iso, now);
 }
 
-const DAY_MS = 86_400_000;
+/** "Dec 30", and "Dec 30, 2025" when that is not this year. */
+export function shortDay(iso: string | number, now = Date.now()): string {
+  const day = new Date(iso);
+  return day.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(day.getFullYear() !== new Date(now).getFullYear() && { year: 'numeric' }) });
+}
+
+export const DAY_MS = 86_400_000;
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 

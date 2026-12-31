@@ -10,6 +10,18 @@
 		# HTTP/3 needs a UDP port that this setup does not open, so it is not offered.
 		protocols h1 h2
 	}
+	# When somebody goes away before an answer is there, Caddy writes down the whole address. In links
+	# for reading, invitations and new passwords that is the key, so it is taken out, as in the log of
+	# the app (`logged` in apps/server/src/app.ts).
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "(?i)((?:read|invites?|reset-password|confirm-email)(?:/|%2f)+)[^/?#]+|(/export)\?.*" "${1}${2}…"
+				request>headers>Referer delete
+			}
+		}
+	}
 }
 
 {$DOMAIN} {

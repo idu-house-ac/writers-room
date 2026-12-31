@@ -1,12 +1,13 @@
 // What the list of reading links says about each of them.
 import { isSentTo, type ReadLink } from '@writers-room/shared';
 import { capital } from '../lib/accountWords';
-import { dayOf, timeAgo } from '../lib/time';
+import { DAY_MS, dayOf, shortDay as day, timeAgo } from '../lib/time';
 
-const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+/** The last day on which somebody can open a link from the morning to the evening, wherever they are. The server lets it work for a day longer than was chosen. */
+const lastDay = (expiresAt: string, now: number) => day(Date.parse(expiresAt) - DAY_MS, now);
 
 /** What somebody reads with a link. The draft that was made for them is called after them, which says nothing here. */
-export const readsText = ({ draft }: Pick<ReadLink, 'draft'>): string => (!draft ? 'Always the newest script' : isSentTo(draft.name) ? `The script as it was on ${day(draft.createdAt)}` : draft.name);
+export const readsText = ({ draft }: Pick<ReadLink, 'draft'>, now = Date.now()): string => (!draft ? 'Always the newest script' : isSentTo(draft.name) ? `The script as it was on ${day(draft.createdAt, now)}` : draft.name);
 
 /** "not opened yet", "opened once, 2 h ago", "opened 3 times, last yesterday". Nobody knows whether they have also read it. */
 export function openedText({ opened, openedAt }: Pick<ReadLink, 'opened' | 'openedAt'>, now = Date.now()): string {
@@ -16,13 +17,13 @@ export function openedText({ opened, openedAt }: Pick<ReadLink, 'opened' | 'open
 }
 
 /** How long a link works, or why it does not. */
-export function stateText({ state, expiresAt, endedAt, createdBy, stoppedBy }: Pick<ReadLink, 'state' | 'expiresAt' | 'endedAt' | 'createdBy' | 'stoppedBy'>): string {
-  const when = endedAt ? ` ${day(endedAt)}` : '';
+export function stateText({ state, expiresAt, endedAt, createdBy, stoppedBy }: Pick<ReadLink, 'state' | 'expiresAt' | 'endedAt' | 'createdBy' | 'stoppedBy'>, now = Date.now()): string {
+  const when = endedAt ? ` ${day(endedAt, now)}` : '';
   switch (state) {
     case 'works':
-      return expiresAt ? `works until ${day(expiresAt)}` : 'works until you stop it';
+      return expiresAt ? `works until ${lastDay(expiresAt, now)}` : 'works until you stop it';
     case 'over':
-      return `ended${when}`;
+      return expiresAt ? `worked until ${lastDay(expiresAt, now)}` : 'ended';
     case 'stopped':
       return `stopped${stoppedBy ? ` by ${stoppedBy.name}` : ''}${when}`;
     case 'maker':

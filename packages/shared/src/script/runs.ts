@@ -38,12 +38,22 @@ export function sameRuns(a: readonly TextRun[], b: readonly TextRun[]): boolean 
 }
 
 /** The part of some marked text between two offsets. */
-export function sliceRuns(runs: readonly TextRun[], from: number, to = Infinity): TextRun[] {
-  const out: TextRun[] = [];
+export const sliceRuns = (runs: readonly TextRun[], from: number, to = Infinity): TextRun[] => slicer(runs)(from, to);
+
+/**
+ * Cuts one part after the other out of some marked text. It goes on from where the last part began, so that a text in very many
+ * pieces is gone through once and not again for every row of a page.
+ */
+export function slicer(runs: readonly TextRun[]): (from: number, to?: number) => TextRun[] {
+  let at = 0;
   let pos = 0;
-  for (const run of runs) {
-    pushRun(out, run.text.slice(Math.max(0, from - pos), Math.max(0, to - pos)), run.marks);
-    pos += run.text.length;
-  }
-  return out;
+  return (from, to = Infinity) => {
+    if (from < pos) at = pos = 0;
+    for (; at < runs.length && pos + runs[at]!.text.length <= from; at++) pos += runs[at]!.text.length;
+    const out: TextRun[] = [];
+    for (let i = at, start = pos; i < runs.length && start < to; start += runs[i++]!.text.length) {
+      pushRun(out, runs[i]!.text.slice(Math.max(0, from - start), to - start), runs[i]!.marks);
+    }
+    return out;
+  };
 }

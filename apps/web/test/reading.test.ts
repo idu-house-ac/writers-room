@@ -116,19 +116,26 @@ describe('the list of reading links', () => {
   });
 
   it('says how long one works, or why it does not', () => {
-    expect(stateText(link({ state: 'works', expiresAt: day }))).toBe(`works until ${shown}`);
-    expect(stateText(link({ state: 'works' }))).toBe('works until you stop it');
-    expect(stateText(link({ state: 'over', endedAt: day }))).toBe(`ended ${shown}`);
-    expect(stateText(link({ state: 'stopped', endedAt: day, stoppedBy: { name: 'Ada' } }))).toBe(`stopped by Ada ${shown}`);
-    expect(stateText(link({ state: 'maker', endedAt: day }))).toBe(`ended ${shown}, because Ben was no longer an Owner`);
-    expect(stateText(link({ state: 'backup', endedAt: day }))).toBe(`ended ${shown}, when a backup was put back`);
-    expect(stateText(link({ state: 'broken' }))).toBe('does not work any more. Make a new one');
+    const says = (more: Partial<ReadLink>, at = now) => stateText(link(more), at);
+    // The day before its end: on that one it still works from the morning to the evening, for everybody.
+    const end = new Date(2026, 5, 13, 12).toISOString();
+    expect(says({ state: 'works', expiresAt: end })).toBe(`works until ${shown}`);
+    expect(says({ state: 'works' })).toBe('works until you stop it');
+    expect(says({ state: 'over', expiresAt: end, endedAt: end })).toBe(`worked until ${shown}`);
+    expect(says({ state: 'stopped', endedAt: day, stoppedBy: { name: 'Ada' } })).toBe(`stopped by Ada ${shown}`);
+    expect(says({ state: 'maker', endedAt: day })).toBe(`ended ${shown}, because Ben was no longer an Owner`);
+    expect(says({ state: 'backup', endedAt: day })).toBe(`ended ${shown}, when a backup was put back`);
+    expect(says({ state: 'broken' })).toBe('does not work any more. Make a new one');
+    // In another year the day alone does not say enough.
+    const withYear = new Date(day).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    expect(says({ state: 'stopped', endedAt: day, stoppedBy: { name: 'Ada' } }, new Date(2027, 0, 2).getTime())).toBe(`stopped by Ada ${withYear}`);
+    expect(openedText({ opened: 1, openedAt: day }, new Date(2027, 5, 15).getTime())).toBe(`opened once, ${withYear}`);
   });
 
   it('says what somebody reads, and not once more for whom it is', () => {
     expect(readsText({ draft: null })).toBe('Always the newest script');
     expect(readsText({ draft: { name: 'Second draft', createdAt: day } })).toBe('Second draft');
-    expect(readsText({ draft: { name: 'Sent to Dana Reed', createdAt: day } })).toBe(`The script as it was on ${shown}`);
+    expect(readsText({ draft: { name: 'Sent to Dana Reed', createdAt: day } }, now)).toBe(`The script as it was on ${shown}`);
   });
 
   it('only mentions what is not the usual', () => {

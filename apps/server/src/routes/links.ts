@@ -8,13 +8,13 @@ import { readEarlierSessionId, readSessionId } from '../auth/session';
 import { withTransaction, type Queryable } from '../db';
 import { badRequest, conflict, forbidden, HttpError, notFound, parseBody } from '../errors';
 import { holdMembers } from '../invites';
-import { addressOf, canMakeLinks, countOpened, fingerprintOf, loadLinks, markOf, openLink, readingOf, type OpenLink } from '../links';
+import { addressOf, canMakeLinks, countOpened, fingerprintOf, idOf, loadLinks, markOf, openLink, readingOf, type OpenLink } from '../links';
 import { isId } from '../live';
 import { oneLine } from '../mail';
-import { makePdf } from '../pdf';
+import { checkWatermark, makePdf } from '../pdf';
 import { requireAction } from '../permissions';
 import { requireUser } from '../plugins/auth';
-import { Shelf } from '../shelf';
+import { Shelf, Together } from '../shelf';
 import { holdPeople } from '../users';
 import { goneSignal, named, sendPdf, watermarkSchema } from './export';
 
@@ -34,7 +34,13 @@ const newLinkSchema = z.object({
   lasts: z.enum(LINK_LASTS),
 });
 
-const LASTS: Record<LinkLasts, string | null> = { week: '1 week', month: '1 month', always: null };
+/**
+ * A day longer than somebody chooses. The list says until when a link works, and that is the day before its end: a whole day, for
+ * whoever reads it wherever they are.
+ */
+const LASTS: Record<LinkLasts, string | null> = { week: '1 week 1 day', month: '1 month 1 day', always: null };
+/** So often a minute one place may ask with a genuine key, where a whole company can sit behind one address, and with any other. */
+const ASKS = { genuine: 120, other: 30 };
 
 type P = { Params: { id: string } };
 type PL = { Params: { id: string; linkId: string } };
@@ -68,14 +74,16 @@ export async function linkRoutes(app: FastifyInstance, ctx: AppContext) {
     if (!canMakeLinks(ctx.config)) throw conflict('Reading links cannot be made yet, because the server still has the example value for SESSION_SECRET. Whoever looks after the server can change that.', 'example_secret');
     const { reader, reads, draft, titlePage, watermark, buttons, lasts } = parseBody(newLinkSchema, request.body);
     if (reads === 'draft' && !(draft && isId(draft))) throw badRequest('Choose the draft that they read.');
+    if (buttons) checkWatermark(watermark);
     const snapshotId = reads === 'now' ? await ctx.live.nameDraft(id, sentTo(reader), user.id) : reads === 'draft' ? draft! : null;
     const linkId = randomUUID();
     await asOwner(id, user.id, async (tx) => {
       const { rowCount } = await tx.query(`select from snapshots where id = $1 and project_id = $2 and kind = 'named'`, [snapshotId, id]);
       if (snapshotId && !rowCount) throw notFound('This draft is not there any more. Choose another one.');
       await tx.query(
-        `insert into read_links (id, project_id, snapshot_id, reader, watermark, title_page, buttons, fingerprint, created_by, expires_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + $10::interval)`,
+        `insert into read_links (id, project_id, snapshot_id, reader, watermark, title_page, buttons, fingerprint, created_by, expires_at, project_title, format_profile, heading_space)
+         select $1, p.id, $3::uuid, $4, $5, $6, $7, $8, $9, now() + $10::interval, (case when $3::uuid is not null then p.title end), (case when $3::uuid is not null then p.format_profile end), (case when $3::uuid is not null then p.heading_space end)
+           from projects p where p.id = $2`,
         [linkId, id, snapshotId, reader, watermark, titlePage, buttons, fingerprintOf(ctx.config, linkId), user.id, LASTS[lasts]],
       );
     });
@@ -112,7 +120,7 @@ export async function linkRoutes(app: FastifyInstance, ctx: AppContext) {
     const { id, linkId } = request.params;
     await asOwner(id, user.id, async (tx) => {
       await mine(tx, request.params, user.id);
-      await tx.query(`update read_links set expires_at = greatest(expires_at, now()) + interval '1 month' where id = $1 and expires_at is not null`, [linkId]);
+      await tx.query(`update read_links set expires_at = case when expires_at > now() then expires_at + interval '1 month' else now() + $2::interval end where id = $1 and expires_at is not null`, [linkId, LASTS.month]);
     });
     return changed(id);
   });
@@ -155,15 +163,23 @@ const sorryPage = (title: string, text: string, back: string) => `<!doctype html
 
 export async function readRoutes(app: FastifyInstance, ctx: AppContext) {
   // Nobody signs in for these, so they do not look who it is and set no cookie.
-  const config = { open: true as const, ...(ctx.rateLimit && { rateLimit: { max: 30, timeWindow: '1 minute' } }) };
+  const max = ({ params }: FastifyRequest) => (idOf(ctx.config, (params as K['Params']).key) ? ASKS.genuine : ASKS.other);
+  const config = { open: true as const, ...(ctx.rateLimit && { rateLimit: { max, timeWindow: '1 minute' } }) };
   app.addHook('onRequest', async (_request, reply) => void reply.headers({ 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow, noarchive' }));
 
   // A script that is sent to a whole company is opened by many people in the same minute, and nobody who is writing must notice.
   const answers = new Shelf<Buffer>((answer) => answer.length);
   const pdfs = new Shelf<{ pdf: Buffer; name: string }>(({ pdf }) => pdf.length);
+  const [reading, making] = [new Together<Buffer>(), new Together<{ pdf: Buffer; name: string }>()];
   const answerTo = async (link: OpenLink): Promise<Buffer> => {
     const mark = markOf(ctx.live, link);
-    return answers.find(link.id, mark) ?? answers.put(link.id, mark, Buffer.from(JSON.stringify(await readingOf(ctx.db, ctx.live, link))));
+    return (
+      answers.find(link.id, mark) ??
+      reading.run(link.id, mark, null, async (takes) => {
+        takes(mark);
+        return answers.put(link.id, mark, Buffer.from(JSON.stringify(await readingOf(ctx.db, ctx.live, link))));
+      })
+    );
   };
 
   app.get<K>('/read/:key', { exposeHeadRoute: false, config }, async (request, reply) => reply.type('application/json; charset=utf-8').send(await answerTo(await openLink(ctx.db, ctx.config, request.params.key))));
@@ -190,11 +206,17 @@ export async function readRoutes(app: FastifyInstance, ctx: AppContext) {
       return pdfs.put(link.id, mark, { pdf, name: fileName(script, 'pdf', script.changedAt.slice(0, 10), script.draft) });
     };
     const ready = (link: OpenLink) => pdfs.find(link.id, markOf(ctx.live, link));
-    // By the time it is their turn, the script can be another one, the link can have ended, or somebody else has had the same made.
-    const { pdf, name } = ready(await open()) ?? (await ctx.press.run('reader', goneSignal(request, reply), async () => {
-      const link = await open();
-      return ready(link) ?? make(link);
-    }));
+    const link = await open();
+    const { pdf, name } =
+      ready(link) ??
+      (await making.run(link.id, markOf(ctx.live, link), goneSignal(request, reply), (takes, nobody) =>
+        ctx.press.run({ kind: 'reader', id: link.id }, nobody, async () => {
+          // By the time it is their turn, the script can be another one, or the link can have ended.
+          const now = await open();
+          takes(markOf(ctx.live, now));
+          return ready(now) ?? make(now);
+        }),
+      ));
     return sendPdf(reply, pdf, named('inline', name));
   });
 

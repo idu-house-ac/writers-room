@@ -1,5 +1,6 @@
 import { getProfile, MOST_PAGES, sheets, titleOf, type ScriptFile } from '@writers-room/shared';
-import { HttpError } from '../errors';
+import { badRequest, HttpError } from '../errors';
+import { canDraw } from './fonts';
 import { writePdf } from './write';
 
 export { Press } from './press';
@@ -7,6 +8,11 @@ export { Press } from './press';
 export interface PdfChoices {
   sceneNumbers?: boolean;
   watermark?: string | null;
+}
+
+/** A name across the pages says whose copy it is, so it must not be a row of boxes. */
+export function checkWatermark(name: string | null | undefined): void {
+  if (name && !canDraw(name)) throw badRequest('The PDF has no typeface for some letters of the name across the pages. Write it in Latin letters.');
 }
 
 export async function makePdf(script: ScriptFile, { sceneNumbers, watermark }: PdfChoices = {}): Promise<Buffer> {

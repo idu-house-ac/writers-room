@@ -2,11 +2,11 @@
 // script open gets all but the PDF without the server; these are for the list of projects and for versions.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { FILE_KINDS, fileName, MOST_WATERMARK, runsText, type FileKind, type ScriptFile } from '@writers-room/shared';
+import { FILE_KINDS, fileName, MOST_WATERMARK, runsText, titleOf, type FileKind, type ScriptFile } from '@writers-room/shared';
 import type { AppContext } from '../app';
 import { notFound, parseBody } from '../errors';
 import { isId } from '../live';
-import { makePdf } from '../pdf';
+import { checkWatermark, makePdf } from '../pdf';
 import { requireAction } from '../permissions';
 import { requireUser } from '../plugins/auth';
 import { getSnapshot } from '../snapshots';
@@ -58,32 +58,43 @@ export async function exportRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get<{ Params: { id: string } }>('/projects/:id/export', { exposeHeadRoute: false }, async (request, reply) => {
     const user = requireUser(request);
     const { id } = request.params;
-    await requireAction(ctx.db, id, user.id, 'export');
+    /** Somebody may be removed while they wait for their turn. */
+    const mayThey = async (isVersion: boolean) => {
+      await requireAction(ctx.db, id, user.id, 'export');
+      if (isVersion) await requireAction(ctx.db, id, user.id, 'read_history');
+    };
+    await mayThey(false);
     const { format, version, watermark, sceneNumbers, titlePage } = parseBody(choicesSchema, request.query);
     if (version !== undefined) {
-      await requireAction(ctx.db, id, user.id, 'read_history');
+      await mayThey(true);
       if (!isId(version)) throw notFound('Version not found.');
     }
+    if (format === 'pdf') checkWatermark(watermark);
 
-    const read = async (): Promise<{ script: ScriptFile; versionName: string | null }> => {
+    const read = async (): Promise<{ script: ScriptFile; name: string }> => {
+      await mayThey(version !== undefined);
       const { rows } = await ctx.db.query<{ title: string }>('select title from projects where id = $1', [id]);
       const now = await ctx.live.read(id);
       const snapshot = version === undefined ? null : await getSnapshot(ctx.db, id, version);
       if (!rows[0] || (version !== undefined && !snapshot)) throw notFound('Version not found.');
       const { lines, titlePage: page } = snapshot ?? now;
-      return { script: { title: rows[0].title, lines, titlePage: titlePage ? page : null, setup: now.setup }, versionName: snapshot && (snapshot.detail.name ?? snapshot.detail.createdAt.slice(0, 10)) };
+      const whole = { title: rows[0].title, titlePage: page };
+      const versionName = snapshot && (snapshot.detail.name ?? snapshot.detail.createdAt.slice(0, 10));
+      return {
+        // It has its own title without the title page as well: the name of the project is perhaps only meant for those who write.
+        script: { title: titleOf(whole), lines, titlePage: titlePage ? page : null, setup: now.setup },
+        name: named('attachment', fileName(whole, format, new Date().toISOString().slice(0, 10), versionName)),
+      };
     };
-    const day = new Date().toISOString().slice(0, 10);
-    const nameOf = (script: ScriptFile, kind: FileKind, versionName: string | null) => named('attachment', fileName(script, kind, day, versionName));
 
     if (format !== 'pdf') {
-      const { script, versionName } = await read();
+      const { script, name } = await read();
       const { type, make } = MAKERS[format];
-      return sendFile(reply, type, make(script), nameOf(script, format, versionName));
+      return sendFile(reply, type, make(script), name);
     }
-    const { pdf, name } = await ctx.press.run('member', goneSignal(request, reply), async () => {
-      const { script, versionName } = await read();
-      return { pdf: await makePdf(script, { sceneNumbers, watermark }), name: nameOf(script, 'pdf', versionName) };
+    const { pdf, name } = await ctx.press.run({ kind: 'member', id: user.id }, goneSignal(request, reply), async () => {
+      const { script, name } = await read();
+      return { pdf: await makePdf(script, { sceneNumbers, watermark }), name };
     });
     return sendPdf(reply, pdf, name);
   });

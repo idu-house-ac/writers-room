@@ -50,11 +50,19 @@ const INVISIBLE = /[\p{Cf}\p{Cc}\ufe00-\ufe0f\u115f\u1160\u3164]/gu;
 const PLAIN = /^[\x20-\x7e\xa1-\xac\xae-\xff\u2013\u2014\u2018\u2019\u201c\u201d\u2026]*$/;
 /** Stands where a sign should be that none of the typefaces has. */
 const BOX = '\u25a1';
+/**
+ * One sign can be a letter with a hundred thousand accents, and the time for that grows with the square of them, while everybody
+ * waits. The longest that anybody means are families and flags, with ten or so.
+ */
+const MOST_PARTS = 16;
 
 export const courierOf = (bold: boolean, italic: boolean): Font => COURIER[(bold ? 1 : 0) + (italic ? 2 : 0)]!();
 
 const has = (font: Font, sign: string) => Array.from(sign.replace(INVISIBLE, '')).every((letter) => font.hasGlyphForCodePoint(letter.codePointAt(0)!));
 const naturalWidth = (font: Font, text: string) => font.layout(text).advanceWidth / font.unitsPerEm;
+
+/** Whether the typefaces have all signs of a text. Those that they lack are boxes in the PDF. */
+export const canDraw = (text: string): boolean => text.includes(BOX) || !piecesOf(text, { bold: true }).some((piece) => piece.text.includes(BOX));
 
 export function piecesOf(text: string, { bold = false, italic = false }: { bold?: boolean; italic?: boolean } = {}): Piece[] {
   if (!text) return [];
@@ -64,7 +72,7 @@ export function piecesOf(text: string, { bold = false, italic = false }: { bold?
   let at = 0;
   for (const { from, to, cells } of signsOf(text)) {
     if (!cells) continue;
-    const typed = text.slice(from, to).normalize('NFC');
+    const typed = Array.from(text.slice(from, Math.min(to, from + 2 * MOST_PARTS))).slice(0, MOST_PARTS).join('').normalize('NFC');
     let shown = SPACE.test(typed) ? ' ' : (ALIKE[typed] ?? typed);
     const noto: Face = { key: `noto${bold ? '-bold' : ''}`, font: NOTO[bold ? 1 : 0]!(), slant: italic };
     let face = [courier, noto].find(({ font }) => has(font, shown)) ?? (has(EMOJI(), shown) ? { key: 'emoji', font: EMOJI(), slant: false } : null);

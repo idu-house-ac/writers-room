@@ -3,7 +3,7 @@ import { MAX_PASSWORD_LENGTH, onTeam, passwordProblem, PRESENCE_COLOURS, type St
 import type { Queryable } from './db';
 import { hashPassword } from './auth/password';
 import { badRequest, conflict } from './errors';
-import { WEB_ADDRESS } from './mail';
+import { TURNS, WEB_ADDRESS } from './mail';
 
 export interface UserRow {
   id: string;
@@ -28,6 +28,7 @@ export const emailSchema = z.string('Enter an email address.').trim().toLowerCas
 /** Names stand in invitations. They must not lead anywhere, or be more than one line. */
 export const nameSchema = z
   .string('Enter your name.')
+  .overwrite((name) => name.replace(TURNS, ''))
   .trim()
   .min(1, 'Enter your name.')
   .max(100, 'Use at most 100 characters for your name.')

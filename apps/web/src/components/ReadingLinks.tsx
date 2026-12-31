@@ -1,7 +1,7 @@
 // The second view of the Share window: links with which somebody can read the script without an account.
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { can, MOST_READER, MOST_WATERMARK, NO_NAME, sentTo, type LinkLasts, type LinkReads, type ProjectDetail, type ReadLink, type SnapshotPage, type SnapshotSummary } from '@writers-room/shared';
+import { can, isSentTo, MOST_READER, MOST_WATERMARK, NO_NAME, sentTo, type LinkLasts, type LinkReads, type ProjectDetail, type ReadLink, type SnapshotPage, type SnapshotSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
 import { snapshotName } from '../history/names';
@@ -118,7 +118,7 @@ export function ReadingLinks({ project, onChange, onWrong, signInEnds }: Props) 
               Stop
             </button>
           )}
-          {link.state === 'over' && mine && (
+          {link.canRenew && mine && (
             <button type="button" className="btn btn-sm" aria-label={`Make the link for ${link.reader} work for another month`} disabled={busy === link.id} onClick={() => void renew(link)}>
               Make it work for another month
             </button>
@@ -148,7 +148,7 @@ export function ReadingLinks({ project, onChange, onWrong, signInEnds }: Props) 
   return (
     <div className="stack" style={{ gap: 18 }}>
       <p className="small muted">
-        Somebody with a reading link can read the script without an account, also on a phone. They see the script and your name, and nothing else: no comments, no earlier versions, nobody’s email address. The link also works for whoever they pass it on to.
+        Somebody with a reading link can read the script without an account, also on a phone. They see the script and your name, and what a draft from History is called. They see nothing else: no comments, no other versions, nobody’s account. The link also works for whoever they pass it on to.
       </p>
       {project.archivedAt && <p className="notice">This project is archived. As long as it is, reading links open nothing.</p>}
       {!project.canMakeLinks ? (
@@ -353,13 +353,17 @@ function Drafts({ drafts, draft, onPick }: { drafts: SnapshotSummary[] | string 
   if (drafts === null) return <span role="status">Looking for the drafts…</span>;
   if (typeof drafts === 'string') return <span className="error" role="alert">{drafts}</span>;
   if (!drafts.length) return <>There is none yet. Give the script a name in History first, for example “Second draft”.</>;
+  const name = drafts.find(({ id }) => id === draft)?.name;
   return (
-    <select className="select" aria-label="Draft" value={draft} onChange={(e) => onPick(e.target.value)}>
-      {drafts.map((one) => (
-        <option key={one.id} value={one.id}>
-          {snapshotName(one)}
-        </option>
-      ))}
-    </select>
+    <span className="row wrap">
+      <select className="select" aria-label="Draft" value={draft} onChange={(e) => onPick(e.target.value)}>
+        {drafts.map((one) => (
+          <option key={one.id} value={one.id}>
+            {snapshotName(one)}
+          </option>
+        ))}
+      </select>
+      {name && !isSentTo(name) && 'They see this name.'}
+    </span>
   );
 }

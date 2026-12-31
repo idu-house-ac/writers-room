@@ -1,5 +1,5 @@
 /* Finished sheets. Every measure comes from the format profile, see Sheets.tsx. */
-.sheets { display: grid; justify-content: center; gap: 28px; font-family: var(--font-mono); line-height: var(--line); font-variant-ligatures: none; }
+.sheets { display: grid; justify-content: center; gap: 28px; font-family: var(--font-mono); line-height: var(--line); font-variant-ligatures: none; text-rendering: geometricPrecision; }
 .sheet { position: relative; width: var(--sheet-width); height: var(--sheet-height); overflow: hidden; background: var(--paper); color: var(--paper-ink); box-shadow: 0 2px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.25); }
 .sheet :is(p, h3) { margin: 0; font: inherit; letter-spacing: 0; }
 /* Whoever copies a few lines across two pages does not want these. */

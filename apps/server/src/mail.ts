@@ -167,7 +167,9 @@ const small = (html: string) => `<p style="font-size:13px;color:#a39c93">${html}
 /** Mail programs make a link of it. */
 export const WEB_ADDRESS = /:\/\/|\bwww\.|\.\p{L}{2,}\//iu;
 /** What somebody has written, without the line breaks with which it could look like a paragraph of ours. */
-export const oneLine = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ');
+export const oneLine = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(TURNS, '');
+/** Signs that turn round the direction of everything that comes behind them, in the words around a name too. */
+export const TURNS = /[\u202a-\u202e\u2066-\u2069]/g;
 
 /**
  * The title is not in the subject: it is somebody's own words, and this goes to people who do not know them. Every Writer can change

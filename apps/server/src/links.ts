@@ -6,7 +6,6 @@ import { isEmptyTitlePage, isSentTo, titleOf, type PageSetup, type ReadingScript
 import { hashToken } from './auth/password';
 import { EXAMPLE_VALUES, type Config } from './config';
 import type { Queryable } from './db';
-import { SETUP } from './docs';
 import { HttpError } from './errors';
 import type { LiveScripts } from './live';
 import { notifyProject } from './notify';
@@ -63,20 +62,23 @@ export async function loadLinks(db: Queryable, config: Config, projectId: string
     created_at: Date;
     expires_at: Date | null;
     revoked_at: Date | null;
+    over: boolean;
     ended: 'stopped' | 'maker' | 'backup' | null;
     stopped_by: string | null;
-    works: boolean;
     opened: number;
     opened_at: Date | null;
   }>(
-    `select l.*, s.name as draft, s.created_at as draft_at, ${userJson('u')} as maker, o.name as stopped_by, ${WORKS('l')} as works
+    `select l.*, s.name as draft, s.created_at as draft_at, ${userJson('u')} as maker, o.name as stopped_by,
+            coalesce(l.expires_at <= coalesce(l.revoked_at, now()), false) as over
        from read_links l join users u on u.id = l.created_by left join users o on o.id = l.revoked_by left join snapshots s on s.id = l.snapshot_id
       where l.project_id = $1 order by l.created_at desc`,
     [projectId],
   );
   return rows.map((r) => ({
     id: r.id,
-    state: r.ended ?? (r.fingerprint !== fingerprintOf(config, r.id) ? 'broken' : r.works ? 'works' : 'over'),
+    // Its time was over before somebody or something ended it for good.
+    state: r.over ? 'over' : (r.ended ?? (r.fingerprint !== fingerprintOf(config, r.id) ? 'broken' : 'works')),
+    canRenew: r.over && !r.ended && r.fingerprint === fingerprintOf(config, r.id),
     reader: r.reader,
     draft: r.draft_at && { name: r.draft ?? '', createdAt: r.draft_at.toISOString() },
     watermark: r.watermark,
@@ -85,7 +87,7 @@ export async function loadLinks(db: Queryable, config: Config, projectId: string
     createdBy: r.maker,
     createdAt: r.created_at.toISOString(),
     expiresAt: r.expires_at?.toISOString() ?? null,
-    endedAt: (r.revoked_at ?? (r.works ? null : r.expires_at))?.toISOString() ?? null,
+    endedAt: (r.over ? r.expires_at : r.revoked_at)?.toISOString() ?? null,
     stoppedBy: r.stopped_by === null ? null : { name: r.stopped_by },
     opened: r.opened,
     openedAt: r.opened_at?.toISOString() ?? null,
@@ -116,6 +118,7 @@ export interface OpenLink {
   id: string;
   projectId: string;
   snapshotId: string | null;
+  /** With a draft, its title and its pages are what they were when the link was made. */
   projectTitle: string;
   from: string;
   titlePage: boolean;
@@ -135,19 +138,19 @@ export const ENDED = new HttpError(410, 'ended', 'This link has ended. Whoever s
 const OPENS = `${WORKS('l')} and exists (select from projects p where p.id = l.project_id and p.archived_at is null)
    and exists (select from project_members m join users u on u.id = m.user_id where m.project_id = l.project_id and m.user_id = l.created_by and m.role = 'owner' and u.closed_at is null)`;
 
-/** Only whoever has a real key learns that a link has ended. */
+/** Only whoever has a real key learns that a link has ended. It may not even be there any more, when an older backup was put back. */
 export async function openLink(db: Queryable, config: Config, key: string): Promise<OpenLink> {
   const id = idOf(config, key);
   if (!id) throw UNKNOWN;
   const { rows } = await db.query<{ opens: boolean; project_id: string; snapshot_id: string | null; project_title: string; sender: string; title_page: boolean; watermark: string | null; buttons: boolean; setup: PageSetup; edition: string; revision: number; changed_at: Date }>(
-    `select ${OPENS} as opens, l.project_id, l.snapshot_id, l.title_page, l.watermark, l.buttons, u.name as sender, p.title as project_title, ${SETUP} as setup, d.edition, d.revision, d.updated_at as changed_at
+    `select ${OPENS} as opens, l.project_id, l.snapshot_id, l.title_page, l.watermark, l.buttons, u.name as sender, coalesce(l.project_title, p.title) as project_title,
+            json_build_object('formatProfile', coalesce(l.format_profile, p.format_profile), 'headingSpace', coalesce(l.heading_space, p.heading_space)) as setup, d.edition, d.revision, d.updated_at as changed_at
        from read_links l join projects p on p.id = l.project_id join project_docs d on d.project_id = p.id join users u on u.id = l.created_by
       where l.id = $1 and l.fingerprint = $2`,
     [id, fingerprintOf(config, id)],
   );
   const row = rows[0];
-  if (!row) throw UNKNOWN;
-  if (!row.opens) throw ENDED;
+  if (!row?.opens) throw ENDED;
   return {
     id,
     projectId: row.project_id,

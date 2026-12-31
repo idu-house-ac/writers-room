@@ -138,7 +138,24 @@ test('on a phone the letters can be read, and the page remembers how far somebod
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(seventh).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(844);
+  // The smallest phones, and a laptop on which everything is four times as large.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await context.close();
+});
+
+test('a title that turns the writing round or has no end does no harm to the rest', async ({ ada, arrive }) => {
+  const { project } = await post<{ project: Project }>(ada.api, '/projects', { title: `\u202e${'W'.repeat(80)}`, formatProfile: 'feature', lines: LONG.slice(0, 2) });
+  const { link } = await post<{ link: { address: string } }>(ada.api, `/projects/${project.id}/links`, { reader: 'Dana Reed', reads: 'newest', titlePage: true, watermark: null, buttons: true, lasts: 'month' });
+  const { page } = await arrive();
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto(link.address);
+  const words = page.getByText('has sent you this to read.');
+  await expect(words).toBeVisible();
+  // The name stands before the words, not behind them.
+  const [name, line] = [(await words.locator('bdi').boundingBox())!, (await words.boundingBox())!];
+  expect(name.x).toBeCloseTo(line.x, 0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
 
 test('the PDF opens, printing gives the sheets, and without the buttons only a sentence', async ({ ada, arrive }) => {

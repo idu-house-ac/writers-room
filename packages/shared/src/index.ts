@@ -195,6 +195,8 @@ export interface ReadLink {
   createdAt: string;
   /** Null: until somebody stops it. */
   expiresAt: string | null;
+  /** Its time is over, and whoever made it can have it work again. */
+  canRenew: boolean;
   endedAt: string | null;
   stoppedBy: { name: string } | null;
   opened: number;

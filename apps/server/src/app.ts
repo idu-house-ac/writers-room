@@ -55,8 +55,20 @@ const MAX_MESSAGE = 32 * 1024 * 1024;
 const GOODBYE_MS = 500;
 const LAST_ANSWERS_MS = 2_000;
 
-/** What the log says about a request. In a link to an invitation, to a new password or to confirm an address the last part is a key, which must not be kept. In the address of a PDF there is the name that stands across its pages. */
-const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: url.replace(/(\/(?:invites?|reset-password|confirm-email|read)\/)[^/?#]+/g, '$1…').replace(/(\/export)\?.*/, '$1'), remoteAddress: ip });
+/**
+ * What the log says about a request. In a link to an invitation, to a new password, to confirm an address or for reading, the last
+ * part is a key, which must not be kept, in whatever way somebody has written it. In the address of a PDF there is the name that
+ * stands across its pages. The Caddyfile does the same for the log of the web server.
+ */
+const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: readable(url).replace(/(\/(?:invites?|reset-password|confirm-email|read)\/+)[^/?#]+/gi, '$1…').replace(/(\/export)\?.*/i, '$1'), remoteAddress: ip });
+function readable(url: string): string {
+  try {
+    return decodeURIComponent(url);
+  } catch {
+    // Nobody can have got anything with it.
+    return url.replace(/%.*/, '…');
+  }
+}
 
 const REFUSED: Record<number, string> = {
   413: 'This is too large to be sent at once.',

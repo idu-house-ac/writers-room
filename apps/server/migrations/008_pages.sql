@@ -21,6 +21,11 @@ create table read_links (
   id          uuid primary key default gen_random_uuid(),
   project_id  uuid not null references projects(id) on delete cascade,
   snapshot_id uuid,                                      -- a named draft; empty: the script as it is when it is opened
+  -- With a draft: these three as they were then. So readers go on seeing the same title and the same pages, whatever is
+  -- changed in the project.
+  project_title  text,
+  format_profile format_profile,
+  heading_space  smallint,
   reader      text not null,                             -- for whom it is, as the Owners call them
   watermark   text,                                      -- printed across every page
   title_page  boolean not null default true,             -- whether the title page is shown, with the address on it
@@ -36,6 +41,7 @@ create table read_links (
   opened      integer not null default 0,                -- how often
   -- A link shows a version of its own project and of no other.
   foreign key (project_id, snapshot_id) references snapshots(project_id, id),
+  check ((snapshot_id is null) = (project_title is null) and (snapshot_id is null) = (format_profile is null) and (snapshot_id is null) = (heading_space is null)),
   check ((revoked_at is null) = (ended is null))
 );
 create index read_links_project_id_idx on read_links(project_id);

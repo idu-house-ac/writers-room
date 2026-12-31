@@ -2,9 +2,9 @@
 .reading { width: max-content; min-width: 100%; min-height: 100%; }
 .reading-head, .reading-bar { position: sticky; left: 0; width: var(--window); padding-inline: max(16px, (var(--window) - 816px) / 2); }
 .reading-head { padding-block: 22px 14px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px 20px; }
-.reading-title { flex: 1 1 280px; min-width: 0; display: grid; gap: 3px; }
-.reading-title h1 { overflow-wrap: anywhere; line-height: 1.2; margin-bottom: 2px; }
-.reading-bar { z-index: 1; top: 0; display: flex; align-items: center; gap: 8px; padding-block: 8px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.reading-title { flex: 1 1 280px; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.reading-title h1 { line-height: 1.2; margin-bottom: 2px; }
+.reading-bar { z-index: 1; top: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 8px; background: var(--bg); border-bottom: 1px solid var(--border); }
 .reading-bar .btn[aria-disabled='true'] { opacity: 0.5; cursor: not-allowed; }
 .go-to-page { flex: 1; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 /* A phone enlarges the whole page for a field with smaller letters, and leaves it like that. */

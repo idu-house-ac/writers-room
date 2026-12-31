@@ -1,9 +1,11 @@
 // The PDF, read back with a reader that has nothing to do with the program that wrote it.
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getDocument, type PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { EMPTY_TITLE_PAGE, getProfile, MOST_PAGES, sheets, type ElementType, type ProjectDetail, type SheetLine, type SheetRow } from '@writers-room/shared';
-import { runsText, type MarkName } from '@writers-room/shared/script';
+import { runsText, type MarkName, type TextRun } from '@writers-room/shared/script';
 import { makePdf, Press } from '../src/pdf';
+import { piecesOf } from '../src/pdf/fonts';
+import type { Customer } from '../src/pdf/press';
 import { addMember, createTestApp, makeUser, type TestContext, type TestUser } from './helpers';
 
 const line = (element: ElementType, text: string, ...marks: MarkName[]): SheetLine => ({ element, runs: [{ text, ...(marks.length && { marks }) }] });
@@ -102,6 +104,20 @@ describe('a PDF', () => {
     expect((await readBack(await makePdf({ title: 'x', lines: [], titlePage: null, setup }))).document.numPages).toBe(1);
   });
 
+  it('does not keep everybody waiting for signs and pieces that nobody writes', async () => {
+    const signs = [`e${'\u0301'.repeat(200_000)}`, `👩${'\u200d👩'.repeat(200_000)}`];
+    const pieces = Array.from({ length: 200_000 }, (_, i): TextRun => ({ text: 'ab ', marks: i % 2 ? ['bold'] : [] }));
+    for (const runs of [[{ text: signs[0]! }], [{ text: signs[1]! }], pieces]) {
+      const begin = performance.now();
+      const { sheets: all } = sheets([{ element: 'action', runs }], getProfile(setup), { title: 'x' });
+      all.forEach((sheet) => sheet.rows.forEach((row) => row.runs.forEach(({ text }) => piecesOf(text))));
+      expect(performance.now() - begin).toBeLessThan(3000);
+    }
+    expect(piecesOf(signs[0]!)).toMatchObject([{ cells: 1 }]);
+    // Families and flags with many parts stay what they are.
+    for (const sign of ['👩🏽‍❤️‍💋‍👨🏿', '🏴󠁧󠁢󠁷󠁬󠁳󠁿']) expect(piecesOf(sign)[0]!.text).toBe(sign);
+  });
+
   it('is refused for a script that is longer than any script', async () => {
     const page = line('action', 'x'.repeat(54 * 60));
     const lines = Array.from({ length: MOST_PAGES + 1 }, () => page);
@@ -111,6 +127,9 @@ describe('a PDF', () => {
 
 describe('the queue for PDFs', () => {
   const nobodyLeaves = new AbortController().signal;
+  /** Everybody is somebody else. */
+  let people = 0;
+  const a = (kind: Customer['kind']): Customer => ({ kind, id: String(people++) });
   /** Work that goes on until it is told to end. */
   const held = () => {
     let end = () => {};
@@ -122,8 +141,8 @@ describe('the queue for PDFs', () => {
     const press = new Press();
     const order: string[] = [];
     const first = held();
-    const all = [press.run('member', nobodyLeaves, first.work)];
-    for (const [who, name] of [['reader', 'r1'], ['member', 'm1'], ['reader', 'r2'], ['member', 'm2']] as const) all.push(press.run(who, nobodyLeaves, async () => void order.push(name)));
+    const all = [press.run(a('member'), nobodyLeaves, first.work)];
+    for (const [who, name] of [['reader', 'r1'], ['member', 'm1'], ['reader', 'r2'], ['member', 'm2']] as const) all.push(press.run(a(who), nobodyLeaves, async () => void order.push(name)));
     first.end();
     await Promise.all(all);
     expect(order).toEqual(['m1', 'm2', 'r1', 'r2']);
@@ -132,12 +151,12 @@ describe('the queue for PDFs', () => {
   it('forgets whoever has gone away, and goes on after a failure', async () => {
     const press = new Press();
     const first = held();
-    const running = press.run('member', nobodyLeaves, first.work);
+    const running = press.run(a('member'), nobodyLeaves, first.work);
     const leaver = new AbortController();
     let begun = false;
-    const left = press.run('member', leaver.signal, async () => void (begun = true));
-    const broken = press.run('member', nobodyLeaves, async () => Promise.reject(new Error('ink')));
-    const last = press.run('member', nobodyLeaves, async () => 'last');
+    const left = press.run(a('member'), leaver.signal, async () => void (begun = true));
+    const broken = press.run(a('member'), nobodyLeaves, async () => Promise.reject(new Error('ink')));
+    const last = press.run(a('member'), nobodyLeaves, async () => 'last');
     leaver.abort();
     await expect(left).rejects.toMatchObject({ code: 'gone_away' });
     first.end();
@@ -149,13 +168,24 @@ describe('the queue for PDFs', () => {
   it('has a place for members when many readers wait', async () => {
     const press = new Press(4, 2);
     const first = held();
-    const all = [press.run('reader', nobodyLeaves, first.work), press.run('reader', nobodyLeaves, async () => {}), press.run('reader', nobodyLeaves, async () => {})];
-    expect(() => press.run('reader', nobodyLeaves, async () => {})).toThrow(/busy/);
-    all.push(press.run('member', nobodyLeaves, async () => {}), press.run('member', nobodyLeaves, async () => {}));
-    expect(() => press.run('member', nobodyLeaves, async () => {})).toThrow(/busy/);
+    const all = [press.run(a('reader'), nobodyLeaves, first.work), press.run(a('reader'), nobodyLeaves, async () => {}), press.run(a('reader'), nobodyLeaves, async () => {})];
+    expect(() => press.run(a('reader'), nobodyLeaves, async () => {})).toThrow(/busy/);
+    all.push(press.run(a('member'), nobodyLeaves, async () => {}), press.run(a('member'), nobodyLeaves, async () => {}));
+    expect(() => press.run(a('member'), nobodyLeaves, async () => {})).toThrow(/busy/);
     first.end();
     await Promise.all(all);
-    await press.run('reader', nobodyLeaves, async () => {});
+    await press.run(a('reader'), nobodyLeaves, async () => {});
+  });
+
+  it('gives one person three places, however many projects they are in', async () => {
+    const press = new Press();
+    const [mine, first] = [a('member'), held()];
+    const all = [press.run(mine, nobodyLeaves, first.work), press.run(mine, nobodyLeaves, async () => {}), press.run({ ...mine }, nobodyLeaves, async () => {})];
+    expect(() => press.run(mine, nobodyLeaves, async () => {})).toThrow('Your other PDFs are still being made.');
+    all.push(press.run(a('member'), nobodyLeaves, async () => {}), press.run({ ...mine, kind: 'reader' }, nobodyLeaves, async () => {}));
+    first.end();
+    await Promise.all(all);
+    await press.run(mine, nobodyLeaves, async () => {});
   });
 });
 
@@ -178,11 +208,32 @@ describe('downloading a script', () => {
     await addMember(ctx, project.id, reader.id, 'reader');
     const res = await get('format=pdf', reader);
     expect([res.statusCode, res.headers['content-type'], res.headers['cache-control']]).toEqual([200, 'application/pdf', 'no-store']);
-    expect(res.headers['content-disposition']).toMatch(/^attachment; filename="Night Office - \d{4}-\d\d-\d\d\.pdf"; filename\*=/);
-    expect((await readBack(res.rawPayload)).document.numPages).toBe(project.pageCount);
+    // Without the title page it still has the title from there. What the project is called may be meant only for those who write.
+    const name = `attachment; filename="N_chte im B_ro - Second draft.pdf"; filename*=UTF-8''N%C3%A4chte%20im%20B%C3%BCro%20-%20Second%20draft.pdf`;
+    expect(res.headers['content-disposition']).toBe(name);
+    const { document } = await readBack(res.rawPayload);
+    expect([document.numPages, (await document.getMetadata()).info]).toEqual([project.pageCount, expect.objectContaining({ Title: 'Nächte im Büro' })]);
     const whole = await get('format=pdf&titlePage=1&watermark=Dana%20Reed', reader);
     expect((await readBack(whole.rawPayload)).document.numPages).toBe(project.pageCount + 1);
-    expect(whole.headers['content-disposition']).toBe(`attachment; filename="N_chte im B_ro - Second draft.pdf"; filename*=UTF-8''N%C3%A4chte%20im%20B%C3%BCro%20-%20Second%20draft.pdf`);
+    expect(whole.headers['content-disposition']).toBe(name);
+    expect((await get(`format=pdf&watermark=${encodeURIComponent('漢字')}`, reader)).json().error.message).toContain('Write it in Latin letters.');
+  });
+
+  it('gives nothing to somebody who is removed while they wait for their turn', async () => {
+    const cara = await makeUser(ctx, 'cara@example.com', 'Cara');
+    await addMember(ctx, project.id, cara.id, 'reader');
+    const spy = vi.spyOn(Press.prototype, 'run');
+    await get('format=pdf');
+    const press = spy.mock.contexts[0] as Press;
+    let end = () => {};
+    const held = press.run({ kind: 'member', id: 'x' }, new AbortController().signal, () => new Promise<void>((resolve) => (end = resolve)));
+    const waiting = get('format=pdf', cara);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
+    spy.mockRestore();
+    await ctx.db.query('delete from project_members where user_id = $1', [cara.id]);
+    end();
+    await held;
+    expect((await waiting).statusCode).toBe(404);
   });
 
   it('gives the other kinds of files under the same name', async () => {
@@ -204,7 +255,7 @@ describe('downloading a script', () => {
     await ctx.app.inject({ method: 'POST', url: `/api/projects/${project.id}/snapshots`, headers: { cookie: owner.cookie }, payload: { name: 'First draft' } });
     const version = await versionOf(project.id);
     const res = await get(`format=pdf&version=${version}`, writer);
-    expect([res.statusCode, res.headers['content-disposition']]).toEqual([200, expect.stringContaining('"Night Office - First draft.pdf"')]);
+    expect([res.statusCode, res.headers['content-disposition']]).toEqual([200, expect.stringContaining('"N_chte im B_ro - First draft.pdf"')]);
     for (const kind of ['pdf', 'txt']) expect((await get(`format=${kind}&version=${version}`, reader)).statusCode, kind).toBe(403);
     expect((await get('format=pdf', stranger)).statusCode).toBe(404);
 

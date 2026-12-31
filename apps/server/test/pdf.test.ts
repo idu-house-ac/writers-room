@@ -186,10 +186,12 @@ describe('downloading a script', () => {
   });
 
   it('gives the other kinds of files under the same name', async () => {
-    for (const kind of ['fdx', 'fountain', 'txt']) {
+    const sign = { fdx: '<FinalDraft DocumentType="Script"', fountain: 'Title: Nächte im Büro', txt: '     Nächte im Büro' };
+    for (const kind of ['fdx', 'fountain', 'txt'] as const) {
       const res = await get(`format=${kind}&titlePage=1`);
       expect([res.statusCode, res.headers['cache-control'], res.headers['content-disposition']], kind).toEqual([200, 'no-store', expect.stringContaining(`N%C3%A4chte%20im%20B%C3%BCro%20-%20Second%20draft.${kind}`)]);
       expect(res.body, kind).toContain('The rain has stopped.');
+      expect(res.body, kind).toContain(sign[kind]);
     }
   });
 

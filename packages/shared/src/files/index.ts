@@ -1,7 +1,13 @@
 // A script as a file for other programs. The PDF is made on the server (apps/server/src/pdf).
-import type { PageSetup } from '../format/profiles';
+import { getProfile, type PageSetup } from '../format/profiles';
 import type { SheetLine } from '../format/sheets';
 import type { TitlePage } from '../format/titlePage';
+import { writePlainText } from './plainText';
+import { oneLine } from './script';
+import { titlePageForFile } from './titlePages';
+
+export { toFdx } from './fdxWrite';
+export { toFountain } from './fountainWrite';
 
 export const FILE_KINDS = ['pdf', 'fdx', 'fountain', 'txt'] as const;
 export type FileKind = (typeof FILE_KINDS)[number];
@@ -20,8 +26,8 @@ export interface ScriptFile {
 export const MOST_PAGES = 1_000;
 /** Letters in a name that stands across every page. */
 export const MOST_WATERMARK = 60;
-
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+/** How much a script from a file can have. The page looks at this before anything is sent, and the server once more. `bytes`: of the request with the script in it. */
+export const SCRIPT_LIMITS = { lines: 30_000, lineChars: 20_000, bytes: 16 * 1024 * 1024 };
 
 /** What the script is called on its title page, or else in the list of projects. */
 export const titleOf = ({ title, titlePage }: Pick<ScriptFile, 'title' | 'titlePage'>): string => oneLine(titlePage?.title ?? '') || title;
@@ -37,3 +43,6 @@ export function fileName(script: Pick<ScriptFile, 'title' | 'titlePage'>, kind: 
   const name = clean.filter(Boolean).join(' - ').replace(/^[. ]+/, '');
   return `${Array.from(name).slice(0, 120).join('').replace(/[. ]+$/, '') || 'Script'}.${kind}`;
 }
+
+/** As plain text, with the places that everything has on the page. */
+export const toText = (script: ScriptFile): string => writePlainText({ lines: script.lines, titlePage: titlePageForFile(script) }, getProfile(script.setup));

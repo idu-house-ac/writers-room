@@ -2,7 +2,7 @@
 // script open gets all but the PDF without the server; these are for the list of projects and for versions.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { FILE_KINDS, fileName, MOST_WATERMARK, runsText, type FileKind, type ScriptFile } from '@writers-room/shared';
+import { FILE_KINDS, fileName, MOST_WATERMARK, toFdx, toFountain, toText, type FileKind, type ScriptFile } from '@writers-room/shared';
 import type { AppContext } from '../app';
 import { notFound, parseBody } from '../errors';
 import { isId } from '../live';
@@ -11,13 +11,10 @@ import { requireAction } from '../permissions';
 import { requireUser } from '../plugins/auth';
 import { getSnapshot } from '../snapshots';
 
-/** Until `toFdx`, `toFountain` and `toText` of the shared package are there: only the words, one line below the other. */
-const placeholder = ({ lines }: ScriptFile): string => `${lines.map(({ runs }) => runsText(runs)).join('\n')}\n`;
-
 const MAKERS: Record<Exclude<FileKind, 'pdf'>, { type: string; make: (script: ScriptFile) => string }> = {
-  fdx: { type: 'application/octet-stream', make: placeholder },
-  fountain: { type: 'application/octet-stream', make: placeholder },
-  txt: { type: 'text/plain; charset=utf-8', make: placeholder },
+  fdx: { type: 'application/octet-stream', make: toFdx },
+  fountain: { type: 'application/octet-stream', make: toFountain },
+  txt: { type: 'text/plain; charset=utf-8', make: toText },
 };
 
 const yes = z

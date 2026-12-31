@@ -1,12 +1,11 @@
 // A script as it is in a file, before it becomes a project and after it has left one.
 import type { ElementType, FormatProfile } from '../format/elements';
+import type { HeadingSpace } from '../format/profiles';
+import type { SheetLine } from '../format/sheets';
 import type { TitlePage } from '../format/titlePage';
 import { pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
 
-export interface FileLine {
-  element: ElementType;
-  runs: TextRun[];
-}
+export type FileLine = SheetLine;
 
 /** What was in a file and has no place in a script here, or has another one now. */
 export const WHAT = [
@@ -21,28 +20,27 @@ export interface Left {
   line: number;
   /** Its words, or what it was about. */
   text: string;
-  /** For a note inside a line: behind how many characters. */
-  offset?: number;
 }
 
 export interface ReadScript {
   lines: FileLine[];
+  /** Without what there is no room for on ours: that is in `left`. */
   titlePage: TitlePage | null;
   /** How many empty lines this file has above its headings, when it says so. */
-  aboveHeadings: 1 | 2 | null;
+  headingSpace: HeadingSpace | null;
   left: Left[];
 }
-
-export class UnreadableFile extends Error {}
 
 /** Characters that a script has no use for: those that steer old printers, and halves of characters. Every kind of line break becomes one kind. */
 export function plainCharacters(text: string): string {
   return text
     .replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\0-\x08\x0e-\x1f\x7f\ufeff\ufffe\uffff]/g, '')
+    .replace(/[\0-\x08\x0e-\x1f\x7f-\x9f\ufeff\ufffe\uffff]/g, '')
     .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
 }
+
+export const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 export const TAB = '    ';
 

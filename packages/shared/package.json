@@ -11,6 +11,10 @@
     "./script": {
       "types": "./src/script/index.ts",
       "default": "./src/script/index.ts"
+    },
+    "./files-in": {
+      "types": "./src/files/in.ts",
+      "default": "./src/files/in.ts"
     }
   },
   "scripts": {

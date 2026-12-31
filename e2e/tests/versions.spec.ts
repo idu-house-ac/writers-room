@@ -189,6 +189,8 @@ test('two versions are compared with each other, also when one is from before th
   await page.locator('.version', { hasText: 'Own copy of' }).getByRole('button', { name: 'Compare with selected' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(/^Compare: Draft 1 .* → Own copy of /);
+  // With two of them, the button says which one comes back.
+  await expect(dialog.getByRole('button', { name: /^Restore Draft 1 \(/ })).toBeVisible();
   await expect(dialog).toContainText('2 changed (1 of them only bold, italics or underline), 1 added, 1 removed lines');
   await expect(body(page).getByRole('region', { name: 'Title page' })).toHaveText(/^Title pageWhen Draft 1 \(.*\) was made, nobody had written a title page yet\.$/);
 });

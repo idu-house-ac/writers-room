@@ -22,11 +22,12 @@ const PrintButton = () => (
   </button>
 );
 
-function RestoreButton({ version, canRestore, onRestore }: { version: SnapshotDetail } & Restoring) {
+/** `called`: which one it is, where there are two. */
+function RestoreButton({ version, called = 'this version', canRestore, onRestore }: { version: SnapshotDetail; called?: string } & Restoring) {
   if (!canRestore) return null;
   return (
     <button className="btn btn-primary btn-sm" onClick={(e) => onRestore(version, e.detail > 0)}>
-      Restore this version
+      Restore {called}
     </button>
   );
 }
@@ -180,7 +181,7 @@ export function CompareDialog({ project, a, b, onClose, ...restoring }: { projec
           </div>
         )}
         <PrintButton />
-        {a.version && <RestoreButton version={a.version} {...restoring} />}
+        {a.version && <RestoreButton version={a.version} called={b.version ? names[0] : undefined} {...restoring} />}
       </div>
       <div className="version-body" ref={body} tabIndex={0} role="region" aria-label="What is different">
         {room > 0 && (

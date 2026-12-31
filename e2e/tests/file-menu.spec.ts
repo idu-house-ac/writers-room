@@ -143,6 +143,8 @@ test('the line above page 1 is outside of the script, and moves nothing', async 
   const top = (page: Page) => page.evaluate(() => (document.querySelector('.paper-scroll')!.scrollTop = 0));
   await top(ben.page);
   await expect(titleLine(ben.page)).toContainText('No title page yet');
+  // The pages are laid out a moment after the script is there.
+  await expect(ben.page.locator('.pb-number')).not.toHaveCount(0);
   const before = await places(ben);
   await top(olive.page);
   await titleLine(olive.page).getByRole('button', { name: 'Add one' }).click();

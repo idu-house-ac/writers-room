@@ -2,7 +2,7 @@
 
 Private, self-hosted screenwriting for the Idu House team: live co-writing, comments, version history and an index-card board. The product brief is in [BRIEF.md](BRIEF.md); build notes are in [docs/decisions.md](docs/decisions.md).
 
-**Status: milestone M4 (version history).** Accounts, invitations, roles, dashboard and backups (M0); the screenplay editor with the feature format, smart typing, page view, navigator, find and replace, themes and autosave (M1); live co-writing with named carets, presence, follow mode and offline merge (M2); comments: select text and comment, threads with replies, @mentions of members, resolve and reopen, open/resolved/mine filters, highlights that follow the text through edits, in-app notifications for mentions, replies and invitations, and server-side enforcement of every role (M3); version history: automatic copies every 10 minutes of editing and when the last person leaves, named drafts, preview, compare inline or side by side, and restore that keeps a "before restore" copy and reaches everyone connected (M4). On top of that comes Stage 1 of the improvements from the review of December 2026, *safe to write in together*: a new way to store and share scripts, "Saved" that means stored, access that ends at once, and backups, restores and updates that check themselves. Stage 2 is *accounts and sharing*: emails that say so when they cannot be sent, confirmed addresses, an account page, a page where administrators see everybody and can close an account, invitations that can be accepted under the bell, and Readers who see the script and its comments and nothing else. Index cards arrive in M5.
+**Status: milestone M4 (version history).** Accounts, invitations, roles, dashboard and backups (M0); the screenplay editor with the feature format, smart typing, page view, navigator, find and replace, themes and autosave (M1); live co-writing with named carets, presence, follow mode and offline merge (M2); comments: select text and comment, threads with replies, @mentions of members, resolve and reopen, open/resolved/mine filters, highlights that follow the text through edits, in-app notifications for mentions, replies and invitations, and server-side enforcement of every role (M3); version history: automatic copies every 10 minutes of editing and when the last person leaves, named drafts, preview, compare inline or side by side, and restore that keeps a "before restore" copy and reaches everyone connected (M4). On top of that comes Stage 1 of the improvements from the review of December 2026, *safe to write in together*: a new way to store and share scripts, "Saved" that means stored, access that ends at once, and backups, restores and updates that check themselves. Stage 2 is *accounts and sharing*: emails that say so when they cannot be sent, confirmed addresses, an account page, a page where administrators see everybody and can close an account, invitations that can be accepted under the bell, and Readers who see the script and its comments but not its history. Stage 3 is *typing and finding your way*. Stage 4 is *scripts in and out*: a title page, PDF and printing, files of Final Draft and Fountain in both directions, pasting a script from another program, page breaks that always say who is speaking, and links that let somebody read a script without an account. Index cards arrive in M5.
 
 ## Run it on your own computer
 
@@ -109,15 +109,26 @@ Open a project and type. The editor follows the usual screenwriting flow:
 
 **Undo** goes back about a sentence at a time, and the window goes to what it has changed.
 
+**Pages.** A page ends where a printed script would end it: speeches and action are only divided behind a sentence, a heading or a name never stands alone at the bottom, and a speech that goes on has (MORE) below it and the name with (CONT'D) on top of the next page. The number of pages at the bottom, the page view, the PDF and the printer all count in the same way.
+
+**The File menu** is the first thing above the script.
+
+- **Title page…** has fields for the title, the names, what it is based on, the draft, the day, and whom to contact, and shows beside them what it will look like. Several people can write in it at the same time. It has no page number and does not count as a page.
+- **Page setup…** sets one or two empty lines above scene headings, for everybody in the project. Two is what most scripts have.
+- **Download…** makes a PDF, a file for Final Draft, a Fountain file, or plain text. A PDF can leave out the title page, have scene numbers in the margins, and carry a name across every page, for example that of whoever gets it. Everybody in the project may download, Readers as well.
+- **Print…** (or Ctrl/Cmd+P) prints the finished pages. In a preview of an old version it prints that version, and in a comparison the comparison.
+
+**Reading links** let somebody read a script without an account. An Owner makes them under **Share**, one for each person: for the script as it is right now, for a draft from History, or always for the newest text. The list says when a link was opened, and Stop ends it at once. A link that has a name across every page shows it to whoever reads. Without the buttons for downloading and printing nobody is offered a file; that is a wish and no lock, because whoever can read a text can also copy it.
+
 **Finding your way**
 
-- Page view shows pages as they will print, with (MORE) and (CONT'D) on split dialogue. Draft view hides page breaks.
+- Page view shows the pages as they are printed. Draft view hides the page breaks.
 - **Find** (Ctrl/Cmd+F) shows the first match from the caret on while you type. Enter, Shift+Enter and the arrows go on from match to match. Esc closes it: the match stays selected, or, if you have not gone on to one, you are back where you were. If you were writing a comment or the name of a draft, you go on in its field. A click on a button above the script does not take you out of such a field either. Next to it are **Match case**, **Whole words** and, for those who may write, **Replace**. It only changes a place that you can see: if it is out of the window, or you have clicked somewhere else, the first press shows it and the second one replaces it. Names in capitals stay in capitals, unless Match case is on or you replace TOMAS by Tomas. Ctrl/Cmd+Z in the bar takes back what Replace has just done, and nothing else.
 - **Scenes, Characters and Locations** at the left lead to their lines: a scene to its heading, a name to its next line and a place to its next scene. Drag a scene to move it.
 - **Rename** beside a character shows what will change before it does: the lines with the name above a speech all go along, and every other place is listed with its words and a tick to take off. It is one step for Undo.
 - Select text and press **Comment** (or Ctrl/Cmd+Alt+M) to start a thread. Type `@` in a comment to mention a member; they get a notification under the bell. Comments stay attached to their words as the script changes. Commenters can comment but not edit; Readers can read the script and its comments.
 - A click on a comment shows its words in the script. What you have half written in a comment stays when you close the comments or open something else. Writers Room asks before it is lost when you sign out, go to another page or load the page again. A comment that could not be sent stays with its words until you send it again or press Cancel.
-- **History** lists every saved version with its day and time. Name the current one as a draft, preview any version, compare two (or one against the script now), and restore. Restoring saves the current text first and updates everyone's screen; nothing is ever deleted. If you did not mean it, press **Take that back** in the message; once somebody has written on, use the version "Before restore" in History.
+- **History** lists every saved version with its day and time. Name the current one as a draft, preview any version as its finished pages, compare two (or one with the script now), and restore. A comparison also shows what has only become bold, italic or underlined. Restoring saves the current text first and updates everyone's screen; nothing is ever deleted. If you did not mean it, press **Take that back** in the message; once somebody has written on, use the version "Before restore" in History.
 - Click the title above the script to rename the project, or choose **Rename…** in the menu of its card.
 - Everyone in the project can type at the same time, in the same scene and in the same line. Your caret and what you have selected stay where they are when others write, and **Undo** takes back only what you did yourself. A scene can be dragged in the list while somebody is typing in it. Avatars in the header show who is here; click one to follow their cursor.
 - The status bar at the bottom says **Saved** only when everything you wrote is stored on the server. If the server cannot store it, it says so and keeps trying: leave the tab open. Ctrl/Cmd+S is not needed; pressed out of habit, it tells you as soon as everything is saved.
@@ -142,9 +153,10 @@ What somebody may do in a project depends on their role there. An Owner sets it,
 | In a project | Owner | Writer | Commenter | Reader |
 |---|---|---|---|---|
 | Read the script and its comments | Yes | Yes | Yes | Yes |
+| Download and print the script | Yes | Yes | Yes | Yes |
 | Comment | Yes | Yes | Yes | No |
 | See earlier versions (History) | Yes | Yes | Yes | No |
-| Edit the script | Yes | Yes | No | No |
+| Edit the script and its title page, page setup | Yes | Yes | No | No |
 | Name drafts, go back to a version | Yes | Yes | No | No |
 | Duplicate, for people on the team | Yes | Yes | No | No |
 | Invite, remove, change roles, see email addresses | Yes | No | No | No |
@@ -160,4 +172,4 @@ What somebody is here at all, an administrator says, on the page **People**.
 | See everybody who has an account, close accounts, make links for new passwords | Yes | No | No |
 | Hear about trouble with the server, the emails and the backups | Yes | No | No |
 
-An administrator does not see other people's projects by that; only where a project has no Owner left can they take it over, and everybody in it is told. The server enforces every row; the UI only hides what somebody cannot do. Exporting (M6) will be open to everybody; index cards (M5), title page (M6) and notes will follow the row for the script. There are no project caps, seat limits or paid tiers anywhere in the code.
+An administrator does not see other people's projects by that; only where a project has no Owner left can they take it over, and everybody in it is told. The server enforces every row; the UI only hides what somebody cannot do. Index cards (M5) and notes will follow the row for the script. There are no project caps, seat limits or paid tiers anywhere in the code.

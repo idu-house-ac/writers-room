@@ -3,6 +3,7 @@ import { can, TITLE_PAGE_FIELDS, TITLE_PAGE_LABELS, TITLE_PAGE_LIMITS, USUAL_CRE
 import { Dialog } from '../components/Dialog';
 import type { OpenScript } from '../editor/collab';
 import { savedText, statusText } from '../editor/statusText';
+import { wentBack } from '../history/names';
 import { TitleField, titleUndo, type Full } from './field';
 import { TitleSheet } from './TitleSheet';
 import { useTitlePage } from './useTitlePage';
@@ -70,6 +71,9 @@ export function TitlePageDialog({ script, title, profile, onClose }: { script: O
   /** Without a text: whether everything is saved. */
   const say = (text: string | null) => setSaid((last) => ({ text, count: (last?.count ?? 0) + 1 }));
   useEffect(() => script.script.onTitlePage(() => setSaid(null)), [script]);
+  /** Somebody has gone back to a version. It can have another title page, and then these fields are not what was written here. */
+  const [restored, setRestored] = useState<string | null>(null);
+  useEffect(() => script.onLive((message) => message.type === 'restore' && setRestored(wentBack(message))), [script]);
 
   // The field that somebody was in is gone. The keyboard stays in the window.
   const done = useRef<HTMLButtonElement>(null);
@@ -104,6 +108,7 @@ export function TitlePageDialog({ script, title, profile, onClose }: { script: O
       <p className="small muted" role={couldEdit && !editable ? 'alert' : undefined}>
         {about}
       </p>
+      <div role="status">{restored && <p className="notice small">{restored}</p>}</div>
       <div className={`title-page${editable ? '' : ' only-sheet'}`}>
         {editable && (
           <div className="stack title-fields">

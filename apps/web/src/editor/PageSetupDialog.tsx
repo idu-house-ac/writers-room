@@ -41,7 +41,10 @@ export function PageSetupDialog({ project, blocks, onSaved, onClose }: { project
             <Choice key={each} name="heading-space" label={WORDS[each]} about={hasText && pagesText(pages[i]!, '')} checked={each === space} autoFocus={each === space} onChoose={() => setSpace(each)} />
           ))}
         </fieldset>
-        <p>This changes the pages for everybody in the project, also in PDFs, reading links and the page numbers in History.</p>
+        <p>
+          This changes the pages for everybody in the project, also in PDFs, in History and for reading links that always show the newest script. A link to one draft keeps the pages it
+          was sent with.
+        </p>
         <p className="small muted">The paper is US Letter.</p>
         {error && (
           <p className="error" role="alert">

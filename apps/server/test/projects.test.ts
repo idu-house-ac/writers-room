@@ -243,7 +243,7 @@ describe('invites and roles', () => {
 describe('scripts of projects', () => {
   it('are there from the beginning, and empty', async () => {
     const project = await createProject(ctx, owner.cookie, 'Fresh');
-    expect(project).toMatchObject({ pageCount: 0, invites: [], edition: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(project).toMatchObject({ pageCount: 0, writtenBy: null, invites: [], edition: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(await storedText(ctx, project.id)).toBe('');
   });
 
@@ -265,7 +265,7 @@ describe('scripts of projects', () => {
     const line = (text: string) => ({ id: 'one', element: 'action', runs: [{ text }] });
     const bring = (cookie: string, lines: unknown[], more = {}) => post('/api/projects', cookie, { title: 'Lighthouse', formatProfile: 'feature', headingSpace: 1, from: 'file', lines, ...more });
     const made = await bring(owner.cookie, [line('It rains.')], { titlePage: { title: 'LIGHTHOUSE', authors: 'Ann Other' } });
-    expect([made.statusCode, made.json().project]).toEqual([201, expect.objectContaining({ title: 'Lighthouse', headingSpace: 1, pageCount: 1, myRole: 'owner' })]);
+    expect([made.statusCode, made.json().project]).toEqual([201, expect.objectContaining({ title: 'Lighthouse', headingSpace: 1, pageCount: 1, myRole: 'owner', writtenBy: { credit: 'Written by', authors: 'Ann Other' } })]);
     expect(await ctx.live.read(made.json().project.id)).toMatchObject({ lines: [{ element: 'action', runs: [{ text: 'It rains.' }] }], titlePage: { title: 'LIGHTHOUSE', authors: 'Ann Other' } });
 
     // A guest can save a script that only their browser has, but not start a project with a file.

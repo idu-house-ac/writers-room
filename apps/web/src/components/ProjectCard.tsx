@@ -34,18 +34,18 @@ export function ProjectCard({
 }) {
   const { user } = useAuth();
   const archived = Boolean(project.archivedAt);
-  const writers = project.members.filter((m) => m.role === 'owner' || m.role === 'writer').map((m) => m.name);
   return (
     <article className={`card project-card`} aria-label={project.title}>
       <Link to={`/projects/${project.id}`} className="open-link" aria-label={`Open ${project.title}`} />
       <div className={`thumb ${archived ? 'archived' : ''}`} aria-hidden="true">
         <div className="t truncate">{project.title}</div>
-        {writers.length > 0 && (
+        {project.writtenBy && (
           <div className="by">
-            written by
-            <br />
-            {writers.slice(0, 2).join(' & ')}
-            {writers.length > 2 ? ' & others' : ''}
+            {[project.writtenBy.credit, ...project.writtenBy.authors.split('\n').filter(Boolean).slice(0, 2)].map((line, i) => (
+              <div key={i} className="truncate">
+                {line}
+              </div>
+            ))}
           </div>
         )}
       </div>

@@ -8,7 +8,10 @@ alter table projects add column heading_space smallint not null default 2 check 
 
 -- What the stored numbers of pages were counted with (`countedAs` in packages/shared/src/format/profiles.ts). Those that were
 -- counted differently are counted anew after the start, see src/recount.ts.
-alter table project_docs add column counted_as text;
+alter table project_docs
+  add column counted_as text,
+  -- Who has written it, as the title page of the script says, for the list of projects. Empty: it says nobody.
+  add column written_by jsonb;
 alter table snapshots
   add column counted_as text,
   -- Empty in versions from before this update: nobody knows what they had, so going back leaves the title page as it is.

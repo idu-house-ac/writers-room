@@ -94,6 +94,20 @@ test('an Owner makes a link in the Share window, and somebody without an account
   await expect((await ada.share()).getByLabel('Reading links').locator('.member')).toContainText('opened once, just now');
 });
 
+test('the form for a new link can be read in a narrow window', async ({ ada }) => {
+  await ada.page.setViewportSize({ width: 390, height: 844 });
+  const box = await ada.share();
+  // Beside each box and circle, what it is for stands in one line or two, with more about it below.
+  const choices = await box.locator('.choice').evaluateAll((all) =>
+    all.map((choice) => {
+      const [label, about] = [choice.querySelector('label')!, choice.querySelector('div')].map((each) => each?.getBoundingClientRect());
+      return { short: label!.height < 45, below: !about || about.top >= label!.bottom - 1, what: choice.querySelector('label')!.textContent };
+    }),
+  );
+  expect(choices.length).toBeGreaterThan(4);
+  for (const choice of choices) expect(choice).toEqual({ short: true, below: true, what: choice.what });
+});
+
 test('on a phone the letters can be read, and the page remembers how far somebody was', async ({ ada, browser }) => {
   const link = await ada.link();
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'light' });

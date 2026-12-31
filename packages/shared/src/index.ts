@@ -132,6 +132,12 @@ export interface MemberSummary extends UserSummary {
  */
 export type MailResult = 'sent' | 'off' | 'failed' | 'refused' | 'limit';
 
+/** As in "Written by", "Dana Reed & Ben Adams". The names can stand in several lines. */
+export interface WrittenBy {
+  credit: string;
+  authors: string;
+}
+
 export interface ProjectSummary {
   id: string;
   title: string;
@@ -139,6 +145,8 @@ export interface ProjectSummary {
   headingSpace: HeadingSpace;
   myRole: Role;
   pageCount: number; // 0 as long as nothing is written
+  /** What the title page says. Null when it names nobody. */
+  writtenBy: WrittenBy | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;

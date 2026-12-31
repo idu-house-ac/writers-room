@@ -137,6 +137,35 @@ test('the title page of somebody whose role changes while the window is open, or
   await expect(fields(ben.page).locator('input, textarea')).toHaveCount(0);
 });
 
+test('whoever is writing on the title page hears that a colleague has gone back to a version', async ({ room }) => {
+  const { olive, ben } = await room();
+  await titlePage(ben, 'Names');
+  await ben.type('Ben Adams');
+  await ben.page.keyboard.press('Escape');
+  ben.page.on('dialog', (dialog) => dialog.accept());
+  await ben.page.getByRole('button', { name: 'History' }).click();
+  const history = ben.page.getByLabel('Version history');
+  await history.getByRole('button', { name: 'Name the current version' }).click();
+  await history.getByLabel('Draft name').fill('First draft');
+  await history.getByRole('button', { name: 'Save' }).click();
+  const version = history.locator('.version', { hasText: 'First draft' });
+  await expect(version).toBeVisible();
+  const names = await titlePage(olive, 'Names');
+  await names.fill('Olive Example');
+  await expect(titleLine(ben.page)).toContainText('Olive Example');
+  await version.getByRole('button', { name: 'Restore' }).click();
+  const said = /^Ben .*went back to First draft.*What was there before is in History, under “Before restore”\./;
+  await expect(fields(olive.page).getByText(said)).toBeVisible();
+  await expect(names).toHaveValue('Ben Adams');
+  // The same in passing lies above the window, and not in the dark behind it.
+  const toast = olive.page.locator('.toast', { hasText: said });
+  await expect(toast).toBeVisible();
+  expect(await toast.evaluate((card) => {
+    const { left, top, width, height } = card.getBoundingClientRect();
+    return card.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  })).toBe(true);
+});
+
 test('the line above page 1 is outside of the script, and moves nothing', async ({ room }) => {
   const { olive, ben } = await room({ script: LONG });
   const places = ({ page }: ScriptPage) => page.locator('.paper').evaluate((paper) => [paper.getBoundingClientRect().top, paper.getBoundingClientRect().height, paper.querySelectorAll('.pb-number').length]);
@@ -179,9 +208,9 @@ test('Page setup says how many pages there would be, and colleagues hear who has
   const before = await pages(olive);
   await file(ben.page, 'Page setup…');
   const setup = window_(ben.page, 'Page setup');
-  await expect(setup.locator('.choice').first()).toContainText(before);
+  await expect(setup.locator('.choice-card').first()).toContainText(before);
   await expect(setup.getByRole('radio', { name: 'Two' })).toBeChecked();
-  const promised = /\d+ pages/.exec(await setup.locator('.choice').nth(1).innerText())![0];
+  const promised = /\d+ pages/.exec(await setup.locator('.choice-card').nth(1).innerText())![0];
   expect(promised).not.toBe(before);
   const place = await (await olive.line('action: Number 6'.slice(8))).boundingBox();
   await ben.page.keyboard.press('ArrowDown');
@@ -272,6 +301,7 @@ test('a script goes along from its card in the list, also for a Reader', async (
   await giveRole(olive.page, 'Ben', 'reader');
   await ben.page.goto('/');
   const card = ben.page.locator('.project-card', { hasText: project.title }).first();
+  await expect(card.locator('.thumb')).toHaveText(project.title);
   for (const [label, ending] of [['PDF', 'pdf'], ['Plain text (.txt)', 'txt']] as const) {
     await card.getByRole('button', { name: `Actions for ${project.title}` }).click();
     await ben.page.getByRole('menuitem', { name: 'Download…' }).click();

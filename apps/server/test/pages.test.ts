@@ -51,6 +51,22 @@ describe('the title page', () => {
     page.close();
   });
 
+  it('says in the list of projects who has written it, and not who is in the project', async () => {
+    const project = await createProject(ctx, owner.cookie);
+    const listed = async () => (await ctx.app.inject({ url: '/api/projects', headers: { cookie: owner.cookie } })).json().projects.find(({ id }: { id: string }) => id === project.id).writtenBy;
+    expect(await listed()).toBeNull();
+    const page = await openPage(ctx, owner.cookie, project);
+    for (const [fields, says] of [
+      [{ authors: 'Ada Example\nBen Example' }, { credit: 'Written by', authors: 'Ada Example\nBen Example' }],
+      [{ credit: 'Story by' }, { credit: 'Story by', authors: 'Ada Example\nBen Example' }],
+      [{ authors: ' ' }, null],
+    ] as const) {
+      page.script.setTitlePage(fields);
+      await until(`it says ${JSON.stringify(says)}`, async () => JSON.stringify(await listed()) === JSON.stringify(says));
+    }
+    page.close();
+  });
+
   it('makes a version of its own when nothing else has changed', async () => {
     const project = await createProject(ctx, owner.cookie);
     let page = await openPage(ctx, owner.cookie, project);

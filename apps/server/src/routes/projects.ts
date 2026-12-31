@@ -1,11 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { countedAs, FORMAT_PROFILES, HEADING_SPACES, onTeam, ROLES, runsText, SCRIPT_LIMITS, type FormatProfileId, type HeadingSpace, type MemberSummary, type PageSetup, type ProjectDetail, type ProjectSummary, type Role, USUAL_HEADING_SPACE, type UserSummary } from '@writers-room/shared';
+import { countedAs, FORMAT_PROFILES, HEADING_SPACES, onTeam, ROLES, runsText, SCRIPT_LIMITS, type FormatProfileId, type HeadingSpace, type MemberSummary, type PageSetup, type ProjectDetail, type ProjectSummary, type Role, USUAL_HEADING_SPACE, type UserSummary, type WrittenBy } from '@writers-room/shared';
 import type { AppContext } from '../app';
 import type { Config } from '../config';
 import { withTransaction, type Queryable } from '../db';
 import { badRequest, conflict, HttpError, notFound, parseBody } from '../errors';
-import { newScript, pageCountOf, stateOf } from '../docs';
+import { newScript, pageCountOf, stateOf, writtenBy } from '../docs';
 import { decline, holdMembers, invite, loadInvites, myInvitations, accept, requireMine, withdraw, withdrawInvites } from '../invites';
 import { canMakeLinks, fingerprintOf, loadLinks, WORKS } from '../links';
 import { oneLine } from '../mail';
@@ -49,6 +49,7 @@ interface ProjectRow {
   my_role: Role;
   last_editor: UserSummary | null;
   page_count: number;
+  written_by: WrittenBy | null;
   edition: string;
   members: Required<MemberSummary>[];
   links: { id: string; reader: string; fingerprint: string }[] | null;
@@ -57,7 +58,7 @@ interface ProjectRow {
 const PROJECT_SELECT = `
   select p.id, p.title, p.format_profile, p.heading_space, p.created_at, p.updated_at, p.archived_at,
          me.role as my_role,
-         d.page_count, d.edition,
+         d.page_count, d.written_by, d.edition,
          case when ue.id is null then null else ${userJson('ue')} end as last_editor,
          coalesce((
            select json_agg(${userJson('u')}::jsonb || jsonb_build_object(
@@ -79,6 +80,7 @@ function toSummary(row: ProjectRow, config: Config): ProjectSummary {
     headingSpace: row.heading_space,
     myRole: row.my_role,
     pageCount: row.page_count,
+    writtenBy: row.written_by,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     archivedAt: row.archived_at ? row.archived_at.toISOString() : null,
@@ -133,11 +135,12 @@ function createProject(ctx: AppContext, user: UserRow, project: { title: string 
       await tx.query(`insert into project_members (project_id, user_id, role) values ($1, $2, 'writer')`, [id, user.id]);
       await notify(tx, [owner.id], 'kept', { projectId: id, projectTitle: project.title, actor: { id: user.id, name: user.name } });
     }
-    await tx.query('insert into project_docs (project_id, state, page_count, counted_as) values ($1, $2, $3, $4)', [
+    await tx.query('insert into project_docs (project_id, state, page_count, counted_as, written_by) values ($1, $2, $3, $4, $5)', [
       id,
       Buffer.from(stateOf(newScript(script.lines, script.titlePage))),
       pageCountOf(script.lines, project),
       countedAs(project),
+      writtenBy(script.titlePage),
     ]);
     return loadProject(ctx, id, user.id, tx);
   });

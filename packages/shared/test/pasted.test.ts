@@ -35,6 +35,25 @@ describe('text that is pasted from another program', () => {
     expect(lines(true)).toEqual(['*MARTHA*', '*Not* tonight.']);
     expect(lines(false)).toEqual(['MARTHA', 'Not tonight.']);
   });
+  it('reads scenes from an answer to an email, where every line begins with a sign', () => {
+    const scene = ['INT. NIGHT BUS - NIGHT', '', 'Rain on the windows.', '', 'MARTHA', '(without looking up)', 'Is this the last one?', '', 'EXT. DEPOT - DAWN', '', 'The bus stands alone.'];
+    const inShort = (text: string, shown = text.split('\n').map((line): TextRun[] => (line ? [{ text: line }] : []))) => {
+      const { lines, isScript } = pastedText(shown, text, true).read([]);
+      return { isScript, lines: lines.map(({ element, runs }) => `${element}: ${read([runs])[0]}`) };
+    };
+    const plain = inShort(scene.join('\n'));
+    expect(plain.lines.slice(0, 5)).toEqual(['sceneHeading: INT. NIGHT BUS - NIGHT', 'action: Rain on the windows.', 'character: MARTHA', 'parenthetical: (without looking up)', 'dialogue: Is this the last one?']);
+    for (const sign of ['> ', '>', '> > ', '>> ']) expect(inShort(scene.map((line) => `${sign}${line}`.trimEnd()).join('\n')), sign).toEqual(plain);
+    const quoted = scene.map((line) => `> ${line}`.trimEnd());
+    expect(inShort(['On Tuesday Ben wrote:', '', ...quoted].join('\n')).lines.slice(-7)).toEqual(plain.lines.slice(-7));
+    // Bold stays on its word.
+    const shown = quoted.map((line): TextRun[] => (line.includes('last') ? [{ text: '> Is this the ' }, bold('last'), { text: ' one?' }] : [{ text: line }]));
+    expect(inShort(quoted.join('\n'), shown).lines).toContain('dialogue: Is this the *last* one?');
+    // Single lines with it are something else.
+    const fountain = ['EXT. PIER - DAY', '', 'A boat.', '', '> BURN TO WHITE.', '', '> ONE YEAR LATER <', '', 'EXT. PIER - NIGHT', '', 'No boat.'].join('\n');
+    expect(inShort(fountain).lines.filter((line) => line.includes('>'))).toHaveLength(2);
+    expect(inShort('> ONE <\n\n> TWO <\n\n> THREE <').lines.filter((line) => line.includes('>'))).toHaveLength(3);
+  });
   it('never loses a letter', () => {
     const texts = ['a\tb', '\u00a0', 'İi\nx', '👨\u200d👩\n\u200b', 'x\u2028\n\ny\r\nz', '\n', ' '];
     for (const a of texts) for (const b of texts) for (const told of [a + b, b, '']) {

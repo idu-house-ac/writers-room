@@ -11,7 +11,7 @@ import { can, countedAs, EMPTY_TITLE_PAGE, PAGE_RULES, type LiveMessage, type Li
 import { isUntidy, Pen, SCRIPT_FORMAT, ScriptDoc, tidy } from '@writers-room/shared/script';
 import { CommentKeeper } from './anchors';
 import type { Db } from './db';
-import { loadScript, pageCountOf, stateOf, storeScript } from './docs';
+import { loadScript, pageCountOf, stateOf, storeScript, writtenBy, type About } from './docs';
 import { HttpError } from './errors';
 import { correctSnapshot, snapshotSummary, takeSnapshot, withIds, type Reading, type Version } from './snapshots';
 
@@ -391,19 +391,19 @@ export class LiveScripts {
   private async write(room: Room): Promise<void> {
     const { document, script, setup } = room;
     if (room.stored === room.changes) return;
-    let pages: { count: number; setup: PageSetup } | null = null;
+    let about: About | null = null;
     try {
       // Not in between two messages of somebody.
       const quiet = !document.getConnectionsCount() || Date.now() - room.changedAt >= this.opts.debounce / 2;
       if (quiet && isUntidy(script)) document.transact(() => tidy(script), TIDYING);
-      pages = { count: pageCountOf(script.lines, setup), setup };
+      about = { pages: pageCountOf(script.lines, setup), setup, writtenBy: writtenBy(script.titlePage()) };
     } catch (error) {
       // Storing the words is more important than either of these.
       this.opts.log(`Something is wrong with the script of project ${document.name}`, error);
     }
     const count = room.changes;
     try {
-      const there = await storeScript(this.db, document.name, room, stateOf(script), pages, room.editor);
+      const there = await storeScript(this.db, document.name, room, stateOf(script), about, room.editor);
       room.failures = 0;
       if (!there) return this.putAside(room);
       if ('state' in there) {

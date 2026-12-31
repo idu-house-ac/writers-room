@@ -16,6 +16,29 @@ const same = (a: string, b: string) => small(a) === small(b);
 const small = (text: string) => lettersOf(text).replaceAll('\u0130', 'i').toLowerCase();
 const isBlank = (text: string | undefined) => !text?.trim();
 
+const QUOTE = /^[ \t]*>(?:[ \t]?>)*[ \t]?/;
+
+/**
+ * Scenes from an answer to an email, where every line begins with ">". Null when it is something else: in Fountain, single
+ * lines begin with it, and those that are centred end with "<". `old`: which letter of the text a letter of this one was.
+ */
+function unquoted(text: string): { text: string; old: number[] } | null {
+  const lines = plainCharacters(text).split('\n');
+  const filled = lines.flatMap((line, i) => (isBlank(line) ? [] : [i]));
+  const quoted = filled.filter((i) => QUOTE.test(lines[i]!));
+  const between = filled.filter((i) => i >= quoted[0]! && i <= quoted.at(-1)!);
+  if (quoted.length < 3 || quoted.length < between.length * 0.9 || quoted.length < filled.length / 2 || quoted.some((i) => /<\s*$/.test(lines[i]!))) return null;
+  const old: number[] = [];
+  let letter = 0;
+  const rest = lines.map((line) => {
+    const sign = QUOTE.exec(line)?.[0] ?? '';
+    letter += lettersOf(sign).length;
+    for (let i = lettersOf(line.slice(sign.length)).length; i; i--) old.push(letter++);
+    return line.slice(sign.length);
+  });
+  return { text: rest.join('\n'), old };
+}
+
 /**
  * `shown`: its lines with bold, italics and underlines. `text`: the same as plain text, which knows better where lines end and
  * where empty ones are: one paragraph of a web page can have many lines in it. `isLook`: bold belongs to these words, and is
@@ -47,6 +70,11 @@ export function pastedText(shown: readonly (readonly TextRun[])[], text: string,
       ...(rows.length > 1 ? lines.filter((runs) => !isBlank(runsText(runs))) : lines),
       ...(several && isBlank(rows.at(-1)) && isBlank(runsText(shown.at(-1)!)) ? [[]] : []),
     ],
-    read: (names, asked) => readPlainText(isSame ? text : seen.join('\n'), names, { asked, marksOf: isLook ? marksOf : null }),
+    read: (names, asked) => {
+      const all = isSame ? text : seen.join('\n');
+      const answer = unquoted(all);
+      const look = isLook ? marksOf : null;
+      return readPlainText(answer?.text ?? all, names, { asked, marksOf: look && answer ? (letter) => look(answer.old[letter]!) : look });
+    },
   };
 }

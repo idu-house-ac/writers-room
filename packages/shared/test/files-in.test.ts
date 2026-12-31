@@ -137,6 +137,10 @@ describe('any file', () => {
     ['a.txt', 'x'.repeat(SCRIPT_LIMITS.lineChars + 1), 'long line'],
     ['a.txt', 'x\n'.repeat(1_600_000), 'too large'],
     ['a.fdx', ' '.repeat(10 * 1024 * 1024 + 1), 'too large'],
+    // Whoever brings a film as a PDF hears that it is a PDF.
+    ['a.pdf', `%PDF-1.7${' '.repeat(10 * 1024 * 1024)}`, 'pdf'],
+    // Small enough as a file, but every sign in it takes two when it goes to the server.
+    ['a.fdx', `<FinalDraft><Content>${`<Paragraph><Text>${'"'.repeat(15_000)}</Text></Paragraph>`.repeat(600)}</Content></FinalDraft>`, 'too large'],
   ])('%s %j', (name, content, wanted) => expect(why(name, content)).toBe(wanted));
 
   it.each([

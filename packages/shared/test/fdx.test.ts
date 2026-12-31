@@ -37,6 +37,8 @@ describe('the title page', () => {
     ['a title and names', { title: 'Story by the Sea', authors: 'Ann Other' }],
     ['another credit', { title: 'Lighthouse', credit: 'Ein Film von', authors: 'Ann Other', basedOn: 'A true story' }],
     ['no names', { title: 'Lighthouse', basedOn: 'Based on a true story', contact: 'Ann Other' }],
+    ['a title whose last line could be the one above the names', { title: 'Knock at\nthe door' }],
+    ['the same in another language', { title: 'Der Mann,\nden sie rief von' }],
     ['a draft', { title: 'Lighthouse', draft: 'Blue' }],
     ['a draft of two lines', { title: 'Lighthouse', draft: 'Blue\nfor the read-through', date: 'Spring 2026' }],
     ['a day', { title: 'Lighthouse', authors: 'Ann Other', date: '12. März 2026' }],
@@ -61,6 +63,11 @@ describe('the title page', () => {
     ['names one by one', [paragraph('LIGHTHOUSE'), '', paragraph('Written by'), '', paragraph('Ann Other'), '', paragraph('&amp;'), '', paragraph('A. N. Body')], { title: 'LIGHTHOUSE', authors: 'Ann Other\n&\nA. N. Body' }],
   ])('sorts %s', (_: string, paragraphs: string[], wanted: Partial<TitlePage>) => {
     expect(page(...paragraphs).titlePage).toEqual(Object.keys(wanted).length ? { ...EMPTY_TITLE_PAGE, ...wanted } : null);
+  });
+  it('says a line above the names that has no names, unless Final Draft has put it there', () => {
+    const without = (credit: string) => page(paragraph('LIGHTHOUSE'), '', paragraph(credit), '', paragraph('Based on the sea'));
+    expect(without('Teleplay by')).toMatchObject({ titlePage: { title: 'LIGHTHOUSE', credit: '', basedOn: 'Based on the sea' }, left: [{ what: 'titlePage', text: 'Line above the names: Teleplay by' }] });
+    expect(without('Written by').left).toEqual([]);
   });
   it('says which words have no room on ours', () => {
     const { titlePage, left } = page(paragraph('LIGHTHOUSE'), '', ...Array.from({ length: 60 }, (_, i) => paragraph(`Line ${i + 1}, Some Street`, 'Left')));

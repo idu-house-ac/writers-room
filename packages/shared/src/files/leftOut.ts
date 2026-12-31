@@ -27,7 +27,7 @@ const SENTENCE: Record<What, (all: readonly Left[]) => string> = {
   otherKind: (all) => `${of(all.length, 'line is', 'lines are')} of a kind that does not exist here (${some(all.map((one) => ({ ...one, text: one.text.split(':')[0]! })))}). ${all.length === 1 ? 'It looks' : 'They look'} as much as possible like before.`,
   dual: (all) => `${times(all.length)}, two people speak at the same moment, side by side. Here their speeches stand one below the other.`,
   note: (all) => `${of(all.length, 'note was', 'notes were')} left out. Copy ${all.length === 1 ? 'it' : 'them'} from here if you still need ${all.length === 1 ? 'it' : 'them'}.`,
-  section: (all) => `${of(all.length, 'title of a part of the story was', 'titles of parts of the story were')} left out, because ${all.length === 1 ? 'it is' : 'they are'} not printed: ${some(all)}`,
+  section: (all) => `${of(all.length, 'heading of an act or a part was', 'headings of acts and parts were')} left out, because ${all.length === 1 ? 'it is' : 'they are'} not printed: ${some(all)}`,
   synopsis: (all) => `${of(all.length, 'summary of a scene was', 'summaries of scenes were')} left out, because ${all.length === 1 ? 'it is' : 'they are'} not printed.`,
   outline: (all) => `${of(all.length, 'line of the outline was', 'lines of the outline were')} left out, because ${all.length === 1 ? 'it is' : 'they are'} not printed.`,
   boards: () => 'The cards of the Beat Board were left out.',

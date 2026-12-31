@@ -38,11 +38,11 @@ const starts = (bytes: Uint8Array, text: string) => [...text].every((char, i) =>
 const FOUNTAIN = /^(?:Title|Credit|Authors?|Source|Draft date|Contact):|^\.[A-Z][^.]|^@\S.*\n\S|^>.*<$|^={3,}$|^#{1,6} \S|\[\[[^\]]+\]\]|^.*\S #[\w.-]+#$|^!\S|^~\S/m;
 
 function read(name: string, bytes: Uint8Array): ReadScript & Pick<ScriptFromFile, 'kind'> & { guessed: boolean } {
-  if (bytes.length > MOST_BYTES.fdx) throw new UnreadableFile('too large');
-  if (!bytes.some((byte) => byte > 32)) throw new UnreadableFile('empty');
   if (starts(bytes, '%PDF')) throw new UnreadableFile('pdf');
   // Archives, old Office files and rich text.
   if (starts(bytes, 'PK\x03\x04') || starts(bytes, '\xd0\xcf\x11\xe0') || starts(bytes, '{\\rtf')) throw new UnreadableFile('document');
+  if (bytes.length > MOST_BYTES.fdx) throw new UnreadableFile('too large');
+  if (!bytes.some((byte) => byte > 32)) throw new UnreadableFile('empty');
   const { text, guessed } = decodeText(bytes);
   const top = text.slice(0, 200);
   if (/^\s*<(?:!doctype\s+)?html\b/i.test(top)) throw new UnreadableFile('document');
@@ -61,6 +61,8 @@ export function readScriptFile(name: string, bytes: Uint8Array): ScriptFromFile 
   const { guessed, ...script } = read(name, bytes);
   if (script.lines.length > SCRIPT_LIMITS.lines) throw new UnreadableFile('too long');
   if (script.lines.some(({ runs }) => runsText(runs).length > SCRIPT_LIMITS.lineChars)) throw new UnreadableFile('long line');
+  // As it is sent to the server, with room for what else is sent with it.
+  if (new TextEncoder().encode(JSON.stringify(script.lines)).length + script.lines.length * 40 + 50_000 > SCRIPT_LIMITS.bytes) throw new UnreadableFile('too large');
   // Without words there is nothing to bring in, only the frame of a file.
   if (!script.lines.length && !script.titlePage && !script.left.length) throw new UnreadableFile('empty');
   const title = Array.from(oneLine(script.titlePage?.title ?? '') || nameWithout(name)).slice(0, 200).join('');

@@ -3,7 +3,7 @@
 import { parseXml, XmlElement, XmlText } from '@rgrove/parse-xml';
 import type { ElementType } from '../format/elements';
 import { getProfile } from '../format/profiles';
-import { EMPTY_TITLE_PAGE, type TitlePage } from '../format/titlePage';
+import { EMPTY_TITLE_PAGE, TITLE_PAGE_LABELS, type TitlePage } from '../format/titlePage';
 import { MARKS, pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
 import { nameOf, tidy, type FileLine, type Left, type ReadScript, type What } from './script';
 import { draftAndDate, fitTitlePage, isAboutDraft, isDay } from './titlePages';
@@ -225,7 +225,7 @@ function plainText(node: XmlElement | undefined): string {
 const PLACEHOLDERS = new Set(['script title', 'name of first writer', 'based on, if any', 'address', 'phone number', 'draft\ninformation', 'contact\ninformation', 'draft information', 'contact information']);
 const CREDIT = /^((?:(?:original |a |an )?(?:screen|tele)?play|story|script|written|created|adapted|adaptation|book|idea)\b[^:]{0,60}\bby|by)(?:\s*:)?(?:\s+(\S.*))?$/i;
 /** The line above the names, whatever it says and in whichever language: "A film from", "Ein Film von", "Escrito por". */
-const ABOVE_NAMES = /^(?:.{0,55}(?:^|\s)(?:by|from|de|du|par|por|von|da|di|do|av|af|door)|(?:original )?(?:screenplay|teleplay|script|story))\s*:?$/i;
+const ABOVE_NAMES = /^(?:.{0,55}(?:^|\s)(?:by|from|de|du|par|por|von|da|di|do|av|af)|(?:geschreven|verhaal|scenario) door|(?:original )?(?:screenplay|teleplay|script|story))\s*:?$/i;
 const BASED = /^(?:based|inspired|adapted from|from the)\b/i;
 /** Part of an address. */
 const CONTACT = /@|\bwww\.|\d{3}\W{0,3}\d{3}|^\d+\w? \p{L}/u;
@@ -279,6 +279,9 @@ function readTitlePage(root: XmlElement): { titlePage: TitlePage | null; rest: s
     put('contact', lines.filter((line) => !isAboutDraft(line)), '\n\n');
   };
   const scores = groups.map(({ side, lines }, i) => lines.map((line, at) => creditScore(line, side, !i && !at)));
+  // What only looks like it is the line above the names if there is something below it. Otherwise it is a part of the title.
+  const below = (i: number, at: number) => at + 1 < groups[i]!.lines.length || groups.slice(i + 1).some(({ side }) => side === 'center');
+  scores.forEach((group, i) => group.forEach((score, at) => score === 2 && !below(i, at) && (group[at] = 0)));
   const best = Math.max(0, ...scores.flat());
   const creditAt = best ? scores.findIndex((group) => group.includes(best)) : -1;
   let next: 'title' | 'names' | 'rest' = 'title';
@@ -315,7 +318,8 @@ function readTitlePage(root: XmlElement): { titlePage: TitlePage | null; rest: s
     } else if (isDraft(lines)) putDraft(lines);
     else put(page.basedOn ? 'contact' : 'basedOn', lines);
   });
-  // Final Draft has "Written by" on every new title page, also when nobody fills it in.
-  if (!page.authors) page.credit = '';
-  return fitTitlePage(page);
+  if (page.authors) return fitTitlePage(page);
+  // Final Draft has "Written by" on every new title page, also when nobody fills it in. Other words are somebody's own.
+  const { titlePage, rest } = fitTitlePage({ ...page, credit: '' });
+  return { titlePage, rest: /^(?:(?:written )?by)?$/i.test(page.credit) ? rest : [`${TITLE_PAGE_LABELS.credit}: ${page.credit}`, ...rest] };
 }

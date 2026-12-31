@@ -205,6 +205,8 @@ export class Pen {
 
   /** While deeds are taken back: the text that they wrote or erased, by the numbers that it had at first. */
   private taking = new IdSet([]);
+  /** Of that, what they only erased. Who joins a line to one of these letters has seen it, so that has nothing to do with the deeds. */
+  private erasing = new IdSet([]);
 
   /**
    * Whether a line is still switched off, or on, the way a deed left it. Undo can have added to the
@@ -225,7 +227,7 @@ export class Pen {
     const { script } = this;
     for (let id = to; ; ) {
       const [first] = script.copies().first([[id[0], id[1], 1]]);
-      if (first && this.taking.has([first[0], first[1]])) return true;
+      if (first && this.taking.has([first[0], first[1]])) return id !== to || !this.erasing.has([first[0], first[1]]);
       const item = script.item(id);
       if (!item || !isStart(item) || !item.origin) return false;
       id = [item.origin.client, item.origin.clock];
@@ -686,7 +688,10 @@ export class Pen {
   takeBack(deeds: readonly Deed[]): void {
     const { script } = this;
     this.looseLines();
-    this.taking = new IdSet(script.copies().first(deeds.flatMap((deed) => (deed.did === 'write' || deed.did === 'erase' ? deed.ids : []))));
+    const text = (did: 'write' | 'erase') => script.copies().first(deeds.flatMap((deed) => (deed.did === did ? deed.ids : [])));
+    const [written, erased] = [text('write'), text('erase')];
+    this.taking = new IdSet([...written, ...erased]);
+    this.erasing = new IdSet(notIn(erased, new IdSet(written)));
     const shown = new Set(script.layout().segments.filter((segment) => segment.line));
     /** Erased text whose line is not in the script. It can be there again after one of the next deeds. */
     let waiting: Extract<Deed, { did: 'erase' }>[] = [];
@@ -720,7 +725,7 @@ export class Pen {
     }
     this.followJoins(deeds);
     this.countAlong(shown);
-    this.taking = new IdSet([]);
+    this.taking = this.erasing = new IdSet([]);
   }
 
   /**

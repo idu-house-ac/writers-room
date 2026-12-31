@@ -74,7 +74,9 @@ interface Row {
 }
 
 const PREFIX = String.raw`(?:INT\.?\s?\/\s?EXT|EXT\.?\s?\/\s?INT|I\.?\/E|INT|EXT|EST)`;
-const NUMBERED = new RegExp(String.raw`^([A-Z]{0,2}\d{1,4}[A-Z]{0,2})\.?\s+(?=${PREFIX}[. ]|OMIT(?:TED)?\b)`);
+const NUMBER = String.raw`[A-Z]{0,2}\d{1,4}[A-Z]{0,2}`;
+/** A scene number, or those of several omitted scenes, in front of a heading or of "OMITTED". More words can follow there when the number comes once more behind them. */
+const NUMBERED = new RegExp(String.raw`^(${NUMBER}(?:-${NUMBER})?)\.?\s+(?=${PREFIX}[. ]|OMIT(?:TED)?[.:]?(?:\s*\*+)?$|OMIT(?:TED)?\b.*\s\1\.?(?:\s*\*+)?$)`);
 /** In a script with scene numbers: a number in the margin and then capitals, whatever they say. */
 const MARGIN = /^([A-Z]{0,2}\d{1,4}[A-Z]{0,2})\.?\s{2,}(?=[^\p{Ll}]*\p{Lu}[^\p{Ll}]*$)/u;
 const HEADING = new RegExp(String.raw`^${PREFIX}(?:\.\s*|\s+)\S`);
@@ -118,12 +120,16 @@ function rowsOf(text: string, isNew: (letter: number) => boolean): { rows: Row[]
       letters += lettersOf(line).length;
     }
   });
-  const paper = paperOf(lines, { couldBeName: (words) => couldBeName(words) && !NOBODY.test(words), isFixed: (words) => HEADING.test(words.replace(NUMBERED, '')) || isHeading(words) || TRANSITION.test(words), isTransition: (words) => TRANSITION.test(words) });
+  const paper = paperOf(lines, { couldBeName: (words) => couldBeName(words) && !NOBODY.test(words.replace(NUMBERED, '')), isFixed: (words) => HEADING.test(words.replace(NUMBERED, '')) || isHeading(words) || TRANSITION.test(words), isTransition: (words) => TRANSITION.test(words) });
   const numbers = lines.some(({ words }) => NUMBERED.test(words)) ? MARGIN : NUMBERED;
   const inFront = (words: string) => NUMBERED.exec(words) ?? numbers.exec(words);
   /** The same number once more at the end of the line. */
   const atEnd = (words: string, number: string, gap: string) => new RegExp(String.raw`${gap}${number}\.?$`).exec(words)?.[0];
-  const fronts = lines.flatMap(({ words }) => (inFront(words) ? [{ words, number: inFront(words)![1]! }] : []));
+  const isOmitted = (words: string, [front]: RegExpExecArray) => /^OMIT(?:TED)?\b/.test(words.slice(front.length));
+  const fronts = lines.flatMap(({ words }) => {
+    const front = inFront(words);
+    return front && !isOmitted(words, front) ? [{ words, number: front[1]! }] : [];
+  });
   // "12 INT. ROOM 12" where no other scene has its number in both margins: that is the name of the room.
   const gap = fronts.filter(({ words, number }) => atEnd(words, number, String.raw`\s`)).length * 2 < fronts.length ? String.raw`\s{3}` : String.raw`\s+`;
   const rows: Row[] = [];
@@ -142,7 +148,7 @@ function rowsOf(text: string, isNew: (letter: number) => boolean): { rows: Row[]
     if (at.star) out.push({ what: 'revision', text: words });
     const front = inFront(own);
     if (front) own = own.slice(front[0].length);
-    const back = front ? atEnd(own, front[1]!, gap) : HEADING.test(own) ? /\s{3,}[A-Z]?\d{1,4}[A-Z]?\.?$/.exec(own)?.[0] : undefined;
+    const back = front ? atEnd(own, front[1]!, isOmitted(words, front) ? String.raw`\s+` : gap) : HEADING.test(own) ? /\s{3,}[A-Z]?\d{1,4}[A-Z]?\.?$/.exec(own)?.[0] : undefined;
     if (back) own = own.slice(0, -back.length);
     const number = front?.[1] ?? back?.trim().replace('.', '');
     if (number) out.push({ what: 'sceneNumber', text: number });
@@ -283,7 +289,7 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     last.runs = runs;
   };
   /** `open`: how many more rows a parenthetical may take until its bracket has to close. */
-  let [speech, open, speaker, headings, speeches, certain] = [false, 0, '', 0, 0, 0];
+  let [speech, open, speaker, headings, places, speeches, certain] = [false, 0, '', 0, 0, 0, 0];
   rows.forEach((row, i) => {
     const above = rows[i - 1];
     const last = lines[lines.length - 1];
@@ -299,6 +305,7 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     } else if (row.numbered || isHeading(words, asked)) {
       add('sceneHeading', row);
       headings++;
+      if (!/^OMIT/.test(words)) places++;
       speech = false;
     } else if (TRANSITION.test(words)) {
       add('transition', row);
@@ -340,8 +347,8 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   }
 
   const enough =
-    // A heading alone could be a quotation in a letter.
-    (headings > 0 && (headings + speeches > 1 || rows.length < 12)) ||
+    // A heading alone could be a quotation in a letter, and a list of what is new in a revision says OMITTED too.
+    (places > 0 && (headings + speeches > 1 || rows.length < 12)) ||
     // Two speeches, and at least one name that is surely one. A list with titles in capitals has words below them, but hardly any sentences.
     (speeches > 1 && certain > 0 && lines.filter(({ element }, i) => element === 'dialogue' && lines[i + 1]?.element !== 'dialogue').filter(isSentence).length * 2 >= speeches) ||
     // Everybody who speaks is already in this script.

@@ -1416,6 +1416,28 @@ describe('undo', () => {
       }
     });
   });
+  it('leaves two lines joined that a colleague has joined on purpose, after going back to a version', () => {
+    for (const numbers of [[10, 20], [20, 10]] as const) {
+      const room = new Room([L('1', 'Ann ties the boat.'), L('2', 'Fog comes in.')]);
+      const [ann, ben] = [room.join('Ann', numbers[0]), room.join('Ben', numbers[1])];
+      const version = room.script.version();
+      ann.goTo(0, 17, 1, 1);
+      ann.type(', f');
+      room.settle();
+      room.goBack(version);
+      room.settle();
+      ann.clock = ben.clock = 5000;
+      ben.goTo(1, 0);
+      ben.backspace();
+      room.settle();
+      const told: string[] = [];
+      ann.undo.onNothing = (what) => told.push(what);
+      ann.undo.undo(ann.state);
+      room.settle();
+      expect([ann, ben].map((person) => person.lines.map(({ text }) => text))).toEqual([['Ann ties the boat.Fog comes in.'], ['Ann ties the boat.Fog comes in.']]);
+      expect(told).toEqual(['undo']);
+    }
+  });
   it('says whether there was nothing left to take back, or only nothing to show for it', () => {
     const { room, ann, ben } = two(['1', 'one'], ['2', 'two']);
     const told: string[] = [];

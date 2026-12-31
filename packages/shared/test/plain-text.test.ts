@@ -112,6 +112,27 @@ describe('a script that comes as plain text', () => {
       expect(left.map(({ text }) => text)).toEqual(['12', '13', '14', '15']);
     });
   });
+  describe('scenes that were taken out', () => {
+    const read = (...rows: string[]) => readPlainText(rows.join('\n'));
+    const shown = (...rows: string[]) => read(...rows).lines.map(({ element, runs }) => `${element}: ${runsText(runs)}`);
+    it('make no script of a list of what is new', () => {
+      expect(read('What is new:', '', '4 OMITTED', '7 New speech for Martha', '12 OMITTED', '15 Now at night', '16 OMITTED', '', 'Please tell everybody.').isScript).toBe(false);
+      expect(read('1. OMIT THE SECOND KISS', '2. MAKE THE FIGHT SHORTER', '3. OMIT THE DOG').isScript).toBe(false);
+    });
+    it('are not every line that begins with a number and that word', () => {
+      expect(shown('INT. ARCHIVE - DAY', '', '7 OMITTED NAMES', '', 'TOMAS', '3 OMITTED PAGES, and nobody saw it?')).toEqual(['sceneHeading: INT. ARCHIVE - DAY', 'action: 7 OMITTED NAMES', 'character: TOMAS', 'dialogue: 3 OMITTED PAGES, and nobody saw it?']);
+    });
+    it('can say more when the number comes once more behind that', () => {
+      expect(shown('12 INT. SHED - DAY 12', '', 'She waits.', '', '13 OMITTED - MOVED TO 27 13', '', '14 EXT. PIER - DAY 14', '', 'Gulls.')).toEqual(['sceneHeading: INT. SHED - DAY', 'action: She waits.', 'sceneHeading: OMITTED - MOVED TO 27', 'sceneHeading: EXT. PIER - DAY', 'action: Gulls.']);
+    });
+    it('can have their number on one side and the others on both, or be several at once', () => {
+      expect(shown('12 INT. SHED - DAY 12', '', 'She waits.', '', '13 OMITTED', '', '14 OMITTED', '', '15-17 OMITTED 15-17', '', '18 EXT. PIER - DAY 18', '', 'Gulls.')).toEqual(['sceneHeading: INT. SHED - DAY', 'action: She waits.', 'sceneHeading: OMITTED', 'sceneHeading: OMITTED', 'sceneHeading: OMITTED', 'sceneHeading: EXT. PIER - DAY', 'action: Gulls.']);
+    });
+    it('can stand last on a page, above its number', () => {
+      const pages = [2, 3, 4].flatMap((page) => [`${page} INT. SHED - DAY ${page}`, 'She waits for the last boat.', ...Array.from({ length: 12 }, () => ['MARTHA', 'You are late.', 'TOMAS', 'The boat was late.']).flat(), `${page}A OMITTED ${page}A`, `${page}.`]);
+      expect(shown(...pages, '5 EXT. PIER - DAY 5', 'Gulls.').filter((line) => /\d/.test(line))).toEqual([]);
+    });
+  });
   it('knows who speaks in this script', () => {
     expect(readPlainText('MARTHA\nNot tonight.').isScript).toBe(false);
     expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')], left: [], headers: [], numbers: [] });

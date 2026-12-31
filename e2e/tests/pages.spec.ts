@@ -211,3 +211,59 @@ test('End stays in its row, also in the last ones of a page', async ({ playwrigh
   await archive(api, project.id);
   await api.dispose();
 });
+
+test('the caret stays on its page when the last row is short', async ({ playwright, arrive }) => {
+  const api = await connect(playwright, OLIVE);
+  const text = Array.from({ length: 120 }, (_, i) => `Boat number ${i} comes in and ${'nobody '.repeat(i % 5)}waves.`).join(' ');
+  const made = await api.post('/api/projects', { data: { title: 'Short row', formatProfile: 'feature', lines: [{ id: 'one', element: 'sceneHeading', runs: [{ text: 'INT. ROOM - DAY' }] }, { id: 'two', element: 'action', runs: [{ text }] }] } });
+  expect(made.status(), await made.text()).toBe(201);
+  const { project } = (await made.json()) as { project: Project };
+  const olive = await arrive(OLIVE);
+  const { page } = olive;
+  await olive.open(project);
+  await page.evaluate(() => document.fonts.ready);
+  const pageBreak = page.locator('.paper [data-element="action"] .page-break').first();
+  await pageBreak.scrollIntoViewIfNeeded();
+  /** The end of the page: where its last word ends, where the first one of the next page begins, and what is written until then. */
+  const end = await pageBreak.evaluate((element) => {
+    const line = element.closest('[data-element]')!;
+    const all = document.createTreeWalker(line, NodeFilter.SHOW_TEXT, (node) => (node.parentElement!.closest('.ProseMirror-widget') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+    const letters: { letter: string; rect: DOMRect; isBefore: boolean }[] = [];
+    while (all.nextNode()) {
+      const node = all.currentNode as Text;
+      for (let i = 0; i < node.length; i++) {
+        const range = document.createRange();
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        letters.push({ letter: node.data[i]!, rect: [...range.getClientRects()].at(-1)!, isBefore: Boolean(element.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING) });
+      }
+    }
+    const before = letters.filter(({ isBefore }) => isBefore);
+    const middle = ({ top, bottom }: DOMRect) => (top + bottom) / 2;
+    return { words: before.map(({ letter }) => letter).join(''), right: before.at(-2)!.rect.right, last: middle(before.at(-2)!.rect), next: middle(letters[before.length]!.rect), left: line.getBoundingClientRect().left, height: parseFloat(getComputedStyle(line).lineHeight) };
+  });
+  expect(end.words).toMatch(/waves\. $/);
+  const column = end.right + 60;
+  expect(await pageBreak.locator('xpath=ancestor::*[@data-element]').evaluate((line, x) => line.getBoundingClientRect().right > x, column)).toBe(true);
+  /** What stands in front of the caret, by writing something there. */
+  const written = async () => {
+    await page.keyboard.type('#');
+    const line = (await olive.read())[1]!.replace('action: ', '');
+    await page.keyboard.press('Backspace');
+    return line.slice(0, line.indexOf('#'));
+  };
+  const atTheEnd = end.words.trimEnd();
+  await page.mouse.click(column, end.last);
+  expect(await written(), 'a click behind the last word').toBe(atTheEnd);
+  await page.mouse.click(column, end.next);
+  await page.keyboard.press('ArrowUp');
+  expect(await written(), 'up from the next page').toBe(atTheEnd);
+  await page.mouse.click(column, end.last - end.height);
+  await page.keyboard.press('ArrowDown');
+  expect(await written(), 'down from the row above').toBe(atTheEnd);
+  await page.mouse.click(end.left + 1, end.next + end.height);
+  await page.keyboard.press('ArrowUp');
+  expect(await written(), 'up along the beginnings of the rows').toBe(end.words);
+  await archive(api, project.id);
+  await api.dispose();
+});

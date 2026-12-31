@@ -107,6 +107,8 @@ Open a project and type. The editor follows the usual screenwriting flow:
 
 **Cutting and pasting.** Several lines that are selected from beginning to end are cut and pasted as whole lines: a scene keeps its heading, a speech keeps its name, and nothing empty stays behind. What a colleague is still writing in front of the first line or at the end of the last one goes along. Of a single line, only what you have selected goes.
 
+**A script from another program** can be pasted: its headings, names and speeches are recognised, and bold, italics and underlines come along. A message says what was found, and its button gives you the same text as plain lines. When the program is not sure, the text is pasted as plain lines, and the button makes a script of it. Ctrl/Cmd+Shift+V always pastes only the words. Ctrl/Cmd+Z takes the whole back.
+
 **Undo** goes back about a sentence at a time, and the window goes to what it has changed.
 
 **Finding your way**

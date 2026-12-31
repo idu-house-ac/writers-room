@@ -393,6 +393,118 @@ describe('undo', () => {
     expect(ann.script.line('1')!.element).toBe('dialogue');
   });
 
+  it('makes one line of two again after another line break has come and gone in front of it', () => {
+    const [ann, ben] = two(line('1', 'one two three'));
+    const enter = ann.split('1', 8, 'n');
+    ben.get(ann);
+    ben.split('1', 4, 'm');
+    ben.write('m', '');
+    ben.join('1', 'm');
+    expect(sync(ann, ben)).toBe('one  / three');
+    const redo = ann.undo(enter);
+    expect(sync(ann, ben)).toBe('one three');
+    ann.undo(redo);
+    expect(sync(ann, ben)).toBe('one  / three');
+  });
+
+  it.each([false, true])('the same when half of what was pasted in front of it has been taken out (put back before: %s)', (putBack) => {
+    const [ann, ben] = two(line('1', 'one two'));
+    const [left, right] = [0, 4].map((at): Piece => ({ ids: ann.ids('1', at, at + 4), runs: [{ text: 'one two'.slice(at, at + 4) }] }));
+    const pasted = ann.do((pen) =>
+      pen.apply({ above: null, before: ['1'], after: [{ id: '1', element: 'action', pieces: [left!, { runs: [{ text: 'Hall' }] }] }, { id: 'n', element: 'action', pieces: [{ runs: [{ text: 'Bar ' }] }, right!] }] }),
+    );
+    ben.get(ann);
+    if (putBack) ben.undo(ben.write('1', 'one '));
+    ben.split('1', 6, 'm');
+    ben.takeOut('m');
+    expect(sync(ann, ben)).toBe('one Ha / Bar two');
+    ann.undo(pasted);
+    expect(sync(ann, ben)).toBe('one two');
+  });
+
+  it('leaves two lines joined when what was typed over them was split', () => {
+    const ann = write(line('1', 'one '), line('2', 'two'));
+    ann.join('1', '2');
+    const step = [ann.write('1', 'xy'), ann.split('1', 1, 'n')].flat();
+    expect(ann.text).toBe('x / y');
+    const redo = ann.undo(step);
+    expect(ann.text).toBe('one two');
+    ann.undo(redo);
+    expect(ann.text).toBe('x / y');
+  });
+
+  it('leaves a line joined to a letter that comes back in another place than the one it is stored in', () => {
+    const ann = write(line('1', 'top'), line('2', 'one two'));
+    ann.join('1', '2');
+    const [left, right] = ([[0, 2], [5, 10]] as const).map(([from, to]): Piece => ({ ids: ann.ids('1', from, to), runs: [{ text: 'topone two'.slice(from, to) }] }));
+    const typed = (text: string): Piece => ({ runs: [{ text }] });
+    const pasted = ann.do((pen) => pen.apply({ above: null, before: ['1'], after: [{ id: '1', element: 'action', pieces: [left!, typed('A')] }, { id: 'n', element: 'action', pieces: [typed('B'), right!] }] }));
+    const rest: Piece = { ids: ann.ids('n', 2), runs: [{ text: ' two' }] };
+    const again = ann.do((pen) => pen.apply({ above: null, before: ['1', 'n'], after: [{ id: '1', element: 'action', pieces: [typed('xy')] }, { id: 'n', element: 'action', pieces: [typed('z'), rest] }] }));
+    const step = [pasted, again, ann.split('1', 1, 'm')].flat();
+    expect(ann.text).toBe('x / y / z two');
+    const redo = ann.undo(step);
+    expect(ann.text).toBe('topone two');
+    ann.undo(redo);
+    expect(ann.text).toBe('x / y / z two');
+  });
+
+  it('brings nothing back that the same step had written and erased, also when a line break has come and gone in front of it', () => {
+    const ann = write(line('1', 'one two'));
+    const step = [ann.write('1', 'one 1two'), ann.write('1', 'xy'), ann.split('1', 1, 'n')].flat();
+    expect(ann.text).toBe('x / y');
+    const redo = ann.undo(step);
+    expect(ann.text).toBe('one two');
+    ann.undo(redo);
+    expect(ann.text).toBe('x / y');
+  });
+
+  it('puts words back in their order when they come back one after the other, and a line break has come and gone in front of them', () => {
+    const ann = write(line('1', 'one two'));
+    const over = ann.write('1', '12two');
+    const again = [ann.write('1', '1345'), ann.split('1', 2, 'n')].flat();
+    expect(ann.text).toBe('13 / 45');
+    ann.undo(again);
+    expect(ann.text).toBe('12two');
+    ann.undo(over);
+    expect(ann.text).toBe('one two');
+  });
+
+  it('makes one line of two again when somebody has taken out what was pasted between them', () => {
+    const [ann, ben] = two(line('1', 'one two'));
+    const [left, right] = [0, 4].map((at): Piece => ({ ids: ann.ids('1', at, at + 4), runs: [{ text: 'one two'.slice(at, at + 4) }] }));
+    const typed = (text: string): Piece => ({ runs: [{ text }] });
+    const pasted = ann.do((pen) =>
+      pen.apply({ above: null, before: ['1'], after: [{ id: '1', element: 'action', pieces: [left!, typed('A')] }, { id: 'm', element: 'action', pieces: [typed('B')] }, { id: 'n', element: 'action', pieces: [typed('C'), right!] }] }),
+    );
+    ben.get(ann);
+    const out = ben.takeOut('m');
+    expect(sync(ann, ben)).toBe('one A / Ctwo');
+    const redo = ann.undo(pasted);
+    expect(sync(ann, ben)).toBe('one two');
+    ann.undo(redo);
+    expect(sync(ann, ben)).toBe('one A / Ctwo');
+    ben.undo(out);
+    expect(sync(ann, ben)).toBe('one A / B / Ctwo');
+  });
+
+  it('comes to an end when a line of a paste was moved in front of the first one, joined to it and emptied', () => {
+    const [ann, ben] = two(line('1', 'one two'));
+    const [left, right] = [0, 4].map((at): Piece => ({ ids: ann.ids('1', at, at + 4), runs: [{ text: 'one two'.slice(at, at + 4) }] }));
+    const typed = (text: string): Piece => ({ runs: [{ text }] });
+    const pasted = ann.do((pen) =>
+      pen.apply({ above: null, before: ['1'], after: [{ id: '1', element: 'action', pieces: [left!, typed('A')] }, { id: 'm', element: 'action', pieces: [typed('B')] }, { id: 'n', element: 'action', pieces: [typed('C'), right!] }] }),
+    );
+    ben.get(ann);
+    ben.do((pen) => pen.move(['m'], null));
+    ben.join('m', '1');
+    expect(sync(ann, ben)).toBe('Bone A / Ctwo');
+    ben.write('m', 'BA');
+    sync(ann, ben);
+    ann.undo(pasted);
+    expect(sync(ann, ben)).toBe('two');
+  });
+
   it('puts lines that were moved from different places back where each of them was', () => {
     const ann = write(...[1, 2, 3, 4, 5, 6].map((n) => line(`${n}`, `${n}`)));
     const deeds = ann.do((pen) => pen.move(['2', '5'], '6'));

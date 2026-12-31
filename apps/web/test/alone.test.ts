@@ -49,6 +49,15 @@ const FOUND: [what: string, ...steps: Step[]][] = [
   ['a joined line cut into, and that pasted over the rest of it', ['erase', 3, 1, 5, 0], ['cut', 1, 4, 3, 2], ['pasteOver', 0, 2, 1, 6]],
   ['the whole script cut, and pasted behind a new word', ['cut', 0, 0, 6, 3], ['type', 0, 0, '<1>'], ['paste', 0, 3]],
   ['the same with an empty line in it, and pasted where the word was', ['cut', 2, 0, 2, 3], ['cut', 0, 0, 6, 3], ['type', 0, 0, '<1>'], ['erase', 0, 0, 0, 3], ['paste', 0, 0]],
+  ['pasted in the middle of a line, and into that again, so that a line break comes and goes there', ['cut', 0, 0, 1, 11], ['pasteOver', 0, 0, 1, 2], ['redo'], ['paste', 2, 3], ['enter', 0, 4], ['cut', 4, 3, 5, 0], ['pasteOver', 3, 2, 4, 0], ['+paste', 3, 5]],
+  ['the same in fewer steps', ['copy', 0, 0, 1, 3], ['paste', 3, 5], ['over', 3, 4, 3, 9, 'xy'], ['+paste', 3, 5]],
+  ['pasted into what was typed over something, and into that again', ['copy', 0, 0, 1, 3], ['over', 3, 4, 3, 6, 'xy'], ['+paste', 3, 5], ['paste', 4, 1]],
+  ['two lines pasted over a letter that Undo has put back', ['cut', 6, 1, 6, 3], ['undo'], ['cut', 1, 0, 2, 3], ['pasteOver', 4, 1, 4, 2]],
+  ['joined lines typed over, and pasted into that', ['copy', 0, 0, 1, 3], ['erase', 1, 11, 2, 0], ['over', 1, 0, 1, 14, 'xy'], ['+paste', 1, 1]],
+  ['typed over, over a part of that and what comes behind it, and pasted into that', ['copy', 0, 0, 1, 3], ['over', 1, 0, 1, 3, 'xy'], ['over', 1, 1, 1, 10, 'xy'], ['+paste', 1, 2]],
+  ['joined lines pasted over in the middle, all of that pasted over, and pasted into that', ['copy', 0, 0, 1, 3], ['erase', 0, 4, 1, 0], ['pasteOver', 0, 3, 0, 6], ['pasteOver', 0, 0, 1, 4], ['+paste', 0, 1]],
+  ['typed, pasted over that, and pasted into that, all in one step', ['copy', 0, 0, 1, 3], ['type', 1, 1, '1'], ['+pasteOver', 1, 0, 1, 12], ['+paste', 2, 2]],
+  ['pasted, pasted over a part of it, and pasted into that, all in one step', ['copy', 0, 0, 1, 3], ['paste', 1, 3], ['+pasteOver', 1, 4, 2, 0], ['+paste', 1, 5]],
 ];
 
 it.each(FOUND)('%s', (_what, ...steps) => {

@@ -222,6 +222,37 @@ test('the question before going back says that the title page comes back as well
   await olive.shows('with a single sock.');
 });
 
+test('going back from the window of a version works with the keyboard alone, and saying no changes nothing', async ({ script }) => {
+  const { page, olive } = await script();
+  const answers = [false, false, true];
+  page.on('dialog', (dialog) => void (answers.shift() ? dialog.accept() : dialog.dismiss()));
+  const restore = draft(page).getByRole('button', { name: 'Restore' });
+  await restore.press('Enter');
+  await expect.poll(() => answers.length).toBe(2);
+  await expect(restore).toBeFocused();
+  await expect(restore).toHaveAttribute('aria-disabled', 'false');
+
+  await draft(page).getByRole('button', { name: 'Preview' }).press('Enter');
+  const inWindow = page.getByRole('dialog').getByRole('button', { name: 'Restore this version' });
+  await inWindow.press('Enter');
+  await expect.poll(() => answers.length).toBe(1);
+  await expect(inWindow).toBeFocused();
+  await olive.shows('with a wet sock.');
+
+  // When it does not work, the keyboard is back where the window was opened.
+  await page.route('**/restore?*', (route) => route.fulfill({ status: 500, json: { error: 'Something went wrong.' } }), { times: 1 });
+  await inWindow.press('Enter');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.history-panel .error')).toBeVisible();
+  await expect(draft(page).getByRole('button', { name: 'Preview' })).toBeFocused();
+
+  answers.push(true);
+  await page.keyboard.press('Enter');
+  await inWindow.press('Enter');
+  await olive.shows('with a single sock.');
+  await expect(page.locator('.toast')).toBeFocused();
+});
+
 test('on a phone, a version can be read without moving it sideways', async ({ script }) => {
   const { page } = await script();
   await page.setViewportSize({ width: 390, height: 780 });

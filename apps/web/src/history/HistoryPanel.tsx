@@ -156,10 +156,19 @@ function Panel(props: Props) {
     run(async () => {
       const version = whole ?? (await fetchDetail(s.id));
       if (!confirm(goBackQuestion(version, script.script.titlePage()))) return;
-      setDialog(null);
+      // The window gives the keyboard back to the button that it came from.
+      flushSync(() => setDialog(null));
+      const { activeElement } = document;
+      // Whoever came with the keyboard lets go of the button, so that the message with "Take that back" gets it.
       if (byMouse) editor?.view.focus();
+      else if (activeElement instanceof HTMLElement) activeElement.blur();
       script.binding.letGo();
-      await goBackTo(project.id, s.id);
+      try {
+        await goBackTo(project.id, s.id);
+      } catch (err) {
+        focusAgain(activeElement);
+        throw err;
+      }
       await load();
     });
 

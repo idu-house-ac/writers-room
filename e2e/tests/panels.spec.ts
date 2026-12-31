@@ -192,7 +192,7 @@ test.describe('History', () => {
       else await keyboard.press(end);
       await expect(begin, end).toBeFocused();
     }
-    await expect(historyOf(olive).locator('.version', { hasText: 'Another' })).toHaveCount(2);
+    await expect(historyOf(olive).getByRole('group', { name: /^Another \(/ })).toHaveCount(2);
 
     // Nobody is called back who has gone on already, and nothing is lost when it did not work.
     await page.route('**/snapshots?brief=1', async (route) => {

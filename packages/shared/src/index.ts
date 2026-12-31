@@ -24,8 +24,8 @@ export const ROLE_LABELS: Record<Role, string> = {
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   owner: 'Can write, invite people, change their roles and archive the project.',
   writer: 'Can write and comment, name drafts and go back to earlier versions.',
-  commenter: 'Can read the script and its earlier versions, and comment. Cannot write.',
-  reader: 'Can read the script and its comments, nothing else.',
+  commenter: 'Can read the script and its earlier versions, comment, and download the script. Cannot write.',
+  reader: 'Can read the script and its comments, and download the script.',
 };
 
 // Every row of the "Who can do what" table in BRIEF.md.

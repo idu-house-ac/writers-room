@@ -185,6 +185,14 @@ describe('downloading a script', () => {
     expect(whole.headers['content-disposition']).toBe(`attachment; filename="N_chte im B_ro - Second draft.pdf"; filename*=UTF-8''N%C3%A4chte%20im%20B%C3%BCro%20-%20Second%20draft.pdf`);
   });
 
+  it('gives the other kinds of files under the same name', async () => {
+    for (const kind of ['fdx', 'fountain', 'txt']) {
+      const res = await get(`format=${kind}&titlePage=1`);
+      expect([res.statusCode, res.headers['cache-control'], res.headers['content-disposition']], kind).toEqual([200, 'no-store', expect.stringContaining(`N%C3%A4chte%20im%20B%C3%BCro%20-%20Second%20draft.${kind}`)]);
+      expect(res.body, kind).toContain('The rain has stopped.');
+    }
+  });
+
   it('gives a version to those who may see the history, and none of another project', async () => {
     const [writer, reader, stranger] = [await makeUser(ctx, 'writer@example.com'), await makeUser(ctx, 'reader2@example.com', 'Rae', 'guest'), await makeUser(ctx, 'stranger@example.com')];
     await addMember(ctx, project.id, writer.id, 'writer');
@@ -197,7 +205,7 @@ describe('downloading a script', () => {
     const version = await versionOf(project.id);
     const res = await get(`format=pdf&version=${version}`, writer);
     expect([res.statusCode, res.headers['content-disposition']]).toEqual([200, expect.stringContaining('"Night Office - First draft.pdf"')]);
-    expect((await get(`format=pdf&version=${version}`, reader)).statusCode).toBe(403);
+    for (const kind of ['pdf', 'txt']) expect((await get(`format=${kind}&version=${version}`, reader)).statusCode, kind).toBe(403);
     expect((await get('format=pdf', stranger)).statusCode).toBe(404);
 
     const other = (await ctx.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie: stranger.cookie }, payload: { title: 'Other', formatProfile: 'feature' } })).json().project as ProjectDetail;

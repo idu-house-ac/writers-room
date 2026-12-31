@@ -1,14 +1,24 @@
-// A script as a file. Every member may take one along, and versions go to those who may see the history.
+// A script as a file. Every member may take one along, and versions go to those who may see the history. Whoever has the
+// script open gets all but the PDF without the server; these are for the list of projects and for versions.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { FILE_KINDS, fileName, MOST_WATERMARK, type FileKind, type ScriptFile } from '@writers-room/shared';
+import { FILE_KINDS, fileName, MOST_WATERMARK, runsText, type FileKind, type ScriptFile } from '@writers-room/shared';
 import type { AppContext } from '../app';
-import { HttpError, notFound, parseBody } from '../errors';
+import { notFound, parseBody } from '../errors';
 import { isId } from '../live';
 import { makePdf } from '../pdf';
 import { requireAction } from '../permissions';
 import { requireUser } from '../plugins/auth';
 import { getSnapshot } from '../snapshots';
+
+/** Until `toFdx`, `toFountain` and `toText` of the shared package are there: only the words, one line below the other. */
+const placeholder = ({ lines }: ScriptFile): string => `${lines.map(({ runs }) => runsText(runs)).join('\n')}\n`;
+
+const MAKERS: Record<Exclude<FileKind, 'pdf'>, { type: string; make: (script: ScriptFile) => string }> = {
+  fdx: { type: 'application/octet-stream', make: placeholder },
+  fountain: { type: 'application/octet-stream', make: placeholder },
+  txt: { type: 'text/plain; charset=utf-8', make: placeholder },
+};
 
 const yes = z
   .enum(['0', '1'])
@@ -40,8 +50,9 @@ export function named(kind: 'attachment' | 'inline', name: string): string {
   return `${kind}; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (sign) => `%${sign.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
-export const sendPdf = (reply: FastifyReply, pdf: Buffer, disposition: string) =>
-  reply.header('content-type', 'application/pdf').header('content-disposition', disposition).header('cache-control', 'no-store').send(pdf);
+const sendFile = (reply: FastifyReply, type: string, file: Buffer | string, disposition: string) =>
+  reply.header('content-type', type).header('content-disposition', disposition).header('cache-control', 'no-store').send(file);
+export const sendPdf = (reply: FastifyReply, pdf: Buffer, disposition: string) => sendFile(reply, 'application/pdf', pdf, disposition);
 
 export async function exportRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get<{ Params: { id: string } }>('/projects/:id/export', { exposeHeadRoute: false }, async (request, reply) => {
@@ -65,7 +76,11 @@ export async function exportRoutes(app: FastifyInstance, ctx: AppContext) {
     const day = new Date().toISOString().slice(0, 10);
     const nameOf = (script: ScriptFile, kind: FileKind, versionName: string | null) => named('attachment', fileName(script, kind, day, versionName));
 
-    if (format !== 'pdf') throw new HttpError(501, 'not_yet', 'This kind of file cannot be made yet.');
+    if (format !== 'pdf') {
+      const { script, versionName } = await read();
+      const { type, make } = MAKERS[format];
+      return sendFile(reply, type, make(script), nameOf(script, format, versionName));
+    }
     const { pdf, name } = await ctx.press.run('member', goneSignal(request, reply), async () => {
       const { script, versionName } = await read();
       return { pdf: await makePdf(script, { sceneNumbers, watermark }), name: nameOf(script, 'pdf', versionName) };

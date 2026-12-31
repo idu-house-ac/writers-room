@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { ScriptDoc } from '../src/script/index';
-import { EMPTY_TITLE_PAGE, getProfile, isEmptyTitlePage, linesPerPage, TITLE_PAGE_FIELDS, TITLE_PAGE_LIMITS, titlePageLines, titlePageOf, titlePageText, type TitlePage } from '../src/index';
+import { EMPTY_TITLE_PAGE, getProfile, isEmptyTitlePage, linesPerPage, TITLE_PAGE_FIELDS, TITLE_PAGE_LIMITS, titlePageLines, titlePageOf, titlePageRoom, titlePageText, type TitlePage } from '../src/index';
 
 const profile = getProfile({ formatProfile: 'feature' });
 const page = (fields: Partial<TitlePage>): TitlePage => ({ ...EMPTY_TITLE_PAGE, ...fields });
@@ -59,6 +59,16 @@ describe('title page', () => {
         }
       }
     }
+  });
+
+  it('has room in a field for as much as fits beside what is there already', () => {
+    expect(titlePageRoom('title', 'x'.repeat(198), 'abc')).toBe('ab');
+    expect(titlePageRoom('title', 'x'.repeat(200), 'abc')).toBe('');
+    expect(titlePageRoom('title', 'x'.repeat(199), '😀')).toBe('');
+    expect(titlePageRoom('title', 'one\ntwo', 'a\nb\nc')).toBe('a\nb');
+    expect(titlePageRoom('title', 'one\ntwo\nthree', '\n')).toBe('');
+    // More lines than there may be can only come from two people at the same time. Letters still go in.
+    expect(titlePageRoom('credit', 'one\ntwo', 'a')).toBe('a');
   });
 
   it('cleans what it is given', () => {

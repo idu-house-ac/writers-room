@@ -81,7 +81,7 @@ export function inviteAnswer(mail: MailResult, email: string, account: InviteSum
 /** What somebody can do who may not write, and whom to ask. */
 export function roleLine(role: Role, owners: readonly string[]): string | null {
   if (can(role, 'edit')) return null;
-  const what = can(role, 'comment') ? 'you can read the script and comment on it.' : 'you can read the script and its comments.';
+  const what = can(role, 'comment') ? 'you can read the script, comment on it, and download it.' : 'you can read the script and its comments, and download it.';
   return `You are ${aRole(role)}: ${what}${owners.length ? ` ${listOf(owners, true)} can change that.` : ''}`;
 }
 

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { countedAs, FORMAT_PROFILES, HEADING_SPACES, onTeam, ROLES, type FormatProfileId, type HeadingSpace, type MemberSummary, type PageSetup, type ProjectDetail, type ProjectSummary, type Role, USUAL_HEADING_SPACE, type UserSummary } from '@writers-room/shared';
+import { countedAs, FORMAT_PROFILES, HEADING_SPACES, onTeam, ROLES, runsText, SCRIPT_LIMITS, type FormatProfileId, type HeadingSpace, type MemberSummary, type PageSetup, type ProjectDetail, type ProjectSummary, type Role, USUAL_HEADING_SPACE, type UserSummary } from '@writers-room/shared';
 import type { AppContext } from '../app';
 import type { Config } from '../config';
 import { withTransaction, type Queryable } from '../db';
@@ -26,9 +26,14 @@ const newProjectSchema = z.object({
   title: titleSchema,
   formatProfile: z.enum(FORMAT_PROFILES),
   headingSpace: headingSpaceSchema.default(USUAL_HEADING_SPACE),
+  /** `file`: they were in a file that somebody has brought. Without it, a page saves a script that nobody else has any more. */
+  from: z.literal('file').optional(),
   lines: linesSchema.optional(),
   titlePage: titlePageSchema.nullish(),
 });
+
+/** So many scripts a guest can save on one day. Each of them lands with an administrator. */
+const SAVES_A_DAY = 10;
 
 const teamOnly = (message: string) => new HttpError(403, 'team_only', message);
 const NO_NEW_ONES = 'New projects are started by the team. Ask whoever invited you, if you need one.';
@@ -112,7 +117,12 @@ function createProject(ctx: AppContext, user: UserRow, project: { title: string 
   return withTransaction(ctx.db, async (tx) => {
     await holdPeople(tx, 'steady');
     const allowed = await isOnTeam(tx, user.id);
-    if (!allowed && !saving) throw teamOnly(NO_NEW_ONES);
+    if (!allowed) {
+      if (!saving) throw teamOnly(NO_NEW_ONES);
+      await tx.query(`select pg_advisory_xact_lock(hashtext('writers-room: saves of ' || $1))`, [user.id]);
+      const { rowCount } = await tx.query(`select from projects where created_by = $1 and created_at > now() - interval '1 day'`, [user.id]);
+      if (rowCount! >= SAVES_A_DAY) throw new HttpError(429, 'too_many_saves', `You have saved ${SAVES_A_DAY} scripts since yesterday, and that is the most in one day. Keep this page open, and ask an administrator of Writers Room.`);
+    }
     const { rows: admins } = allowed ? { rows: [user] } : await tx.query<UserRow>(`select ${userColumns()} from users where ${OPEN_ADMIN} order by created_at limit 1`);
     const owner = admins[0];
     if (!owner) throw new HttpError(503, 'no_admin', 'There is no administrator to look after this project. Keep this page open, and ask whoever runs the server.');
@@ -161,12 +171,14 @@ export async function projectRoutes(app: FastifyInstance, ctx: AppContext) {
     return { projects: rows.map((row) => toSummary(row, ctx.config)) };
   });
 
-  // With a script that somebody still has in their browser and a backup that was put back does not have.
+  // Empty, with a script from a file, or with one that somebody still has in their browser and a backup that was put back does not have.
   app.post('/projects', LARGE, async (request, reply) => {
     const user = requireUser(request);
-    const { lines, titlePage, ...project } = parseBody(newProjectSchema, request.body);
+    const { from, lines, titlePage, ...project } = parseBody(newProjectSchema, request.body);
+    // The page has looked at this before it showed what is in the file.
+    if (from && lines && (lines.length > SCRIPT_LIMITS.lines || lines.some(({ runs }) => runsText(runs).length > SCRIPT_LIMITS.lineChars))) throw badRequest('This file is longer than a script can be here. Divide it, and bring in the parts one after the other.');
     reply.code(201);
-    return { project: await createProject(ctx, user, project, { lines: lines ?? [], titlePage: titlePage ?? null }, lines !== undefined) };
+    return { project: await createProject(ctx, user, project, { lines: lines ?? [], titlePage: titlePage ?? null }, !from && lines !== undefined) };
   });
 
   app.get<IdParams>('/projects/:id', async (request) => {

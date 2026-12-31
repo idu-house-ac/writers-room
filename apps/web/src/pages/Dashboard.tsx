@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { FORMAT_LABELS, FORMAT_PROFILES, onTeam, type FormatProfileId, type PeopleList, type ProjectSummary, type UserSummary } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth, useSignInEnds } from '../auth';
@@ -15,6 +15,7 @@ import { lostScripts } from '../components/LostScript';
 import { LastBackup, ServerProblems, useServerStatus } from '../components/ServerNotes';
 import { TopBar } from '../components/TopBar';
 import { DownloadDialog } from '../files/DownloadDialog';
+import { useFileDrop } from '../files/useFileDrop';
 import { keptScripts, type KeptScript } from '../editor/browserCopy';
 import { focusAgain, inView } from '../lib/focus';
 
@@ -119,7 +120,9 @@ export function DashboardPage() {
   /** The same for whoever has waited for an answer meanwhile. */
   const withArchived = useRef(showArchived);
   withArchived.current = showArchived;
-  const [creating, setCreating] = useState(false);
+  /** The window for a new project, and the files that were dropped on this page. */
+  const [creating, setCreating] = useState<{ start: 'empty' | 'file'; dropped: File[] | null } | null>(null);
+  const navigate = useNavigate();
   /** The project that somebody is sharing, downloading, leaving or archiving, or is not in any more, as it turned out. */
   const [doing, setDoing] = useState<{ what: 'share' | 'rename' | 'download' | 'leave' | 'archive' | 'gone'; project: ProjectSummary } | null>(null);
   const [presence, setPresence] = useState<Record<string, UserSummary[]>>({});
@@ -215,6 +218,14 @@ export function DashboardPage() {
     void load(true);
   }
 
+  function create(start: 'empty' | 'file', dropped: File[] | null = null) {
+    setError(null);
+    setDone(null);
+    setCreating({ start, dropped });
+  }
+  // Only the team starts projects. Where another window is open, a file is not meant for this page.
+  const over = useFileDrop(team && !doing ? (files) => create('file', files) : null);
+
   function begin(what: 'share' | 'rename' | 'download' | 'leave' | 'archive', project: ProjectSummary) {
     setError(null);
     setDone(null);
@@ -270,14 +281,10 @@ export function DashboardPage() {
           </div>
           {team ? (
             <div className="row">
-              <button className="btn" disabled title="Importing Fountain and Final Draft files is not ready yet">
-                Import
+              <button className="btn" onClick={() => create('file')}>
+                Import a script
               </button>
-              <button className="btn btn-primary" onClick={() => {
-                  setError(null);
-                  setDone(null);
-                  setCreating(true);
-                }}>
+              <button className="btn btn-primary" onClick={() => create('empty')}>
                 New project
               </button>
             </div>
@@ -401,13 +408,17 @@ export function DashboardPage() {
 
       {creating && (
         <NewProjectDialog
-          onClose={() => setCreating(false)}
-          onCreated={(p) => {
-            setCreating(false);
+          {...creating}
+          over={over}
+          onClose={() => setCreating(null)}
+          onCreated={(p, open) => {
+            if (open) return void navigate(`/projects/${p.id}`);
+            setCreating(null);
             showOne(p);
           }}
         />
       )}
+      {over && !creating && <p className="drop-here">Drop the file here, and see what is in it</p>}
     </>
   );
 }

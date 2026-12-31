@@ -2,7 +2,7 @@
 // comes from a PDF, a word processor, an e-mail or another writing program.
 import type { FormatProfile } from '../format/elements';
 import type { TitlePage } from '../format/titlePage';
-import { wrapText } from '../format/wrap';
+import { cellsOf, wrapText } from '../format/wrap';
 import { pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
 import { lettersOf, plainSigns } from './clean';
 import { plainCharacters, shownRuns, TAB, tidyLines, tidyValue, type FileLine } from './script';
@@ -24,7 +24,8 @@ export function writePlainText(script: { lines: readonly FileLine[]; titlePage: 
   const margin = options.sceneNumbers ? 6 : 0;
   const put = (text: string, at: number, across: number, align: string) => {
     for (const { text: line } of wrapText(text, across)) {
-      const free = align === 'right' ? across - line.length : align === 'center' ? Math.floor((across - line.length) / 2) : 0;
+      const room = across - cellsOf(line);
+      const free = align === 'right' ? room : align === 'center' ? Math.floor(room / 2) : 0;
       out.push(line ? ' '.repeat(Math.max(0, margin + at + free)) + line : '');
     }
   };
@@ -34,7 +35,7 @@ export function writePlainText(script: { lines: readonly FileLine[]; titlePage: 
       const value = tidyValue(titles[field]);
       if (!value) continue;
       if (out.length) out.push('');
-      for (const line of value.split('\n')) put(field === 'title' ? line.toUpperCase() : line, 0, width, field === 'draft' || field === 'contact' ? 'left' : 'center');
+      for (const line of value.split('\n')) put(line, 0, width, field === 'draft' || field === 'date' || field === 'contact' ? 'left' : 'center');
     }
     if (out.length) out.push('', '');
   }

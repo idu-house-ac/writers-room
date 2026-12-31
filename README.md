@@ -122,6 +122,13 @@ Open a project and type. The editor follows the usual screenwriting flow:
 
 **Reading links** let somebody read a script without an account. An Owner makes them under **Share**, one for each person: for the script as it is right now, for a draft from History, or always for the newest text. The list says when a link was opened, and Stop ends it at once. A link that has a name across every page shows it to whoever reads. Without the buttons for downloading and printing nobody is offered a file; that is a wish and no lock, because whoever can read a text can also copy it.
 
+**Bringing in a script as a file**
+
+- **Import a script** on the Projects page takes a Final Draft (.fdx), Fountain (.fountain) or text (.txt) file. You can also drop one anywhere on that page, or choose it under **New project**. It becomes a new project; a script that is already here is never changed by it. Starting projects is for the team.
+- Before that you see how many pages, scenes and characters there are, the first page as it will look, and **what was not taken over**, with the words and where they stood. Notes are such a thing: **Copy all of this** puts them on the clipboard. Your file stays as it is.
+- A PDF cannot be read. Save the script as Final Draft or Fountain in the program in which it was written.
+- The Final Draft and Fountain files that **Download…** makes can be brought back in the same way.
+
 **Finding your way**
 
 - Page view shows the pages as they are printed. Draft view hides the page breaks.

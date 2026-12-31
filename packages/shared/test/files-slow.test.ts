@@ -12,7 +12,7 @@ const SIGNS = [
   '*', '_', '*a ', '_a ', '_*a', '**a ', '/*', '[[', '[[a]]', '/**/', '~a\n', '> a <\n', '#1#', '#1# ', '(', '()', '(a', '\\', '\\*', ' ', ' \n', '\n', '\t', 'ANNA\nHi.\n\n', 'ANNA ^\nHi.\n\n', 'a: ', 'Title: ', 'TO:', '<', '>', '=', '.', '!', '@', 'A', 'İ',
 ];
 const FOUNTAIN = SIGNS.flatMap((one) => [many(one), `a${many(one)}a`, `INT. A${many(one)}a`, `ANNA\n${many(one)}`, `${many(one)}\n\n]]*/`, `Title: ${many(one)}\n\nx`]);
-const TEXT = [' ', '\n', 'A', 'ANNA\n', 'ANNA\n(a\n', '1  ', 'INT. ', '\f a 1\n', '* ', '(', '-\n', 'a-\n', '(MORE)\nANNA\n', 'INT. A - B\n'].flatMap((one) => [many(one), `a${many(one)}a`, `INT. A - B\n\nANNA\n${many(one)}`]);
+const TEXT = [' ', '\n', 'A', 'ANNA\n', 'ANNA\n(a\n', '1  ', 'INT. ', '\f a 1\n', '* ', '(', '-\n', 'a-\n', '(MORE)\nANNA\n', 'INT. A - B\n', '1\n', '1.\n\n', '1\n2\n3\n', 'a 1\n', 'A 1\n', '1 1\n', '(a)\n1\n', 'a   1\n', '\f1\na\n'].flatMap((one) => [many(one), `a${many(one)}a`, `INT. A - B\n\nANNA\n${many(one)}`]);
 const XML = ['<a/>', '<a>', '&amp;', '&a;', '&#1;', ' ', ']', '<!--', '<Paragraph/>', '<Paragraph><Text>a</Text></Paragraph>', '<Paragraph><DualDialogue>'].map((one) => `<FinalDraft><Content>${many(one)}</Content></FinalDraft>`);
 
 const slowest = (files: readonly string[], work: (file: string) => void) => {

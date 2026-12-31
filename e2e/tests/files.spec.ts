@@ -94,6 +94,18 @@ const drop = (page: Page, where: string, ...files: { name: string; text: string 
     return ['dragover', 'drop'].map((type) => !target.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true })));
   }, files);
 
+test('a text file keeps names with numbers, and says which lines it took for page numbers', async ({ arrive }) => {
+  const olive = await arrive(OLIVE);
+  const { page } = olive;
+  const text = ['INT. BANK - DAY', '', 'COP 1', 'How many?', '', 'COP 2', '42.', '', 'COP 1', 'And you said', '(MORE)', '', '\fTHE KEEPER 3/4/26     2.', '', "COP 1 (CONT'D)", 'nothing?'].join('\n');
+  await choose(olive, file('bank.txt', text));
+  await expect(start(page).getByText('1 page · 1 scene · 2 characters')).toBeVisible();
+  await expect(start(page).locator('.sheet').first()).toContainText('And you said nothing?');
+  await expect(start(page).locator('.sheet').first()).toContainText('42.');
+  await expect(missing(page)).toContainText('3 lines that look like page numbers, headers of pages or (MORE) were left out: THE KEEPER 3/4/26');
+  await expect(missing(page)).not.toContainText('Everything in the file was taken over.');
+});
+
 test('a Fountain file becomes a project, and goes out again as Fountain and Final Draft without a change', async ({ arrive, made }) => {
   const olive = await arrive(OLIVE);
   const { page } = olive;

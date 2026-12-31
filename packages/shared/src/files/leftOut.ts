@@ -1,5 +1,6 @@
 // What a file had and the script does not have now, in words for whoever brought it.
 import { runsText } from '../script/runs';
+import { isHeader } from './paper';
 import type { FileLine, Left, What } from './script';
 
 export interface LeftOut {
@@ -19,6 +20,10 @@ const some = (all: readonly Left[], n = 3) => {
   return words.slice(0, n).join(', ') + (words.length > n ? ' …' : '');
 };
 
+/** One of each kind, those with the most words first. */
+const kindsOf = (all: readonly Left[]) => [...new Map([...all].reverse().map((one) => [one.text.replace(/\d+/g, ''), one])).values()].sort((a, b) => lettersOnly(b.text) - lettersOnly(a.text));
+const lettersOnly = (text: string) => (isHeader(text) ? text.replace(/\P{L}+/gu, '').length : 0);
+
 /** In the order of importance. */
 const SENTENCE: Record<What, (all: readonly Left[]) => string> = {
   omittedText: (all) => `${of(all.length, 'passage was', 'passages were')} switched off in the file, between /* and */. ${all.length === 1 ? 'It was' : 'They were'} left out.`,
@@ -33,6 +38,7 @@ const SENTENCE: Record<What, (all: readonly Left[]) => string> = {
   boards: () => 'The cards of the Beat Board were left out.',
   picture: (all) => `${of(all.length, 'picture was', 'pictures were')} left out.`,
   header: (all) => `The text at the top or bottom of each page was left out: ${some(all)}`,
+  paper: (all) => `${of(all.length, 'line that looks like a page number, the header of a page or (MORE) was', 'lines that look like page numbers, headers of pages or (MORE) were')} left out: ${some(kindsOf(all))}`,
   sceneNumber: (all) => `The file has its own scene numbers (${some(all)}). Here the scenes are counted from the first to the last.`,
   continued: (all) => `${times(all.length)}, Final Draft shows (CONT’D) behind a name by itself. It is not in the file, so it is not here.`,
   song: (all) => `${of(all.length, 'sung line is', 'sung lines are')} in italics now.`,

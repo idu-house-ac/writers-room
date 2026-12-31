@@ -63,6 +63,12 @@ describe('a script that comes as plain text', () => {
     expect(plain(text)).toEqual([['sceneHeading', 'INT. THE OLD LIGHTHOUSE ON THE FAR SIDE OF THE LITTLE HARBOUR - NIGHT'], ['action', 'Rain on the glass of the big lamp, and nobody to see it turn.']]);
   });
 
+  it('takes a heading that ends with a full stop', () => {
+    const heading = (text: string) => plain(`${text}\n\nMartha drinks.\n\nMARTHA\nAnother.`)[0]![0];
+    for (const text of ['INT. BAR. EVENING.', 'EXT. STREET. DAY.', 'INT. BAR. MORNING.', 'INT. BAR.', 'INT./EXT. MARTHA’S CAR (MOVING). DUSK.', 'Int. The bar - Evening.']) expect(heading(text), text).toBe('sceneHeading');
+    for (const text of ['Int. means that it is inside - always.', 'INT. BAR...', 'INT. BAR?', 'EXT. AND INT. ARE NOT THE SAME!']) expect(heading(text), text).toBe('action');
+  });
+
   it('keeps bold and italics on the words that had them, wherever those come to stand', () => {
     const text = '12  INT. SHED - DAY  12\n\nMartha reads the long, long letter that came with the\nmorning boat.';
     // "long letter" is bold and "morning" is in italics.
@@ -85,7 +91,7 @@ describe('a script that comes as plain text', () => {
 
   it('knows who speaks in this script', () => {
     expect(readPlainText('MARTHA\nNot tonight.').isScript).toBe(false);
-    expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')] });
+    expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')], left: [], headers: [] });
   });
 });
 
@@ -109,6 +115,7 @@ it.each([
   ['a table', 'NAME\tROLE\tAGE\nMARTHA\tkeeper\t60\nTOMAS\tsailor\t50'],
   ['e-mails about scenes', 'On Monday, Dana wrote:\n> INT. or EXT.? I do not care.\n> D.\n\nInt. please - it rains.\n\nT.'],
   ['a telephone number', 'Dear Dana,\n\nhere is my number.\n\nTel. 555 0100\nExt. 12\n\nBest,\nTomas'],
+  ['a sentence in capitals', 'EST. 1987.\n\nWe have been open every day since then, and we still are.'],
   ['nothing', '\n\n'],
 ])('leaves alone: %s', (_: string, text: string) => {
   expect(readPlainText(text).isScript).toBe(false);

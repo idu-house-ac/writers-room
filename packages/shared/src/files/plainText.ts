@@ -5,7 +5,8 @@ import type { TitlePage } from '../format/titlePage';
 import { cellsOf, wrapText } from '../format/wrap';
 import { pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
 import { lettersOf, plainSigns } from './clean';
-import { plainCharacters, shownRuns, TAB, tidyLines, tidyValue, type FileLine } from './script';
+import { isHeader, paperOf } from './paper';
+import { plainCharacters, shownRuns, TAB, tidyLines, tidyValue, type FileLine, type Left } from './script';
 
 // ---------------------------------------------------------------- writing
 
@@ -57,6 +58,8 @@ interface Row {
   text: string;
   /** So many letters of the whole text stand in front of it, see `MarksOf`. */
   from: number;
+  /** A paragraph begins here where it comes from, so it is not the rest of the line above. */
+  isNew: boolean;
   indent: number;
   /** Empty lines above it. */
   above: number;
@@ -66,6 +69,8 @@ interface Row {
   more: boolean;
   /** It has a scene number in the margin. */
   numbered: boolean;
+  /** What was taken out between it and the row above. */
+  out: Omit<Left, 'line'>[];
 }
 
 const PREFIX = String.raw`(?:INT\.?\s?\/\s?EXT|EXT\.?\s?\/\s?INT|I\.?\/E|INT|EXT|EST)`;
@@ -79,61 +84,73 @@ const HALF_HEADING = /^(?:(?:INT\.?\s?\/\s?EXT|EXT\.?\s?\/\s?INT|I\.?\/E)(?:\.\s
 const TRANSITION = /^[^\p{Ll}]{0,40}\bTO:$|^(?:FADE OUT|FADE TO BLACK|CUT TO BLACK|SMASH TO BLACK|END CREDITS)[.:]?$/u;
 /** Single lines in capitals that are no names. */
 const NO_NAME = /\b(?:POV|P\.O\.V|LATER|CONTINUOUS|ANGLE|CLOSE|WIDE|INSERT|MONTAGE|INTERCUT|SERIES|FLASHBACK|CREDITS?|TITLES?|SUPER|THE END|END OF|BLACK|BACK TO|DAY|NIGHT|MORNING|EVENING|SHOT|ACT|SCENE|CHAPTER|PART|EPISODE|FADE|VERSE|CHORUS|REFRAIN|BRIDGE|WARNING|NOTES?)\b/;
+/** Lines in capitals that nobody is called, and below which a page can end. */
+const NOBODY = /\bLATER$|^(?:THE )?END\b|^OMIT|^(?:INSERT|INTERCUT|MONTAGE|FLASHBACK|BACK TO)\b/;
 const PLACE = /^(?:ON|AT|IN|INSIDE|OUTSIDE|UNDER|OVER|BACK|FROM|NEAR|BEHIND|ACROSS|FURTHER|MEANWHILE|SAME|VARIOUS|HOURS|MINUTES|MOMENTS)\b/;
 const EXTENSION = /\((?:V\.?\s?O\.?|O\.?\s?S\.?|O\.?\s?C\.?|CONT[’'.]?D?\.?|ON (?:THE )?PHONE|FILTERED|PRE-?LAP|SUBTITLED?)[^()]*\)/i;
 const CONTINUED = /\(\s*CONT(?:[’'.]?D|INUED|INUING)?\.?\s*\)/i;
 
 const inCapitals = (text: string) => text === text.toUpperCase() && text !== text.toLowerCase();
+/** "INT. BAR. EVENING." ends with a full stop. In small letters that is a sentence, unless a time of the day stands there. */
+const STOP = /^(?!EST)[^\p{Ll}]*[^\p{Ll}.]\.$/u;
+const TIME = /\b(?:DAY|NIGHT|MORNING|AFTERNOON|EVENING|NOON|MIDNIGHT|DAWN|DUSK|SUNRISE|SUNSET|LATER|CONTINUOUS)\.$/i;
 const isHeading = (text: string, asked = false) =>
   text.length < 120 &&
-  ((((HEADING.test(text) && inCapitals(text.replace(/\([^()]*\)/g, ''))) || LOOSE_HEADING.test(text)) && !/[.!?]$/.test(text.replace(/\b(?:DAY|NIGHT)\.$/i, ''))) || (asked && HALF_HEADING.test(text)));
+  ((((HEADING.test(text) && inCapitals(text.replace(/\([^()]*\)/g, ''))) || LOOSE_HEADING.test(text)) && (!/[.!?]$/.test(text) || STOP.test(text) || TIME.test(text))) || (asked && HALF_HEADING.test(text)));
 
-/** What only the paper needs is taken out: page numbers, headers, "(MORE)", "CONTINUED", numbers and stars in the margins. */
-function rowsOf(text: string): Row[] {
-  const pages = text.split('\f').map((page) => plainCharacters(page).split('\n').map((line) => plainSigns(line).replaceAll('\t', TAB)));
-  const raw = pages.flat();
-  /** The first line of each new page. */
-  const tops = new Set<number>();
-  let count = pages[0]!.length;
-  for (const page of pages.slice(1)) {
-    const first = page.findIndex((line) => line.trim());
-    if (first >= 0) tops.add(count + first);
-    count += page.length;
-  }
-  const digitless = (line: string) => line.trim().replace(/\s+/g, ' ').replace(/\d+/g, '#');
-  const times = new Map<string, number>();
-  for (const line of raw) times.set(digitless(line), (times.get(digitless(line)) ?? 0) + 1);
-  const numbers = raw.some((line) => NUMBERED.test(line.trim())) ? MARGIN : NUMBERED;
-  const rows: Row[] = [];
-  let [above, page, more] = [0, false, false];
-  let next = 0;
-  raw.forEach((line, i) => {
-    const letters = next;
-    next += lettersOf(line).length;
-    const words = line.trim().replace(/\s{4,}/g, '   ');
-    if (!words) return void above++;
-    const pageNumber = /^(?:page )?\(?\d{1,3}[A-Z]?\)?\.?$|^-\s?\d{1,3}\s?-$/i.test(words);
-    // The same line again and again with another number in it, at its edge.
-    const header = !pageNumber && /^\d{1,3}\.?\s|\s\d{1,3}[A-Z]?\.?$/.test(words) && (tops.has(i) || times.get(digitless(line))! > 2) && !HEADING.test(words.replace(NUMBERED, ''));
-    const continued = /^\(?\s*CONTINUED\s*:?\s*\)?\s*(?:\(\d+\))?$/.test(words) || /^\d+[A-Z]?\s+CONTINUED:?(?:\s+\(\d+\))?(?:\s+\d+[A-Z]?)?$/.test(words);
-    if (/^\(?\s*MORE\s*\)$/i.test(words)) return void ([page, more] = [true, true]);
-    if (pageNumber || header || continued) return void (page = true);
-    let own = words.replace(/\s{2,}\*+$/, '');
-    const front = NUMBERED.exec(own) ?? numbers.exec(own);
-    const number = front?.[1];
-    const from = line.length - line.trimStart().length + (front?.[0].length ?? 0);
-    if (front) own = own.slice(front[0].length);
-    if (front || HEADING.test(own)) own = own.replace(number ? new RegExp(String.raw`\s+${number}\.?$`) : /\s{3,}[A-Z]?\d{1,4}[A-Z]?\.?$/, '');
-    rows.push({ text: own.replace(/\s{3,}/g, ' '), from: letters + lettersOf(front?.[0] ?? '').length, indent: from, above, page, more, numbered: front !== null });
-    [above, page, more] = [0, false, false];
+/** What only the paper needs is taken out: page numbers, headers, "(MORE)", "CONTINUED", numbers and stars in the margins. `out`: what stood below the last row. */
+function rowsOf(text: string, isNew: (letter: number) => boolean): { rows: Row[]; out: Row['out'] } {
+  const lines: { letters: number; words: string; star: boolean; indent: number; above: number; page: number }[] = [];
+  let [letters, above] = [0, 0];
+  text.split('\f').forEach((page, at) => {
+    for (const raw of plainCharacters(page).split('\n')) {
+      const line = plainSigns(raw).replaceAll('\t', TAB);
+      const all = line.trim().replace(/\s{4,}/g, '   ');
+      const words = all.replace(/\s{2,}\*+$/, '');
+      if (words) lines.push({ letters, words, star: words !== all, indent: line.length - line.trimStart().length, above, page: at });
+      above = words ? 0 : above + 1;
+      letters += lettersOf(line).length;
+    }
   });
-  return rows;
+  const paper = paperOf(lines, { couldBeName: (words) => couldBeName(words) && !NOBODY.test(words), isFixed: (words) => HEADING.test(words.replace(NUMBERED, '')) || isHeading(words) || TRANSITION.test(words) });
+  const numbers = lines.some(({ words }) => NUMBERED.test(words)) ? MARGIN : NUMBERED;
+  const inFront = (words: string) => NUMBERED.exec(words) ?? numbers.exec(words);
+  /** The same number once more at the end of the line. */
+  const atEnd = (words: string, number: string, gap: string) => new RegExp(String.raw`${gap}${number}\.?$`).exec(words)?.[0];
+  const fronts = lines.flatMap(({ words }) => (inFront(words) ? [{ words, number: inFront(words)![1]! }] : []));
+  // "12 INT. ROOM 12" where no other scene has its number in both margins: that is the name of the room.
+  const gap = fronts.filter(({ words, number }) => atEnd(words, number, String.raw`\s`)).length * 2 < fronts.length ? String.raw`\s{3}` : String.raw`\s+`;
+  const rows: Row[] = [];
+  let [empty, page, more, out]: [number, boolean, boolean, Row['out']] = [0, false, false, []];
+  lines.forEach(({ words, indent, ...at }, i) => {
+    empty += at.above;
+    page ||= i > 0 && at.page !== lines[i - 1]!.page;
+    const what = paper.get(i);
+    if (what) {
+      out.push({ what, text: words.replace(/\s+/g, ' ') });
+      page ||= what === 'paper';
+      more ||= /MORE/i.test(words);
+      return;
+    }
+    let own = words;
+    if (at.star) out.push({ what: 'revision', text: words });
+    const front = inFront(own);
+    if (front) own = own.slice(front[0].length);
+    const back = front ? atEnd(own, front[1]!, gap) : HEADING.test(own) ? /\s{3,}[A-Z]?\d{1,4}[A-Z]?\.?$/.exec(own)?.[0] : undefined;
+    if (back) own = own.slice(0, -back.length);
+    const number = front?.[1] ?? back?.trim().replace('.', '');
+    if (number) out.push({ what: 'sceneNumber', text: number });
+    rows.push({ text: own.replace(/\s{3,}/g, ' '), from: at.letters + lettersOf(front?.[0] ?? '').length, isNew: isNew(at.letters), indent: indent + (front?.[0].length ?? 0), above: empty, page, more, numbered: front !== null, out });
+    [empty, page, more, out] = [0, false, false, []];
+  });
+  return { rows, out };
 }
 
+const isEnd = (text: string) => /[.!?:…]["”’')]*$/.test(text);
 const isSentence = ({ runs }: FileLine) => /[.!?…—–-]["'”’)]*$/.test(runsText(runs));
 const bareName = (text: string) => text.replace(/\s*\([^()]*\)/g, '').trim();
 
-function couldBeName({ text }: Row): boolean {
+function couldBeName(text: string): boolean {
   const name = bareName(text);
   if (name.length > 38 || name.split(/\s+/).length > 6 || text.startsWith('(') || !inCapitals(name) || isHeading(text) || TRANSITION.test(text)) return false;
   return !/[.!?,;:…–—-]$|["“”]/.test(name) || /\b(?:JR|SR|MR|MRS|MS|DR|ST|NO)\.$/.test(name);
@@ -145,6 +162,10 @@ export interface Recognised {
   isScript: boolean;
   /** One of the lines begins like a scene heading, so it could be one after all. */
   hasHeading: boolean;
+  /** What is not in the lines, because only the paper needs it or because pages here have it by themselves. */
+  left: Left[];
+  /** The headers of pages among that. They have words of their own. */
+  headers: string[];
 }
 
 /** Which marks a letter has. They are counted as `lettersOf` gives them, from the first one of the whole text. */
@@ -165,16 +186,21 @@ export interface HowToRead {
   /** Somebody has said that it is a script. */
   asked?: boolean;
   marksOf?: MarksOf | null;
+  /** Whether a paragraph begins with this letter where the text comes from. Without that, short lines can be the pieces of a paragraph. */
+  isNew?: (letter: number) => boolean;
 }
 
 /** `names`: who already speaks in the script that this is pasted into. */
-export function readPlainText(text: string, names: readonly string[] = [], { asked = false, marksOf = null }: HowToRead = {}): Recognised {
-  const rows = rowsOf(text);
+export function readPlainText(text: string, names: readonly string[] = [], { asked = false, marksOf = null, isNew = () => false }: HowToRead = {}): Recognised {
+  const { rows, out } = rowsOf(text, isNew);
+  // Some programs make a paragraph of each line of a printed page. Then many of them begin in the middle of a sentence.
+  const inside = rows.filter((row, i) => i && row.isNew && /^\p{Ll}/u.test(row.text) && !isEnd(rows[i - 1]!.text) && !inCapitals(rows[i - 1]!.text)).length;
+  if (inside > 2 && inside > rows.length / 8) for (const row of rows) row.isNew = false;
   const inner = rows.slice(1).filter((row) => !row.page);
   const withSpace = inner.filter((row) => row.above).length / Math.max(1, inner.length);
   const isSpoken = (row: Row | undefined): row is Row => row !== undefined && !row.numbered && !isHeading(row.text, asked) && !TRANSITION.test(row.text);
   /** Those that could be names, and what stands below them. */
-  const cues = rows.flatMap((row, i) => (!row.numbered && isSpoken(rows[i + 1]) && !rows[i + 1]!.page && couldBeName(row) ? [rows[i + 1]!] : []));
+  const cues = rows.flatMap((row, i) => (!row.numbered && isSpoken(rows[i + 1]) && !rows[i + 1]!.page && couldBeName(row.text) ? [rows[i + 1]!] : []));
   /**
    * Some paragraphs have an empty line between them and some do not: then the empty lines mean something. On web pages they
    * can stand between a name and its speech as well, and mean nothing.
@@ -182,13 +208,13 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   const spacesTell = withSpace > 0.1 && withSpace < 0.95 && cues.filter((below) => below.above).length * 2 <= cues.length;
   const longest = rows.reduce((most, row) => Math.max(most, row.text.length), 0);
   /** Lines broken where the column ends, as on paper; otherwise each line is a whole paragraph. */
-  const broken = longest <= 80 && rows.length > 2;
+  const broken = longest <= 80 && rows.length > 2 && rows.some((row, i) => i > 0 && !row.isNew);
 
   // Names: capitals above a line of text. One that comes back, or that says (V.O.), is surely one.
   const seen = new Map<string, number>();
   const candidates = rows.map((row, i) => {
     const next = rows[i + 1];
-    if (row.numbered || !isSpoken(next) || !couldBeName(row)) return false;
+    if (row.numbered || !isSpoken(next) || !couldBeName(row.text)) return false;
     if (spacesTell && ((!row.above && !row.page && i > 0) || (next.above > 0 && !next.page))) return false;
     seen.set(bareName(row.text), (seen.get(bareName(row.text)) ?? 0) + 1);
     return true;
@@ -198,8 +224,9 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     const name = bareName(rows[i]!.text);
     return known.has(name) || EXTENSION.test(rows[i]!.text) || (seen.get(name)! > 1 && name.length > 1 && !NO_NAME.test(name) && !PLACE.test(name)) || /^\([^()]*\)?$/.test(rows[i + 1]!.text);
   };
-  const left = rows.reduce((least, row, i) => (candidates[i] ? least : Math.min(least, row.indent)), Infinity);
-  const deep = rows.filter((row, i) => candidates[i] && row.indent - left >= 8).length;
+  // Where action stands. A page number can stand further to the left.
+  const margin = rows.reduce((least, row, i) => (candidates[i] || !/\p{L}/u.test(row.text) ? least : Math.min(least, row.indent)), Infinity);
+  const deep = rows.filter((row, i) => candidates[i] && row.indent - margin >= 8).length;
   const placed = deep > 0 && deep >= 0.6 * candidates.filter(Boolean).length;
   // How wide the columns are. A few longer lines (a title, a line that was changed by hand) say nothing.
   const wide = (lengths: number[], usual: number) => (lengths.length < 20 ? Math.max(usual, ...lengths) : lengths.sort((a, b) => a - b)[Math.floor(lengths.length * 0.95)]!);
@@ -208,7 +235,8 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   const isName = rows.map((row, i) => {
     if (!candidates[i]) return false;
     const next = rows[i + 1]!.text;
-    if (placed) return row.indent - left >= 8;
+    if (placed) return row.indent - margin >= 8;
+    if (row.more || CONTINUED.test(row.text)) return true;
     if (!spacesTell && /^\p{Ll}/u.test(next)) return false;
     if (sure(i)) return true;
     return !NO_NAME.test(row.text) && !PLACE.test(row.text) && !(broken && next.length > speechWidth + 3);
@@ -216,8 +244,16 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
 
   /** Whether the line above was only broken because the next word had no room. */
   const wentOn = (above: Row, row: Row, across: number) =>
-    broken && (above.text.length + 1 + row.text.split(' ')[0]!.length > across || (/^\p{Ll}/u.test(row.text) && !/[.!?:…]["”’')]*$/.test(above.text)));
+    broken && !row.isNew && (above.text.length + 1 + row.text.split(' ')[0]!.length > across || (/^\p{Ll}/u.test(row.text) && !isEnd(above.text)));
   const lines: FileLine[] = [];
+  const left: Left[] = [];
+  const headers: string[] = [];
+  const leave = (all: Row['out']) => {
+    for (const one of all) {
+      left.push({ ...one, line: lines.length - 1 });
+      if (one.what === 'paper' && isHeader(one.text)) headers.push(one.text);
+    }
+  };
   const add = (element: FileLine['element'], row: Row) => lines.push({ element, runs: markedRuns(row.text, row.from, marksOf) });
   /** Behind the words of the row above. A word that was cut at its hyphen is one word again. */
   const goOn = (row: Row, above: string) => {
@@ -236,6 +272,8 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     const close = !row.above || row.page || !spacesTell;
     const unfinished = row.page && above !== undefined && !/[.!?:…"”)]$/.test(above.text);
     const words = row.text;
+    leave(row.out);
+    if (row.isNew) open = 0;
     if (open && last) {
       goOn(row, above!.text);
       open = words.includes(')') ? 0 : open - 1;
@@ -253,9 +291,9 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
         speeches++;
         if (sure(i)) certain++;
         speaker = bareName(words);
-      }
+      } else left.push({ what: 'paper', text: words, line: lines.length - 1 });
       speech = true;
-    } else if (speech && last && words.startsWith('(') && (close || placed) && !(placed && row.indent - left < 3)) {
+    } else if (speech && last && words.startsWith('(') && (close || placed) && !(placed && row.indent - margin < 3)) {
       add('parenthetical', row);
       open = broken && !words.includes(')') ? 3 : 0;
     } else if (speech && last && goesOnSpeaking(row, i)) {
@@ -271,11 +309,13 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     }
   });
 
+  leave(out);
+
   function goesOnSpeaking(row: Row, i: number): boolean {
     if (isName[i - 1]) return true;
-    if (placed) return row.indent - left >= 3;
+    if (placed) return row.indent - margin >= 3;
     const above = rows[i - 1]!;
-    if (/^\(.*\)$|^[^(]*\)$/.test(above.text) && lines[lines.length - 1]!.element === 'parenthetical') return true;
+    if (lines[lines.length - 1]!.element === 'parenthetical' && (row.isNew || /^\(.*\)$|^[^(]*\)$/.test(above.text))) return true;
     if (spacesTell) return (!row.above || row.page) && !(broken && row.text.length > speechWidth + 5);
     return broken && !row.above && row.text.length <= speechWidth + 3 && wentOn(above, row, speechWidth);
   }
@@ -288,6 +328,6 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     // Everybody who speaks is already in this script.
     (speeches > 0 && certain === speeches && known.size > 0) ||
     // Name, speech and action stand in three columns.
-    (placed && speeches > 0 && rows.some((row, i) => isName[i - 1] && row.indent - left >= 3));
-  return { lines, isScript: rows.length > 1 && enough, hasHeading: headings > 0 || rows.some((row) => isHeading(row.text, true)) };
+    (placed && speeches > 0 && rows.some((row, i) => isName[i - 1] && row.indent - margin >= 3));
+  return { lines, isScript: rows.length > 1 && enough, hasHeading: headings > 0 || rows.some((row) => isHeading(row.text, true)), left, headers };
 }

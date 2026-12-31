@@ -51,7 +51,8 @@ function read(name: string, bytes: Uint8Array): ReadScript & Pick<ScriptFromFile
   if (bytes.length > MOST_BYTES.text) throw new UnreadableFile('too large');
   checkSize(text);
   if (/\.(?:fountain|spmd)$/i.test(name) || FOUNTAIN.test(text)) return { ...readFountain(text), kind: 'fountain', guessed };
-  return { lines: readPlainText(text).lines, titlePage: null, headingSpace: null, left: [], kind: 'txt', guessed };
+  const { lines, left } = readPlainText(text);
+  return { lines, titlePage: null, headingSpace: null, left, kind: 'txt', guessed };
 }
 
 /** "The_Long_Night - 2026-12-30.fdx" is "The Long Night". Our own files have the day in their names. */

@@ -14,6 +14,17 @@ export interface PastedText {
 /** Capitals that only the page shows make no difference. The Turkish one with a dot is the only one that would become longer. */
 const same = (a: string, b: string) => small(a) === small(b);
 const small = (text: string) => lettersOf(text).replaceAll('\u0130', 'i').toLowerCase();
+/** Only one of the two forms may say that something was shown in capitals. `text` as it looked, from the letters of `shown`. */
+function withCapitals(text: string, shown: string): string {
+  if (lettersOf(text) === shown) return text;
+  let next = 0;
+  return text.replace(/\S/g, (unit) => {
+    if (!lettersOf(unit)) return unit;
+    const other = shown[next++]!;
+    return other !== unit && other === unit.toUpperCase() ? other : unit;
+  });
+}
+
 const isBlank = (text: string | undefined) => !text?.trim();
 
 const QUOTE = /^[ \t]*>(?:[ \t]?>)*[ \t]?/;
@@ -47,14 +58,18 @@ function unquoted(text: string): { text: string; old: number[] } | null {
 export function pastedText(shown: readonly (readonly TextRun[])[], text: string, isLook: boolean): PastedText {
   const looks = shown.flatMap((runs) => linesOfRuns(mapRuns(runs, plainCharacters)));
   const seen = looks.map(runsText);
-  const told = plainCharacters(text).split('\n');
+  const letters = lettersOf(seen.join(''));
+  const pages = text.split('\f').map(plainCharacters).join('\f');
   // Some programs write *signs* for bold into the plain text, or leave words out. Then only what is shown counts.
-  const isSame = same(told.join(''), seen.join(''));
-  const rows = isSame ? told : seen;
+  const isSame = same(pages, letters);
+  const all = isSame ? withCapitals(pages, letters) : seen.join('\n');
+  const rows = all.split(/[\n\f]/);
 
   const marks: (readonly MarkName[])[] = [];
   for (const run of looks.flat()) for (let i = lettersOf(run.text).length; i; i--) marks.push(run.marks ?? []);
   const marksOf = marks.some((each) => each.length) ? (letter: number) => marks[letter] ?? [] : null;
+  /** In which paragraph each letter stands. */
+  const paragraphs = shown.flatMap((runs, i) => Array<number>(lettersOf(plainCharacters(runsText(runs))).length).fill(i));
 
   let next = 0;
   const lines = rows.map((row, i) => {
@@ -71,10 +86,14 @@ export function pastedText(shown: readonly (readonly TextRun[])[], text: string,
       ...(several && isBlank(rows.at(-1)) && isBlank(runsText(shown.at(-1)!)) ? [[]] : []),
     ],
     read: (names, asked) => {
-      const all = isSame ? text : seen.join('\n');
       const answer = unquoted(all);
-      const look = isLook ? marksOf : null;
-      return readPlainText(answer?.text ?? all, names, { asked, marksOf: look && answer ? (letter) => look(answer.old[letter]!) : look });
+      if (!isLook) return readPlainText(answer?.text ?? all, names, { asked });
+      const old = (letter: number) => (answer ? answer.old[letter]! : letter);
+      return readPlainText(answer?.text ?? all, names, {
+        asked,
+        marksOf: marksOf && ((letter) => marksOf(old(letter))),
+        isNew: (letter) => paragraphs[old(letter)] !== paragraphs[old(letter - 1)],
+      });
     },
   };
 }

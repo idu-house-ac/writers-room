@@ -29,6 +29,8 @@ export class ScriptUndo {
   private readonly undone: Step[] = [];
   private lastEdit = -Infinity;
   private single = false;
+  /** The last change belongs to a letter that is still being composed. */
+  private inLetter = false;
   /** What the editor showed before the last step. */
   private was: PmNode | null = null;
   /**
@@ -61,6 +63,13 @@ export class ScriptUndo {
   pause(): void {
     this.lastEdit = -Infinity;
     this.single = false;
+    this.inLetter = false;
+  }
+
+  /** An accent, or a word on a Japanese keyboard, is done now. It is one step, however long that took. */
+  letterIsDone(): void {
+    if (this.inLetter) this.lastEdit = this.binding.now();
+    this.inLetter = false;
   }
 
   /** The next change is a step of its own: Enter, Tab, another element. */
@@ -118,7 +127,7 @@ export class ScriptUndo {
     if (!deeds.length) return;
     const now = this.binding.now();
     const last = this.done[this.done.length - 1];
-    if (last && this.was && now - this.lastEdit < STEP_MS && !endsHere(last.deeds, deeds, was, shown)) {
+    if (last && this.was && (this.inLetter || now - this.lastEdit < STEP_MS) && !endsHere(last.deeds, deeds, was, shown)) {
       for (const deed of deeds) addDeed(last.deeds, deed);
       last.nothing = !last.deeds.length || readsTheSame(this.was, shown);
       this.undone.length = 0;
@@ -128,6 +137,7 @@ export class ScriptUndo {
     }
     this.lastEdit = this.single ? -Infinity : now;
     this.single = false;
+    this.inLetter = this.binding.composing;
   }
 
   private add(step: Step): void {

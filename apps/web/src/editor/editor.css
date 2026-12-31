@@ -184,7 +184,7 @@
 .scene-item .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .remote-caret { position: relative; left: calc(var(--behind, 0) * var(--char)); margin: 0 -1px; border-left: 2px solid var(--c); word-break: normal; pointer-events: none; }
 .remote-caret-label { position: absolute; top: -1.35em; left: -2px; font: 600 10px/1.4 var(--font-ui); text-transform: none; letter-spacing: 0; font-style: normal; text-decoration: none; background: var(--c); color: #121110; padding: 1px 6px; border-radius: 4px 4px 4px 0; white-space: nowrap; user-select: none; pointer-events: none; }
-.remote-caret-label::after { content: attr(data-name); }
+.remote-caret-label[data-name]::after { content: attr(data-name); }
 .remote-selection { background: color-mix(in srgb, var(--c) 30%, transparent); }
 .is-here { display: inline-flex; align-items: center; gap: 6px; }
 .is-here .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(79, 196, 139, 0.2); }

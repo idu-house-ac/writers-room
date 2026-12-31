@@ -17,6 +17,33 @@ describe('one press of Undo', () => {
     expect(p.reads).toEqual(['action |']);
   });
 
+  it('takes back a whole letter that is composed slowly, and nothing else', async () => {
+    const p = await page(['action', '']);
+    const { view } = p;
+    const put = (letter: string, instead: number) => view.dispatch(view.state.tr.insertText(letter, view.state.selection.head - instead, view.state.selection.head));
+    /** Each takes the place of the one before it. The last one is only in the editor when the browser is done. */
+    const compose = (...letters: string[]) => {
+      p.pause();
+      Object.defineProperty(view, 'composing', { value: true, configurable: true });
+      for (const [i, letter] of letters.slice(0, -1).entries()) {
+        put(letter, Math.min(i, 1));
+        p.pause();
+      }
+      view.someProp('handleDOMEvents', (events) => void events.compositionend?.(view, new CompositionEvent('compositionend')));
+      Object.defineProperty(view, 'composing', { value: false, configurable: true });
+      put(letters.at(-1)!, 1);
+    };
+    p.type('Caf');
+    compose('\u00b4', '\u00e9');
+    compose('\u306b', '\u307b', '\u672c');
+    p.pause();
+    p.type('!');
+    expect(p.reads).toEqual(['action Caf\u00e9\u672c!|']);
+    const steps = [];
+    for (let i = 0; i < 4; i++) steps.push((p.undo(), p.reads[0]));
+    expect(steps).toEqual(['action Caf\u00e9\u672c|', 'action Caf\u00e9|', 'action Caf|', 'action |']);
+  });
+
   it('can only be taken back as long as nothing new was written', async () => {
     const p = await page(['action', '']);
     p.type('Rain.');

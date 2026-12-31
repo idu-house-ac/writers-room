@@ -356,6 +356,12 @@ test('a letter that takes several keys does the same as one from a single key', 
     await page.mouse.click(x + 150, y - height / 2);
     await press('End');
   };
+  /** In front of a word in the middle of a line. */
+  const toWord = async (person: ScriptPage) => {
+    await (await person.line('Thunder')).scrollIntoViewIfNeeded();
+    const { left, y } = await person.placeOf('over', 'Thunder');
+    await person.page.mouse.click(left, y);
+  };
   /** Where Ben's caret is, and what Olive chooses then. */
   const cases: [what: string, ben: () => Promise<void>, choose: () => Promise<void>][] = [
     ['the first word of a line, from its end, behind his caret', () => ben.click('Thunder', 'start'), async () => {
@@ -375,6 +381,13 @@ test('a letter that takes several keys does the same as one from a single key', 
       await press('Shift+ArrowRight', 6);
     }],
     ['nothing, at the end of a page', () => ben.click('INT. BOAT'), toPageEnd],
+    ['nothing, where his caret is, in the middle of a line', () => toWord(ben), () => toWord(olive)],
+    ['nothing, where his caret is, at the end of a line', () => ben.click('Rain falls'), () => olive.click('Rain falls')],
+    ['nothing, where he comes later', async () => undefined, async () => {
+      await toWord(olive);
+      await toWord(ben);
+      await page.waitForTimeout(200);
+    }],
     ['a line up to the beginning of the next one', () => ben.click('TOMAS'), async () => {
       await olive.click('Thunder', 'start');
       await press('Shift+ArrowDown');
@@ -414,6 +427,56 @@ test('a letter that takes several keys does the same as one from a single key', 
       for (const each of [olive, ben]) await each.reads(before);
     }
   }
+});
+
+test('a keyboard that changes the word in front of the caret does that also beside the caret of a colleague', async ({ room }) => {
+  const { olive, ben } = await room({ script: ['action: Rain falls on the roof.', 'action: The end.'] });
+  const input = await olive.page.context().newCDPSession(olive.page);
+  const his = await ben.placeOf('falls', 'Rain');
+  await ben.page.mouse.click(his.left, his.y);
+  const { right, y } = await olive.placeOf('falls', 'Rain');
+  await olive.page.mouse.click(right, y);
+  await olive.page.waitForTimeout(100);
+  // As a phone does with a word that is there already.
+  const text = 'falling';
+  await input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length, replacementStart: 5, replacementEnd: 10 });
+  await olive.page.waitForTimeout(90);
+  await input.send('Input.insertText', { text });
+  await olive.type('!');
+  for (const each of [olive, ben]) await each.reads(['action: Rain falling! on the roof.', 'action: The end.']);
+});
+
+test('the page takes out the chosen words itself where Safari would do that before a letter begins, and get it wrong', async ({ room }) => {
+  const { olive, ben } = await room({ script: [] });
+  await olive.paste(['action: <strong>Rain falls</strong> on the roof.', 'action: The end.']);
+  await ben.shows('The end.');
+  const { page, paper } = olive;
+  const choose = async () => {
+    await olive.click('The end.');
+    await olive.click('Rain falls', 'start');
+    for (const _ of 'Rain falls') await page.keyboard.press('Shift+ArrowRight');
+    await page.waitForTimeout(100);
+  };
+  /** What Safari says first, and whether the page has done it. Chrome does not know the name of that. */
+  const takeOut = () => paper.evaluate((element) => {
+    const event = new InputEvent('beforeinput', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'inputType', { value: 'deleteByComposition' });
+    return !element.dispatchEvent(event);
+  });
+  const before = await olive.read();
+  await choose();
+  expect(await takeOut(), 'one piece, and nobody near').toBe(false);
+  expect(await olive.read()).toEqual(before);
+  const { right, y } = await ben.placeOf('falls', 'Rain');
+  await ben.page.mouse.click(right, y);
+  await expect(paper.locator('.remote-caret')).toHaveCount(1);
+  await choose();
+  expect(await takeOut(), 'beside the caret of a colleague').toBe(true);
+  await page.keyboard.type('S');
+  for (const each of [olive, ben]) await each.reads(['action: S on the roof.', 'action: The end.']);
+  await expect(paper.locator('strong')).toHaveText('S');
+  await page.keyboard.press('ControlOrMeta+z');
+  for (const each of [olive, ben]) await each.reads(before);
 });
 
 test('what somebody writes at the top stays there when a colleague puts lines in front', async ({ room }) => {

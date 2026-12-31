@@ -1,10 +1,11 @@
+// @vitest-environment jsdom
 // Colleagues' carets are shown behind the letter they are behind on that colleague's own screen.
 import { describe, expect, it } from 'vitest';
 import type { Plugin, PluginView } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { L, Room, type Person } from '../../test/room';
 import { LOOK_MS } from './patience';
-import { collaborators, hideColleagues, presenceKey, readPerson, remoteCaretsPlugin, type Presence } from './presence';
+import { collaborators, hideColleagues, leaveColleague, presenceKey, readPerson, remoteCaretsPlugin, type Presence } from './presence';
 
 /** A shared list of who is here, as the server keeps it. */
 class Lobby {
@@ -133,6 +134,29 @@ describe("a colleague's caret", () => {
     room.settle();
     expect(drawn()).toEqual([[3, 1]]);
   });
+  it('stays when the words in front of it are taken out, by its own person or by somebody else', () => {
+    const { room, ann, ben } = pair();
+    const drawn = () => presenceKey.getState(ann.state)!.decorations.find().map((d) => [d.from, d.to]);
+    const start = ann.state.doc.child(0).nodeSize + 1;
+    ben.goTo(1, 9);
+    ann.goTo(1, 9);
+    room.settle();
+    expect(drawn()).toEqual([[start + 9, start + 9]]);
+    ann.backspace();
+    expect(drawn()).toEqual([[start + 8, start + 8]]);
+    room.settle();
+    expect(drawn()).toEqual([[start + 8, start + 8]]);
+    ben.goTo(1, 2, 1, 7);
+    room.settle();
+    ben.backspace();
+    room.settle();
+    expect(drawn()).toEqual([[start + 2, start + 2]]);
+    ben.goTo(1, 0, 1, 2);
+    ben.backspace();
+    room.settle();
+    expect(ann.state.doc.child(1).textContent).toBe('d');
+    expect(drawn()).toEqual([[start, start]]);
+  });
   it('is not shown while a letter is being composed in place of the words beside it', async () => {
     const { room, ann, ben, sees } = pair();
     const drawn = () => presenceKey.getState(ann.state)!.decorations.find().map((d) => d.from);
@@ -176,6 +200,26 @@ describe("a colleague's caret", () => {
     lobby.states.delete(9);
     lobby.tell();
     expect(collaborators(ann.state)).toEqual([]);
+  });
+});
+
+describe('the caret of this person', () => {
+  it('does not stay in that of a colleague, where nothing can be written', () => {
+    document.body.innerHTML = '<div><p>One<span class="remote-caret"><span class="remote-caret-label">Ben</span></span></p></div>';
+    const dom = document.body.querySelector('div')!;
+    const [line, colleague] = [dom.querySelector('p')!, dom.querySelector('.remote-caret')!];
+    const caret = getSelection()!;
+    const where = () => [caret.focusNode, caret.focusOffset];
+    for (const [node, offset] of [[colleague, 0], [colleague.firstChild!, 0], [colleague.firstChild!.firstChild!, 2]] as const) {
+      caret.collapse(node, offset);
+      leaveColleague({ dom, composing: true });
+      expect(where()).toEqual([node, offset]);
+      leaveColleague({ dom, composing: false });
+      expect(where()).toEqual([line, 2]);
+    }
+    caret.collapse(line.firstChild, 1);
+    leaveColleague({ dom, composing: false });
+    expect(where()).toEqual([line.firstChild, 1]);
   });
 });
 

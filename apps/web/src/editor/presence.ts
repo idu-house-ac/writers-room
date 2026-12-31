@@ -7,6 +7,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/p
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { breakPlaces } from '@writers-room/shared';
+import { isChrome, isFirefox } from '../lib/browser';
 import type { Point, SavedSelection, ScriptBinding } from './sync/binding';
 import { positionOf } from './sync/lines';
 import { LOOK_MS } from './patience';
@@ -85,8 +86,9 @@ function caretDom({ clientId, name, color, behind }: Collaborator): HTMLElement 
   caret.style.setProperty('--behind', String(behind));
   const label = document.createElement('span');
   label.className = 'remote-caret-label';
-  // Not as text: Chrome (159) counts the letters in front of a letter that is being composed, and would count these too.
-  label.dataset.name = name;
+  // Chrome (159) counts the letters in front of one that is being composed, and would count these too.
+  if (isChrome) label.dataset.name = name;
+  else label.textContent = name;
   caret.append(label);
   return caret;
 }
@@ -111,6 +113,18 @@ function markBreaks({ dom, state }: EditorView): void {
     const person = collaborators(state).find(({ clientId }) => String(clientId) === caret.dataset.who);
     caret.classList.toggle('at-break', typeof person?.pos === 'number' && isAtBreak(state.doc, person.pos));
   }
+}
+
+/**
+ * A click at the beginning of a row or behind the end of a line, and Home, take the caret of Firefox (162) into that of a
+ * colleague who stands there. What somebody writes then goes nowhere, and the editor does not hear of it.
+ */
+export function leaveColleague({ dom, composing }: Pick<EditorView, 'dom' | 'composing'>): void {
+  const caret = dom.ownerDocument.getSelection();
+  const at = caret?.isCollapsed && !composing ? caret.focusNode : null;
+  const colleague = (at instanceof Element ? at : at?.parentElement)?.closest('.remote-caret');
+  if (!colleague?.parentNode || !dom.contains(colleague)) return;
+  caret!.collapse(colleague.parentNode, [...colleague.parentNode.childNodes].indexOf(colleague) + 1);
 }
 
 /**
@@ -162,8 +176,15 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
         if (!meta && (!tr.docChanged || !previous.people.length)) return previous;
         // Good enough for this moment; `update` below looks the places up in the script again.
         const map = (pos: number | null) => pos && tr.mapping.map(pos, -1);
-        const next = { ...previous, people: previous.people.map((p) => ({ ...p, pos: map(p.pos), anchor: map(p.anchor) })), ...meta };
-        return { ...next, decorations: meta ? draw(tr.doc, next.people, next.hidden) : previous.decorations.map(tr.mapping, tr.doc) };
+        // Words that are taken out right in front of a caret take it along.
+        let isGone = false;
+        const decorations = previous.decorations.map(tr.mapping, tr.doc, { onRemove: () => void (isGone = true) });
+        const people = previous.people.map((p) => {
+          const pos = map(p.pos);
+          return { ...p, pos, anchor: map(p.anchor), behind: pos && isGone ? spacesBefore(tr.doc, pos) : p.behind };
+        });
+        const next = { ...previous, people, ...meta };
+        return { ...next, decorations: meta || isGone ? draw(tr.doc, next.people, next.hidden) : decorations };
       },
     },
     props: {
@@ -208,6 +229,10 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
       };
       presence.on('change', changed);
       markBreaks(view);
+      // Before the editor hears of the caret.
+      const { ownerDocument } = view.dom;
+      const leave = () => leaveColleague(view);
+      if (isFirefox) ownerDocument.addEventListener('selectionchange', leave, true);
       return {
         update(_view, previous) {
           if (presenceKey.getState(view.state)!.hidden.size) waitForLetter();
@@ -218,6 +243,7 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
         destroy: () => {
           clearInterval(watch);
           presence.off('change', changed);
+          ownerDocument.removeEventListener('selectionchange', leave, true);
         },
       };
     },

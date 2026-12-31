@@ -1,4 +1,5 @@
 import { Extension } from '@tiptap/core';
+import { Plugin } from '@tiptap/pm/state';
 import type { FormatProfile } from '@writers-room/shared';
 import { commentMarksPlugin } from '../comments/commentMarks';
 import { autocompletePlugin } from './autocomplete';
@@ -50,6 +51,7 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
       paginationPlugin(profile, mode),
       lineBreaksPlugin(),
       placesPlugin(),
+      new Plugin({ props: { handleDOMEvents: { compositionend: () => (undo.letterIsDone(), false) } } }),
       searchPlugin(profile),
       commentMarksPlugin(binding.script),
       remoteCaretsPlugin(binding, presence),

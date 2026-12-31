@@ -1,16 +1,13 @@
 // At some places the browser knows two spots for one place in the text. There the caret would stand still for one press
 // of an arrow key, or be seen at the top of the next page although it belongs at the end of this one.
+import type { Node as Doc } from '@tiptap/pm/model';
 import { AllSelection, Plugin, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
+import { isFirefox, isMac } from '../lib/browser';
 import { lineBreaksKey } from './lineBreaks';
 import { pageBreaksOf, withoutPageBreaks } from './pagination';
 import { hideColleagues } from './presence';
 import { hearCaret } from './steady';
-
-const { platform, userAgent } = typeof navigator === 'undefined' ? { platform: '', userAgent: '' } : navigator;
-export const isMac = /Mac|iPhone|iPad/.test(platform);
-const isFirefox = /Firefox\//.test(userAgent);
-const isChrome = /Chrome\//.test(userAgent);
 
 /** The page break at the caret, when a page ends there behind a space. */
 function pageEndAt(view: EditorView): Element | undefined {
@@ -31,26 +28,53 @@ function stayOnPage(view: EditorView, isChoosing: boolean): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, isChoosing ? anchor : head - 1, head - 1)).scrollIntoView());
 }
 
-/** Behind the last word of a page. */
+/** Behind the last word of a page. A click between two pages leaves the caret where it is, and that can be anywhere. */
 function click(view: EditorView, y: number): void {
   hearCaret(view);
-  const end = view.state.selection.empty && pageEndAt(view);
-  if (end && y < end.getBoundingClientRect().top) stayOnPage(view, false);
+  step = null;
+  const { empty, head } = view.state.selection;
+  const end = empty && pageEndAt(view);
+  if (!end) return;
+  const row = view.coordsAtPos(head - 1);
+  if (y > row.top - (row.bottom - row.top) / 2 && y < end.getBoundingClientRect().top) stayOnPage(view, false);
 }
 
-/** To the row above or below, when a page ends in this line. The browser puts the caret in front of the page break for the last row of the page, and behind it for the first row of the next one. */
+/** The step to the short last row of a page: from where, and to where. The browser forgets the column when the caret is put there. */
+let step: { doc: Doc; from: number; to: number; isUp: boolean } | null = null;
+
+/** To the row above or below, when a page ends near there. The browser puts the caret in front of the page break for the last row of the page, and behind it for the first row of the next one. */
 function toNextRow(view: EditorView, isUp: boolean, isChoosing: boolean): boolean {
-  const { $head, empty } = view.state.selection;
-  if (!empty && !isChoosing) return false;
-  const breaks = pageBreaksIn(view, $head.before());
+  const { doc, selection } = view.state;
+  // Without Shift, the browser goes on from the end of the chosen words that lies in this direction.
+  const $from = isChoosing ? selection.$head : isUp ? selection.$from : selection.$to;
+  const breaks = pageBreaksIn(view, $from.before());
+  if (!breaks.length) return false;
   const caret = view.dom.ownerDocument.getSelection();
-  if (!breaks.length || !caret?.focusNode) return false;
-  caret.modify(isChoosing ? 'extend' : 'move', isUp ? 'backward' : 'forward', 'line');
+  const row = view.coordsAtPos($from.pos);
+  const near = 1.5 * (row.bottom - row.top);
+  // Firefox forgets the column when it is told to move the caret, so everything else is left to the browser.
+  const isNear = breaks.some((element) => {
+    const { top, bottom } = element.getBoundingClientRect();
+    return isUp ? bottom < row.bottom && bottom > row.top - near : top > row.top && top < row.bottom + near;
+  });
+  const last = step?.doc === doc && step.to === $from.pos ? step : null;
+  if ((!isNear && !last) || !caret?.focusNode) return false;
+  if (last) {
+    const { node, offset } = view.domAtPos(last.from);
+    if (isChoosing) caret.extend(node, offset);
+    else caret.collapse(node, offset);
+  }
+  for (let rows = !last ? 1 : last.isUp === isUp ? 2 : 0; rows; rows--) caret.modify(isChoosing ? 'extend' : 'move', isUp ? 'backward' : 'forward', 'line');
   const range = view.dom.ownerDocument.createRange();
   const next = breaks.find((element) => (range.selectNode(element), range.comparePoint(caret.focusNode!, caret.focusOffset) < 0));
   hearCaret(view);
-  if (next && next === pageEndAt(view)) stayOnPage(view, isChoosing);
-  else view.dispatch(view.state.tr.scrollIntoView());
+  if (next && next === pageEndAt(view)) {
+    stayOnPage(view, isChoosing);
+    // Behind the last word of a row, the same place is also the beginning of the next one.
+    const from = view.coordsAtPos($from.pos, -1).top < row.top ? $from.pos - 1 : $from.pos;
+    const to = view.state.selection.head;
+    step = from === to ? null : { doc, from, to, isUp };
+  } else view.dispatch(view.state.tr.scrollIntoView());
   return true;
 }
 
@@ -79,27 +103,38 @@ function stepOver(view: EditorView, direction: 'left' | 'right', isChoosing: boo
 }
 
 /**
- * For a letter that is composed in place of chosen words. Chrome (159) gets that wrong when they are more than one piece on
- * the page, or when a colleague's caret or the end of a page stands in them or right beside them: the letter comes twice, or
- * beside them, or takes other words with it, and the page goes on believing that somebody is composing. So the colleagues and
- * the page ends there are not shown until the letter is done, and only the first of the chosen letters is left for the browser
- * to replace. From that one the new letter gets its look, its comment and its element, as one from a single key does.
+ * For a letter that is being composed. Browsers get that wrong where a colleague's caret stands, and in place of chosen words
+ * when they are more than one piece on the page, or when a page ends in them or right beside them. In Chrome (159) the letter
+ * comes twice, or beside them, or takes other words with it, and the page goes on believing that somebody is composing. So the
+ * colleagues and the page ends there are not shown until the letter is done, and only the first of the chosen letters is left
+ * for the browser to replace. From that one the new letter gets its look, its comment and its element, as one from a single
+ * key does. WebKit takes the chosen words out itself before it begins, and then only needs an empty place.
  */
-function makeRoom(view: EditorView, { data }: CompositionEvent): void {
+function makeRoom(view: EditorView, event: CompositionEvent | InputEvent): void {
+  if (!view.editable || view.composing) return;
+  // A keyboard that changes a word that is there has chosen it just now.
+  hearCaret(view);
   const { doc, selection, tr } = view.state;
+  if (selection.empty) return void (hideColleagues(tr, view.state, selection.from, selection.to) && view.dispatch(tr));
   const chosen = view.dom.ownerDocument.getSelection();
   // The browser names the words that the letter replaces. It names none when a keyboard only marks a word that is there.
-  if (!isChrome || !data || !view.editable || view.composing || selection.empty || !chosen) return;
+  const isEarly = event.type === 'beforeinput';
+  if ((!event.data && !isEarly) || !chosen) return;
   const isAll = selection instanceof AllSelection;
   const [from, to] = isAll ? [1, doc.content.size - 1] : [selection.from, selection.to];
   const isWhole = !isAll && chosen.anchorNode === chosen.focusNode && chosen.anchorNode?.nodeType === Node.TEXT_NODE;
   const isAlone = !hideColleagues(tr, view.state, from, to) && !pageBreaksOf(view.state).some((pos) => pos > from && pos <= to);
   if (isWhole && isAlone) return;
-  const [first = ''] = doc.textBetween(from, Math.min(to, doc.resolve(from).end()));
+  const [first = ''] = isEarly ? '' : doc.textBetween(from, Math.min(to, doc.resolve(from).end()));
   withoutPageBreaks(tr, view.state, from + 1, to).delete(from + first.length, to);
   // Like any letter over a whole script.
   if (isAll) tr.setNodeAttribute(0, 'element', 'action');
-  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from, from + first.length)));
+  tr.setSelection(TextSelection.create(tr.doc, from, from + first.length));
+  if (isEarly) {
+    event.preventDefault();
+    tr.ensureMarks(doc.nodeAt(from)?.marks ?? []);
+  }
+  view.dispatch(tr);
 }
 
 export function placesPlugin(): Plugin {
@@ -107,10 +142,12 @@ export function placesPlugin(): Plugin {
     props: {
       handleDOMEvents: {
         compositionstart: (view, event) => (makeRoom(view, event), false),
+        beforeinput: (view, event) => ((event as InputEvent).inputType === 'deleteByComposition' && makeRoom(view, event as InputEvent), false),
         click: (view, { clientY }) => (click(view, clientY), false),
       },
       handleKeyDown(view, { key, altKey, ctrlKey, metaKey, shiftKey }) {
         const { selection } = view.state;
+        if (!/^(Arrow(Up|Down)|Shift)$/.test(key)) step = null;
         if (altKey || ctrlKey || view.composing || !(selection instanceof TextSelection)) return false;
         // On a Mac, End is not for the caret.
         if (isMac ? metaKey && key === 'ArrowRight' : !metaKey && key === 'End') return toEndOfRow(view, shiftKey);

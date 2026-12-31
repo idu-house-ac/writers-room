@@ -214,7 +214,7 @@ test('End stays in its row, also in the last ones of a page', async ({ playwrigh
 
 test('the caret stays on its page when the last row is short', async ({ playwright, arrive }) => {
   const api = await connect(playwright, OLIVE);
-  const text = Array.from({ length: 120 }, (_, i) => `Boat number ${i} comes in and ${'nobody '.repeat(i % 5)}waves.`).join(' ');
+  const text = Array.from({ length: 260 }, (_, i) => `Boat number ${i} comes in and ${'nobody '.repeat(i % 5)}waves.`).join(' ');
   const made = await api.post('/api/projects', { data: { title: 'Short row', formatProfile: 'feature', lines: [{ id: 'one', element: 'sceneHeading', runs: [{ text: 'INT. ROOM - DAY' }] }, { id: 'two', element: 'action', runs: [{ text }] }] } });
   expect(made.status(), await made.text()).toBe(201);
   const { project } = (await made.json()) as { project: Project };
@@ -271,6 +271,38 @@ test('the caret stays on its page when the last row is short', async ({ playwrig
   await page.mouse.click(end.left + 1, end.next + end.height);
   await page.keyboard.press('ArrowUp');
   expect(await written(), 'up along the beginnings of the rows').toBe(end.words);
+
+  // With words chosen, the walk goes on from their end, or from their beginning.
+  await page.mouse.click(column, end.last - end.height);
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('ArrowDown');
+  expect(await written(), 'down from chosen words').toBe(atTheEnd);
+  await page.mouse.click(column, end.next);
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('ArrowUp');
+  expect(await written(), 'up from chosen words').toBe(atTheEnd);
+
+  // Behind the short row the walk goes on where it was before.
+  for (const [way, from, to] of [['ArrowDown', end.last - end.height, end.next], ['ArrowUp', end.next, end.last - end.height]] as const) {
+    await page.mouse.click(column, to);
+    const there = await written();
+    await page.mouse.click(column, from);
+    await page.keyboard.press(way);
+    await page.keyboard.press(way);
+    expect(await written(), `${way} over the short row`).toBe(there);
+  }
+
+  // Between two pages there is nothing to write in, so a click there changes nothing.
+  const later = page.locator('.paper [data-element="action"] .page-break').nth(1);
+  await later.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  const { x, y, height } = (await later.boundingBox())!;
+  await page.mouse.click(x + 200, y + height + end.height / 2);
+  await page.keyboard.press('Home');
+  await pageBreak.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  const gap = (await pageBreak.boundingBox())!;
+  await page.mouse.click(gap.x + 200, gap.y + gap.height / 2);
+  await page.waitForTimeout(200);
+  expect((await pageBreak.boundingBox())!.y, 'the window after a click between two pages').toBe(gap.y);
   await archive(api, project.id);
   await api.dispose();
 });

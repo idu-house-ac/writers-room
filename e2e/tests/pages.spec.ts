@@ -240,16 +240,19 @@ test('the caret stays on its page when the last row is short', async ({ playwrig
     }
     const before = letters.filter(({ isBefore }) => isBefore);
     const middle = ({ top, bottom }: DOMRect) => (top + bottom) / 2;
-    return { words: before.map(({ letter }) => letter).join(''), right: before.at(-2)!.rect.right, last: middle(before.at(-2)!.rect), next: middle(letters[before.length]!.rect), left: line.getBoundingClientRect().left, height: parseFloat(getComputedStyle(line).lineHeight) };
+    return { words: before.map(({ letter }) => letter).join(''), right: before.at(-2)!.rect.right, last: middle(before.at(-2)!.rect), next: middle(letters[before.length]!.rect), left: line.getBoundingClientRect().left, edge: line.getBoundingClientRect().right, height: parseFloat(getComputedStyle(line).lineHeight) };
   });
   expect(end.words).toMatch(/waves\. $/);
   const column = end.right + 60;
-  expect(await pageBreak.locator('xpath=ancestor::*[@data-element]').evaluate((line, x) => line.getBoundingClientRect().right > x, column)).toBe(true);
+  expect(end.edge).toBeGreaterThan(column);
+  const top = (await pageBreak.boundingBox())!.y;
   /** What stands in front of the caret, by writing something there. */
   const written = async () => {
     await page.keyboard.type('#');
     const line = (await olive.read())[1]!.replace('action: ', '');
     await page.keyboard.press('Backspace');
+    // The page may have ended one sentence earlier with that letter in the last one.
+    await expect.poll(async () => (await pageBreak.boundingBox())?.y).toBe(top);
     return line.slice(0, line.indexOf('#'));
   };
   const atTheEnd = end.words.trimEnd();
@@ -261,6 +264,10 @@ test('the caret stays on its page when the last row is short', async ({ playwrig
   await page.mouse.click(column, end.last - end.height);
   await page.keyboard.press('ArrowDown');
   expect(await written(), 'down from the row above').toBe(atTheEnd);
+  await page.mouse.click(end.edge - 1, end.last - 2 * end.height);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  expect(await written(), 'down along the ends of the rows').toBe(atTheEnd);
   await page.mouse.click(end.left + 1, end.next + end.height);
   await page.keyboard.press('ArrowUp');
   expect(await written(), 'up along the beginnings of the rows').toBe(end.words);

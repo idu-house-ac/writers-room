@@ -11,7 +11,7 @@ export type FileLine = SheetLine;
 /** What was in a file and has no place in a script here, or has another one now. */
 export const WHAT = [
   'dual', 'note', 'alternative', 'omittedText', 'omittedScene', 'section', 'synopsis', 'song', 'tight', 'emptyLines', 'pageBreak', 'sceneNumber', 'titlePage',
-  'otherKind', 'outline', 'look', 'tag', 'revision', 'picture', 'header', 'boards', 'continued',
+  'otherKind', 'outline', 'look', 'tag', 'revision', 'picture', 'header', 'boards', 'continued', 'paper',
 ] as const;
 export type What = (typeof WHAT)[number];
 

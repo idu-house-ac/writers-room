@@ -125,13 +125,23 @@ describe('any file', () => {
     expect(open('script.txt', 'Title: A\n\n.SHED\n\n@Mc\nHi.')).toMatchObject({ kind: 'fountain', lines: [{ element: 'sceneHeading' }, { element: 'character' }, { element: 'dialogue' }] });
     expect(open('script.txt', '<?xml version="1.0"?><FinalDraft><Content><Paragraph Type="Shot"><Text>x</Text></Paragraph></Content></FinalDraft>')).toMatchObject({ kind: 'fdx', lines: [{ element: 'shot' }] });
   });
+  it('reads scenes from an answer to an email, where every line begins with a sign', () => {
+    const { kind, lines } = open('mail.txt', 'Here it is:\n\n> INT. KITCHEN - DAY\n>\n> Rain.\n>\n> ANNA\n> Not again.\n>\n> EXT. STREET - NIGHT\n>\n> Nobody.\n');
+    expect(kind).toBe('txt');
+    expect(lines.map(({ element, runs }) => `${element}: ${runsText(runs)}`)).toEqual([
+      'action: Here it is:', 'sceneHeading: INT. KITCHEN - DAY', 'action: Rain.', 'character: ANNA', 'dialogue: Not again.', 'sceneHeading: EXT. STREET - NIGHT', 'action: Nobody.',
+    ]);
+  });
   it('our own text is no Fountain, whatever somebody has written in it', () => {
     const long = 'The rain has stopped, and water runs down the windows of the last bus to the harbour, where nobody waits.';
     const lines: FileLine[] = [['action', '====='], ['action', long], ['character', 'ANNA'], ['dialogue', long], ['action', '# 7 [[sic]]']].map(([element, text]) => ({ element: element as FileLine['element'], runs: [{ text: text! }] }));
     for (const titlePage of [null, { ...EMPTY_TITLE_PAGE, title: 'A', contact: 'Contact: Ann Other' }]) {
-      const back = open('a.txt', toText({ title: 'x', lines, titlePage, setup: { formatProfile: 'feature', headingSpace: 2 } }));
-      expect(back.kind).toBe('txt');
-      expect(back.lines.map(({ runs }) => runsText(runs))).toEqual(expect.arrayContaining(lines.map(({ runs }) => runsText(runs))));
+      const text = toText({ title: 'x', lines, titlePage, setup: { formatProfile: 'feature', headingSpace: 2 } });
+      for (const each of [text, text.replace(/\r?\n/g, '\r\n')]) {
+        const back = open('a.txt', each);
+        expect(back.kind).toBe('txt');
+        expect(back.lines.map(({ runs }) => runsText(runs))).toEqual(expect.arrayContaining(lines.map(({ runs }) => runsText(runs))));
+      }
     }
   });
   it.each([

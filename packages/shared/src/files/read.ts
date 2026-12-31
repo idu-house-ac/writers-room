@@ -5,6 +5,7 @@ import { readFdx } from './fdxRead';
 import { readFountain } from './fountainRead';
 import { SCRIPT_LIMITS } from './index';
 import { readPlainText } from './plainText';
+import { unquoted } from './quoted';
 import { oneLine, type ReadScript } from './script';
 import { UnreadableFile } from './unreadable';
 
@@ -37,9 +38,9 @@ const starts = (bytes: Uint8Array, text: string) => [...text].every((char, i) =>
 /** The first line of a title page in Fountain. */
 const TITLE_PAGE = /^\s*(?:Title|Credit|Authors?|Source|Draft date|Contact):/;
 /** Signs that nobody but Fountain uses for this. */
-const SIGNS = /^\.[A-Z][^.]|^@\S.*\n\S|^>.*<$|^={3,}$|^#{1,6} \S|\[\[[^\]]+\]\]|^.*\S #[\w.-]+#$|^!\S|^~\S/m;
+const SIGNS = /^\.[A-Z][^.]|^@\S.*\r?\n\S|^>.*<$|^={3,}$|^#{1,6} \S|\[\[[^\]]+\]\]|^.*\S #[\w.-]+#$|^!\S|^~\S/m;
 /** A name in the middle of the paper, and its speech below it: this is how a page looks. There "=====" is only a row of signs, and lines end where the paper ends. */
-const LAID_OUT = /^(?: {10,}|\t{2,})\S.*\n(?: {4,}|\t)\S/m;
+const LAID_OUT = /^(?: {10,}|\t{2,})\S.*\r?\n(?: {4,}|\t)\S/m;
 const isFountain = (text: string) => TITLE_PAGE.test(text) || (SIGNS.test(text) && !LAID_OUT.test(text));
 
 function read(name: string, bytes: Uint8Array): ReadScript & Pick<ScriptFromFile, 'kind'> & { guessed: boolean } {
@@ -56,7 +57,8 @@ function read(name: string, bytes: Uint8Array): ReadScript & Pick<ScriptFromFile
   if (bytes.length > MOST_BYTES.text) throw new UnreadableFile('too large');
   checkSize(text);
   if (/\.(?:fountain|spmd)$/i.test(name) || isFountain(text)) return { ...readFountain(text), kind: 'fountain', guessed };
-  return { lines: readPlainText(text).lines, titlePage: null, headingSpace: null, left: [], kind: 'txt', guessed };
+  const { lines, left } = readPlainText(unquoted(text)?.text ?? text);
+  return { lines, titlePage: null, headingSpace: null, left, kind: 'txt', guessed };
 }
 
 /** "The_Long_Night - 2026-12-30.fdx" is "The Long Night". Our own files have the day in their names. */

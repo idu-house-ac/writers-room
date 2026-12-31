@@ -54,6 +54,44 @@ describe('text that is pasted from another program', () => {
     expect(inShort(fountain).lines.filter((line) => line.includes('>'))).toHaveLength(2);
     expect(inShort('> ONE <\n\n> TWO <\n\n> THREE <').lines.filter((line) => line.includes('>'))).toHaveLength(3);
   });
+  describe('paragraphs', () => {
+    const rows = ['INT. DINER - NIGHT', 'Through the window, we see Sarah and James still at the table.', 'A black SUV idles at the curb', 'and nobody gets out.', 'SARAH', 'Do you see that?', 'JAMES', 'See what?'];
+    const elements = ['sceneHeading', 'action', 'action', 'action', 'character', 'dialogue', 'character', 'dialogue'];
+    const lines = (shown: readonly (readonly TextRun[])[], text: string, isLook = true) => pastedText(shown, text, isLook).read([]).lines.map(({ element, runs }) => `${element}: ${read([runs])[0]}`);
+    const wanted = rows.map((row, i) => `${elements[i]}: ${row}`);
+    it('stay apart when the other program has one for each line', () => {
+      expect(lines(rows.map((text) => [{ text }]), rows.join('\n'))).toEqual(wanted);
+      // With another text beside it, and with a sign in front of each line of an answer.
+      expect(lines(rows.map((text) => [{ text }]), `**${rows.join('\n')}**`)).toEqual(wanted);
+      expect(lines(rows.map((text) => [{ text: `> ${text}` }]), rows.map((text) => `> ${text}`).join('\n'))).toEqual(wanted);
+      // An open bracket takes nothing from the next one.
+      expect(lines(['INT. A - DAY', 'SARAH', '(to James', 'Look.'].map((text) => [{ text }]), 'INT. A - DAY\nSARAH\n(to James\nLook.').slice(2)).toEqual(['parenthetical: (to James', 'dialogue: Look.']);
+    });
+    const page = ['INT. DINER - NIGHT', 'Through the window, we see Sarah and James still at the', 'table. A black SUV idles at the curb. The driver watches', 'them and does nothing, for a long time, until the rain', 'stops.', 'SARAH', 'Do you see that? They are here', 'again, and I do not know who', 'sent them.', 'JAMES', 'See what?'];
+    const whole = ['sceneHeading: INT. DINER - NIGHT', 'action: Through the window, we see Sarah and James still at the table. A black SUV idles at the curb. The driver watches them and does nothing, for a long time, until the rain stops.', 'character: SARAH', 'dialogue: Do you see that? They are here again, and I do not know who sent them.', 'character: JAMES', 'dialogue: See what?'];
+    it('are put together from the lines of a printed page or an email', () => {
+      // Only text: the editor makes a paragraph of each line itself.
+      expect(lines(page.map((text) => [{ text }]), page.join('\n'), false)).toEqual(whole);
+      expect(lines([[{ text: page.join('\u2028') }]], page.join('\n'))).toEqual(whole);
+      // Some programs make a paragraph of each of its lines.
+      expect(lines(page.map((text) => [{ text }]), page.join('\n'))).toEqual(whole);
+    });
+    it('go on where a page ended', () => {
+      const cut = ['INT. DINER - NIGHT', 'SARAH', 'They are here again, and I do', '(MORE)', '2.', "SARAH (CONT'D)", 'not know who sent them.'];
+      expect(lines(cut.map((text) => [{ text }]), cut.join('\n'))).toEqual(['sceneHeading: INT. DINER - NIGHT', 'character: SARAH', 'dialogue: They are here again, and I do not know who sent them.']);
+    });
+  });
+  it('has the capitals that were shown, whichever of the two forms has them', () => {
+    const shown = [[{ text: 'INT. SHED - DAY' }], [bold('MARTHA')], [{ text: 'Not tonight.' }]];
+    const { lines, read: script } = pastedText(shown, 'Int. shed - day\r\nMartha\r\nNot tonight.\r\n', true);
+    expect(read(lines)).toEqual(['INT. SHED - DAY', '*MARTHA*', 'Not tonight.']);
+    expect(script(['Martha']).lines.map(({ element }) => element)).toEqual(['sceneHeading', 'character', 'dialogue']);
+  });
+  it('says which words were left out as the headers of pages', () => {
+    const rain = Array.from({ length: 20 }, (_, i) => `\nIt rains for the ${i + 1}th hour, and the harbour is empty.\n`).join('');
+    const text = `INT. SHED - DAY\n${rain}\nTHE KEEPER 3/4/26   2.\n${rain}\nTHE KEEPER 3/4/26   3.\n${rain}\n4.\n${rain}\n5.\n`;
+    expect(pastedText(text.split('\n').map((row) => [{ text: row }]), text, false).read([]).headers).toEqual(['THE KEEPER 3/4/26 2.', 'THE KEEPER 3/4/26 3.']);
+  });
   it('never loses a letter', () => {
     const texts = ['a\tb', '\u00a0', 'İi\nx', '👨\u200d👩\n\u200b', 'x\u2028\n\ny\r\nz', '\n', ' '];
     for (const a of texts) for (const b of texts) for (const told of [a + b, b, '']) {

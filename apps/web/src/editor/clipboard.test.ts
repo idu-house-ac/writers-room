@@ -211,6 +211,30 @@ describe('text from another program', () => {
     // Some programs give no plain text along with it.
     expect(page({ html }).look).toEqual(RECOGNISED);
   });
+  describe('that is only shown in capitals', () => {
+    const wanted = RECOGNISED.map((line) => line.replace(/[*_=]/g, ''));
+    const small = TEXT.replace('INT. SHED - DAY', 'Int. shed - day').replace('MARTHA', 'Martha');
+    const up = 'style="font-weight:400; text-transform: uppercase"';
+    it.each([
+      ['by the lines themselves', `<p ${up}>Int. shed - day</p><p>Martha never sits.</p><p><span ${up}>Mar<i style="font-style:normal">tha</i></span></p><p>Not tonight.</p>`],
+      ['by the block around them, but for one line', `<div ${up}><p>Int. shed - day</p><p style="text-transform:none">Martha never sits.</p><p>Martha</p><p style="Text-Transform:none">Not tonight.</p></div>`],
+      ['by a style with a name', `<html><head><style><!-- /* Definitions } */ @font-face {font-family:Courier;} p.Scene, p.Name:odd(, p.x {text-transform:uppercase;} p.Name {margin:0; text-transform:uppercase;} p.Scene {color:red; text-transform:uppercase} --></style></head><body><p class=Scene>Int. shed - day</p><p class=MsoNormal>Martha never sits.</p><p class=Name>Martha</p><p class=MsoNormal>Not tonight.</p></body></html>`],
+    ])('is in capitals: %s', (_, html) => {
+      // Word gives the letters as they were typed, a browser gives them as they were shown, and some programs give nothing.
+      for (const text of [small, TEXT, undefined]) expect(page({ html, text }).look, text).toEqual(wanted);
+    });
+    it('but not small capitals, and not what Ctrl+Shift+V brings', () => {
+      expect(page({ html: '<p style="font-variant:small-caps">Martha</p><p>waits</p>', text: 'Martha\nwaits' }).look).toEqual(['action: Martha', 'action: waits']);
+      expect(page({ html: `<p ${up}>Martha</p><p>waits</p>`, text: 'Martha\nwaits' }, true).look).toEqual(['action: Martha', 'action: waits']);
+    });
+  });
+  it('has a line for each paragraph of a word processor, however short they are', () => {
+    const rows = ['INT. DINER - NIGHT', 'Through the window, we see Sarah and James still at the table.', 'A black SUV idles at the curb. The driver watches them.', 'SARAH', 'Do you see that?', 'JAMES', 'See what?'];
+    const { look } = page({ html: rows.map((row) => `<p class=MsoNormal>${row}<o:p></o:p></p>`).join('\r\n'), text: rows.join('\r\n') });
+    expect(look.map((line) => line.replace(/^\w+: /, ''))).toEqual(rows);
+    // Without the paragraphs these can be the lines of a printed page.
+    expect(page({ text: rows.join('\n') }).look[1]).toBe(`action: ${rows[1]} ${rows[2]}`);
+  });
   it('keeps the words of a table apart', () => {
     const html = '<table><tr><td>milk</td><td>two</td></tr><tr><th>bread</th><td><b>one</b></td></tr></table>';
     expect(page({ html, text: 'milk\ttwo\nbread\tone' }).look).toEqual(['action: milk two', 'action: bread *one*']);

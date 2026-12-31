@@ -3,7 +3,7 @@
 //   ELSEWHERE_SESSIONS=10000 pnpm --filter @writers-room/web test elsewhere
 import { describe, expect, it } from 'vitest';
 import type { ToastButton } from '../src/components/Toasts';
-import { countOf, tellPasted } from '../src/editor/pasted';
+import { countOf, leftOutOf, tellPasted } from '../src/editor/pasted';
 import { ELSEWHERE } from './alone';
 import { L, Room, type Person } from './room';
 import { random } from './simulate';
@@ -58,6 +58,24 @@ describe('what is said when a script was pasted', () => {
     const line = (element: 'sceneHeading' | 'character' | 'action', text: string) => ({ element, runs: [{ text }] });
     expect(countOf([line('sceneHeading', 'INT. A'), line('sceneHeading', 'INT. B'), line('action', 'x')])).toBe('2 scenes');
     expect(countOf([line('character', 'Nina'), line('character', "NINA (CONT'D)")])).toBe('1 character');
+  });
+  it('names the headers of pages that were left out, but not what pages here have by themselves', () => {
+    const rain = Array.from({ length: 20 }, (_, i) => `It rains for the ${i + 1}th hour, and the harbour is empty.\n\n`).join('');
+    const paper = (header: string) => `INT. SHED - DAY\n\n${rain}${header}2.\n\n${rain}MARTHA\nI knew\n(MORE)\n\n${header}3.\n\nMARTHA (CONT'D)\nit.\n\n${rain}${header}4.\n\n${rain}`;
+    const { ann, at } = open(['1', '']);
+    at.paste(paper(''));
+    expect(at.message).toBe('Pasted as a script: 1 scene, 1 character. Paste as plain lines');
+    expect(read(ann)).toHaveLength(1 + 4 * 20 + 2);
+    at.paste(paper('BLUE REVISION 3/4/26     '));
+    expect(at.message).toBe('Pasted as a script: 1 scene, 1 character. Left out as page headers: “BLUE REVISION 3/4/26 2.” and 2 more. Paste as plain lines');
+    expect(leftOutOf([`${'The Keeper of the Light '.repeat(3)}7.`])).toBe(' Left out as a page header: “The Keeper of the Light The K…”.');
+  });
+  it('has it all in the plain lines, which the button brings', async () => {
+    const { ann, at } = open(['1', '']);
+    at.paste('INT. SHED - DAY\n\nMARTHA\nI knew\n(MORE)\n\n12.\n\nMARTHA (CONT’D)\nit.');
+    expect(read(ann)).toEqual(['sceneHeading: INT. SHED - DAY', 'character: MARTHA', 'dialogue: I knew it.']);
+    await at.press();
+    expect(ann.lines.map(({ text }) => text)).toEqual(['INT. SHED - DAY', 'MARTHA', 'I knew', '(MORE)', '12.', 'MARTHA (CONT’D)', 'it.']);
   });
   it('is not sure about half a heading', async () => {
     const { ann, at } = open(['1', 'Before.']);

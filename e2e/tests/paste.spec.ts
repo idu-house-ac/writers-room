@@ -120,6 +120,29 @@ test('half a heading is not enough, but one press makes a script of it, whatever
   await expect(message(olive.page)).toContainText('It looks like a script.');
 });
 
+test('names and answers with numbers stay, paragraphs stay apart, and what is shown in capitals is in capitals', async ({ room }) => {
+  const { olive } = await room();
+  const rows = ['Int. bank - day', 'Through the window we see that both of the guards are asleep.', 'A clock strikes twice. Nobody comes to look what it is about.', 'Cop 1', 'How many?', 'Cop 2', '42.', 'Cop 1', 'When?'];
+  const html = `<html><head><style><!-- p.Up {margin:0in; text-transform:uppercase;} --></style></head><body>${rows.map((row) => `<p class=${/^(Int|Cop)/.test(row) ? 'Up' : 'MsoNormal'}>${row}<o:p></o:p></p>`).join('\r\n')}</body></html>`;
+  await copied(olive, rows.join('\r\n'), html);
+  await olive.click('Rain. Tomas');
+  await paste(olive);
+  await olive.reads(withLines(SCRIPT, 'action: Rain.', 'sceneHeading: INT. BANK - DAY', `action: ${rows[1]}`, `action: ${rows[2]}`, 'character: COP 1', 'dialogue: How many?', 'character: COP 2', 'dialogue: 42.', 'character: COP 1', 'dialogue: When?'));
+  await expect(message(olive.page)).toContainText('Pasted as a script: 1 scene, 2 characters.');
+});
+
+test('the pages of a printed script lose their numbers and headers, and the message names the headers', async ({ room }) => {
+  const { olive } = await room();
+  const rain = Array.from({ length: 20 }, (_, i) => `It rains for the ${i + 1}th hour, and the harbour is empty.`);
+  const text = ['INT. SHED - DAY', ...rain, 'BLUE REVISION 3/4/26   2.', ...rain, 'NADIA\nI knew that you would\n(MORE)', 'BLUE REVISION 3/4/26   3.', "NADIA (CONT'D)\ncome back.", ...rain].join('\n\n');
+  await copied(olive, text);
+  await olive.click('Rain. Tomas');
+  await paste(olive);
+  const lines = rain.map((line) => `action: ${line}`);
+  await olive.reads(withLines(SCRIPT, 'action: Rain.', 'sceneHeading: INT. SHED - DAY', ...lines, ...lines, 'character: NADIA', 'dialogue: I knew that you would come back.', ...lines));
+  await expect(message(olive.page)).toContainText('Pasted as a script: 1 scene, 1 character. Left out as page headers: “BLUE REVISION 3/4/26 2.” and 1 more.');
+});
+
 test('only the words with Shift, and ordinary text stays as it is', async ({ room }) => {
   const { olive } = await room();
   await olive.click('Rain. Tomas');

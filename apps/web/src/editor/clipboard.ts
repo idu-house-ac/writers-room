@@ -6,6 +6,7 @@ import { Plugin, PluginKey, Selection, TextSelection, type EditorState, type Tra
 import type { EditorView } from '@tiptap/pm/view';
 import { pastedText, shownText, type ElementType, type FileLine, type FormatProfile, type PastedText } from '@writers-room/shared';
 import { docBlocks, lineId, LISTS } from './blocks';
+import { withShownCapitals } from './capitals';
 import { LINE, elementOf } from './elements';
 import { paginationKey } from './pagination';
 import { bindingOf, wasAtEnd } from './sync/binding';
@@ -231,6 +232,8 @@ export interface Pasted {
   isScript: boolean;
   /** What it is as a script. */
   script: readonly FileLine[];
+  /** The headers of pages that are not in it. */
+  headers: readonly string[];
   /** The lines that it is in now, by their ids. */
   ids: readonly (string | null)[];
   /** Puts the same text in where the caret is, in the other way. */
@@ -269,9 +272,9 @@ export function putInText(page: Page, text: PastedText, profile: FormatProfile, 
   if (isScript) asScript(found!.lines);
   else asLines();
   if (!found || !(isScript || found.hasHeading)) return null;
-  const script = isScript ? found.lines : text.read(names, true).lines;
+  const { lines: script, headers } = isScript ? found : text.read(names, true);
   if (!isScript && !script.some(({ element }) => element === 'sceneHeading')) return null;
-  return { isScript, script, ids: changedWindow(doc, page.state.doc).after.map(({ id }) => id), other: isScript ? asLines : () => asScript(script) };
+  return { isScript, script, headers, ids: changedWindow(doc, page.state.doc).after.map(({ id }) => id), other: isScript ? asLines : () => asScript(script) };
 }
 
 /**
@@ -352,10 +355,12 @@ export function clipboardPlugin(profile: FormatProfile, step: () => void, onPast
         plain = false;
         if (html.includes(' data-element="')) return html;
         // The editor would put the words on both sides of a line break, and of the edge of a table cell, together.
-        return html
-          .replace(/<br class="?Apple-interchange-newline"?>/gi, '')
-          .replace(/\s{0,99}<br\b[^>]*>\s{0,99}/gi, LINE_BREAK)
-          .replace(/<\/t[dh]>(\s{0,99}<\/tr>)?/gi, (end, row) => (row ? LINE_BREAK : ' ') + end);
+        return withShownCapitals(
+          html
+            .replace(/<br class="?Apple-interchange-newline"?>/gi, '')
+            .replace(/\s{0,99}<br\b[^>]*>\s{0,99}/gi, LINE_BREAK)
+            .replace(/<\/t[dh]>(\s{0,99}<\/tr>)?/gi, (end, row) => (row ? LINE_BREAK : ' ') + end),
+        );
       },
       handlePaste(view, event, slice) {
         if (!slice.content.size) return false;

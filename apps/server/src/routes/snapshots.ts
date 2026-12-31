@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ELEMENT_TYPES, SNAPSHOT_LISTS, titlePageOf, type SnapshotPage, type SnapshotSummary, type TitlePage } from '@writers-room/shared';
+import { ELEMENT_TYPES, SCRIPT_LIMITS, SNAPSHOT_LISTS, titlePageOf, type SnapshotPage, type SnapshotSummary, type TitlePage } from '@writers-room/shared';
 import { MARKS, type ScriptLine } from '@writers-room/shared/script';
 import type { AppContext } from '../app';
 import { unsentLinesOf } from '../convert';
@@ -27,8 +27,8 @@ export const titlePageSchema = z.record(z.string(), z.unknown()).transform(title
 
 const pageSchema = z.object({ list: z.enum(SNAPSHOT_LISTS).optional(), limit: z.coerce.number().int().positive().optional() });
 
-/** What a browser had without a connection can be a whole script: about 1 MB for a feature. */
-export const LARGE = { bodyLimit: 16 * 1024 * 1024 };
+/** What a browser had without a connection, or somebody has in a file, can be a whole script: about 1 MB for a feature. */
+export const LARGE = { bodyLimit: SCRIPT_LIMITS.bytes };
 
 export async function snapshotRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Keep what somebody had written as a version of its own. Says whether it is not the script as it is now anyway. */

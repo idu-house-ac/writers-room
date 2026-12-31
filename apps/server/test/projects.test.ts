@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SCRIPT_LIMITS } from '@writers-room/shared';
 import { addMember, afterQuery, cookieFrom, createProject, createTestApp, makeUser, tokenFromMail, until, wait, type TestContext } from './helpers';
 import { openPage, storedText } from './page';
 
@@ -258,6 +259,43 @@ describe('scripts of projects', () => {
     for (const wrong of [[{ id: 'one', element: 'song', runs: [] }], [{ element: 'action' }], 'text']) {
       expect((await post('/api/projects', stranger.cookie, { title: 'Night Shift', formatProfile: 'feature', lines: wrong })).statusCode).toBe(400);
     }
+  });
+
+  it('can come from a file that somebody on the team has brought', async () => {
+    const line = (text: string) => ({ id: 'one', element: 'action', runs: [{ text }] });
+    const bring = (cookie: string, lines: unknown[], more = {}) => post('/api/projects', cookie, { title: 'Lighthouse', formatProfile: 'feature', headingSpace: 1, from: 'file', lines, ...more });
+    const made = await bring(owner.cookie, [line('It rains.')], { titlePage: { title: 'LIGHTHOUSE', authors: 'Ann Other' } });
+    expect([made.statusCode, made.json().project]).toEqual([201, expect.objectContaining({ title: 'Lighthouse', headingSpace: 1, pageCount: 1, myRole: 'owner' })]);
+    expect(await ctx.live.read(made.json().project.id)).toMatchObject({ lines: [{ element: 'action', runs: [{ text: 'It rains.' }] }], titlePage: { title: 'LIGHTHOUSE', authors: 'Ann Other' } });
+
+    // A guest can save a script that only their browser has, but not start a project with a file.
+    const guest = await makeUser(ctx, 'guest@files.example.com', 'Gus', 'guest');
+    const refused = await bring(guest.cookie, [line('It rains.')]);
+    expect([refused.statusCode, refused.json().error.code]).toEqual([403, 'team_only']);
+
+    // The page looks at the same limits before it sends anything.
+    for (const [lines, status] of [
+      [Array(SCRIPT_LIMITS.lines).fill(line('x')), 201],
+      [Array(SCRIPT_LIMITS.lines + 1).fill(line('x')), 400],
+      [[line('x'.repeat(SCRIPT_LIMITS.lineChars))], 201],
+      [[line('x'.repeat(SCRIPT_LIMITS.lineChars + 1))], 400],
+      [Array(20).fill(line('x'.repeat(SCRIPT_LIMITS.bytes / 20))), 413],
+    ] as const) {
+      expect((await bring(owner.cookie, lines as unknown[])).statusCode).toBe(status);
+    }
+  });
+
+  it('can be saved by a guest ten times a day', async () => {
+    const [guest, other] = [await makeUser(ctx, 'busy@files.example.com', 'Bea', 'guest'), await makeUser(ctx, 'calm@files.example.com', 'Cal', 'guest')];
+    await makeUser(ctx, 'admin@files.example.com', 'Ada', 'admin');
+    const save = (cookie: string) => post('/api/projects', cookie, { title: 'Mine', formatProfile: 'feature', lines: [{ id: 'one', element: 'action', runs: [{ text: 'It rains.' }] }] });
+    // Also when all of them come at the same moment.
+    const answers = (await Promise.all(Array.from({ length: 12 }, () => save(guest.cookie)))).map((res) => res.statusCode).toSorted();
+    expect(answers).toEqual([...Array(10).fill(201), 429, 429]);
+    expect((await save(guest.cookie)).json().error.message).toBe('You have saved 10 scripts since yesterday, and that is the most in one day. Keep this page open, and ask an administrator of Writers Room.');
+    expect([(await save(other.cookie)).statusCode, (await save(owner.cookie)).statusCode]).toEqual([201, 201]);
+    await ctx.db.query(`update projects set created_at = now() - interval '25 hours' where created_by = $1`, [guest.id]);
+    expect((await save(guest.cookie)).statusCode).toBe(201);
   });
 
   it('are copied as they read right now, without their history', async () => {

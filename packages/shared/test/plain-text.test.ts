@@ -107,6 +107,9 @@ describe('a script that comes as plain text', () => {
     });
     it('are no scenes that were taken out', () => {
       expect(names(['12 OMITTED', '13 INT. SHED - DAY', 'She waits.', 'MARTHA', 'You are late.', '14 OMITTED', '15 EXT. PIER - DAY', 'Gulls.', 'OMITTED', 'The boat is gone.', 'OMITTED', 'The boat is back.', 'MARTHA', 'You are early.'])).toEqual(['MARTHA', 'MARTHA']);
+      const { lines, left } = readPlainText(['12 INT. SHED - DAY 12', 'She waits.', 'MARTHA', 'You are late.', '13 OMITTED 13', '14 OMITTED 14', '15 EXT. PIER - DAY 15', 'Gulls.', 'MARTHA', 'You are early.'].join('\n'));
+      expect(lines.map(({ element, runs }) => `${element}: ${runsText(runs)}`)).toEqual(['sceneHeading: INT. SHED - DAY', 'action: She waits.', 'character: MARTHA', 'dialogue: You are late.', 'sceneHeading: OMITTED', 'sceneHeading: OMITTED', 'sceneHeading: EXT. PIER - DAY', 'action: Gulls.', 'character: MARTHA', 'dialogue: You are early.']);
+      expect(left.map(({ text }) => text)).toEqual(['12', '13', '14', '15']);
     });
   });
   it('knows who speaks in this script', () => {

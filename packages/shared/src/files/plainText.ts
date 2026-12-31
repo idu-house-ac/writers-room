@@ -74,7 +74,7 @@ interface Row {
 }
 
 const PREFIX = String.raw`(?:INT\.?\s?\/\s?EXT|EXT\.?\s?\/\s?INT|I\.?\/E|INT|EXT|EST)`;
-const NUMBERED = new RegExp(String.raw`^([A-Z]{0,2}\d{1,4}[A-Z]{0,2})\.?\s+(?=${PREFIX}[. ])`);
+const NUMBERED = new RegExp(String.raw`^([A-Z]{0,2}\d{1,4}[A-Z]{0,2})\.?\s+(?=${PREFIX}[. ]|OMIT(?:TED)?\b)`);
 /** In a script with scene numbers: a number in the margin and then capitals, whatever they say. */
 const MARGIN = /^([A-Z]{0,2}\d{1,4}[A-Z]{0,2})\.?\s{2,}(?=[^\p{Ll}]*\p{Lu}[^\p{Ll}]*$)/u;
 const HEADING = new RegExp(String.raw`^${PREFIX}(?:\.\s*|\s+)\S`);

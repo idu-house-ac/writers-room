@@ -262,7 +262,7 @@ body:has(.dialog-backdrop) .toasts { bottom: 8px; }
   .comments-panel { position: absolute; inset: 0 0 0 auto; z-index: 30; width: min(340px, 100%); }
   /* Below the way out. */
   .editor-screen.focus-mode .comments-panel { grid-area: 2 / 1; }
-  .paper-scroll { padding: 12px 12px 80px; }
+  .paper-scroll { padding: 12px 12px 120px; }
   .statusbar :is(.keys, .and-title) { display: none; }
   .statusbar { gap: 12px; }
   /* Below the whole head, wherever the button has gone to, and above the comments. */

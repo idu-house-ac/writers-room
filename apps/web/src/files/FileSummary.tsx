@@ -35,7 +35,7 @@ function LeftOutThing({ thing, whereOf }: { thing: LeftOut; whereOf: (item: Item
           {items.slice(0, SHOWN).map((item, i) => (
             <li key={i}>
               {item.words && <p>{item.words}</p>}
-              <p className="small muted">{whereOf(item)}</p>
+              {whereOf(item) && <p className="small muted">{whereOf(item)}</p>}
             </li>
           ))}
           {items.length > SHOWN && <li className="small muted">… and {(items.length - SHOWN).toLocaleString('en-US')} more. “Copy all of this” takes all of them.</li>}
@@ -79,10 +79,10 @@ export function FileSummary({ file, script, busy, setBusy, onBack, onCreated }: 
   }, [lines, profile, title, titlePage]);
   const [preview, room] = useRoom<HTMLDivElement>();
 
-  const whereOf = ({ scene, line }: Item) => [scene, pageOfBlock[line] && `page ${pageOfBlock[line]}`].filter(Boolean).join(', ') || 'At the beginning';
+  const whereOf = ({ scene, line }: Item) => (line === null ? '' : [scene, pageOfBlock[line] && `page ${pageOfBlock[line]}`].filter(Boolean).join(', ') || 'At the beginning');
   const words = useRef<HTMLTextAreaElement>(null);
   async function copyAll(button: HTMLElement) {
-    const all = left.map(({ text, items }) => [text, ...items.map((item) => `- ${item.words ? `${item.words.replace(/\n/g, '\n  ')} ` : ''}(${whereOf(item)})`)].join('\n'));
+    const all = left.map(({ text, items }) => [text, ...items.map((item) => `- ${[item.words.replace(/\n/g, '\n  '), whereOf(item) && `(${whereOf(item)})`].filter(Boolean).join(' ')}`)].join('\n'));
     words.current!.value = [`${file}: what was not taken over`, ...all].join('\n\n');
     const done = await copyText(words.current!.value, words.current);
     setCopied(done ? 'yes' : 'no');

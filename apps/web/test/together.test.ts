@@ -1454,6 +1454,43 @@ describe('undo', () => {
     expect(ben.lines).toEqual(ann.lines);
   });
 
+  it('leaves the rest of a line what it is when a colleague has written in one of the lines that were pasted into it', () => {
+    const { room, ann, ben } = two(['1', 'Rain. He waits.']);
+    const read = () => ben.lines.map(({ element, text }) => `${element}: ${text}`);
+    ann.goTo(0, 5);
+    ann.insertText('INT. SHED - DAY\n\nTOMAS\nNo.\n');
+    room.settle();
+    expect(read()).toEqual(['action: Rain.', 'sceneHeading: INT. SHED - DAY', 'character: TOMAS', 'dialogue: No.', 'action:  He waits.']);
+    ben.goTo(3, 3);
+    ben.type(' Never.');
+    room.settle();
+    const written = read();
+    ann.undo.undo(ann.state);
+    room.settle();
+    expect(read()).toEqual(['action: Rain.', 'dialogue:  Never.', 'action:  He waits.']);
+    ann.undo.redo(ann.state);
+    room.settle();
+    expect(read()).toEqual(written);
+  });
+
+  it('puts a line together again that somebody has divided twice in one go, whoever has written in its middle', () => {
+    for (const writes of [false, true]) {
+      const { room, ann, ben } = two(['1', 'one two three']);
+      const at = ann.lines[0]!.pos + 1;
+      ann.view.dispatch(ann.state.tr.split(at + 7).split(at + 3));
+      room.settle();
+      expect(room.text).toBe('one /  two /  three');
+      if (writes) {
+        ben.goTo(1, 4);
+        ben.type('!');
+      }
+      room.settle();
+      ann.undo.undo(ann.state);
+      room.settle();
+      expect(room.text).toBe(writes ? 'one two! three' : 'one two three');
+    }
+  });
+
   it('brings back all of a line whose other half a colleague has taken out', () => {
     const { room, ann, ben } = two(['1', 'one'], ['2', 'two'], ['3', 'three']);
     ann.goTo(2, 0);

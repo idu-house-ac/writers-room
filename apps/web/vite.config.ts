@@ -20,7 +20,11 @@ export default defineConfig({
       '/collab': { target: apiTarget, ws: true, changeOrigin: false },
     },
   },
-  build: { outDir: 'dist' },
+  build: {
+    outDir: 'dist',
+    // Vite writes small files into the styles. The page may only use typefaces from its own address, and not those.
+    assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined),
+  },
   // Some tests play through thousands of sessions. On a busy computer that takes longer than the usual five seconds.
   test: { testTimeout: 60_000 },
 });

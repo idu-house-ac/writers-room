@@ -907,14 +907,19 @@ export class Pen {
       }
       return null;
     };
-    for (const { deed, segment, ids } of starts) {
-      // A line that was split goes together again. A new line that somebody else has written in stays. In one
-      // that is empty now there can still be what is left of a line that had been joined before the split.
-      if (goes.has(segment) ? segment.line!.parts.length > 1 : inBoth(ids, script.stillThere(deed.took)).length) {
+    const wasSplit = ({ deed, ids }: (typeof starts)[number]) => inBoth(ids, script.stillThere(deed.took)).length > 0;
+    /** New lines that stay, because somebody else has written in them. */
+    const stays = new Set(starts.flatMap((start) => (goes.has(start.segment) || wasSplit(start) ? [] : [start.segment])));
+    for (const start of starts) {
+      const { deed, segment } = start;
+      // A line that was split goes together again. In one that is empty now there can still be what is left of a
+      // line that had been joined before the split.
+      if (goes.has(segment) ? segment.line!.parts.length > 1 : wasSplit(start)) {
         let place = segment.place - 1;
         while (place >= 0 && (!order[place]!.line || goes.has(order[place]!.line!.parts[0]!))) place--;
         const above = order[place]?.line;
-        if (above && above === lineBehind(deed.behind)) {
+        // Behind a line that stays, what was there before would get the element of that one.
+        if (above && !stays.has(above.parts[0]!) && above === lineBehind(deed.behind)) {
           this.switchOff(segment.item, { to: leftOf(above, lengthOf(above)) });
           continue;
         }

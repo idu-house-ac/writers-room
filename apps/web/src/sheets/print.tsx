@@ -40,12 +40,20 @@ function end(): void {
   shown = null;
 }
 
-/** As long as this is on the screen, printing gives what `make` says. It is asked when somebody prints. */
-export function usePrintable(make: () => Printable | null): void {
+/** What Courier Prime has at any rate. */
+const USUAL = /[\0-\xff‘’“”–—…]+/g;
+
+/** As long as this is on the screen, printing gives what `make` says. It is asked when somebody prints. `words`: what is on the paper and not on the screen. */
+export function usePrintable(make: () => Printable | null, words = ''): void {
   const latest = useRef(make);
   useEffect(() => {
     latest.current = make;
   });
+  // Letters that are not on the screen have not been fetched either, and the browser does not wait for them.
+  const rare = words.replace(USUAL, '');
+  useEffect(() => {
+    if (rare) for (const face of ['400', '700']) void document.fonts?.load(`${face} 12pt "Noto Sans Mono"`, rare).catch(() => undefined);
+  }, [rare]);
   useEffect(() => {
     const ask = () => latest.current();
     open.push(ask);

@@ -60,7 +60,7 @@ const LAST_ANSWERS_MS = 2_000;
  * part is a key, which must not be kept, in whatever way somebody has written it. In the address of a PDF there is the name that
  * stands across its pages. The Caddyfile does the same for the log of the web server.
  */
-const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: readable(url).replace(/(\/(?:invites?|reset-password|confirm-email|read)\/+)[^/?#]+/gi, '$1…').replace(/(\/export)\?.*/i, '$1'), remoteAddress: ip });
+const logged = ({ method, url, ip }: FastifyRequest) => ({ method, url: readable(url).replace(/(\/(?:invites?|reset-password|confirm-email|read)\/+)[^/?#]+/gi, '$1…').replace(/(\/export)\?.*/i, '$1').replace(/[0-9a-f]{32}[0-9a-z]{26}/gi, '…'), remoteAddress: ip });
 function readable(url: string): string {
   try {
     return decodeURIComponent(url);

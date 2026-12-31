@@ -23,8 +23,10 @@
 .first-pages > div { max-height: 560px; overflow: auto; padding: 1px 2px 12px; }
 .first-pages .fitted { margin: 0 auto; }
 /* However much was left out, the way on is always there. */
+.dialog:has(.file-end) { scroll-padding-bottom: 88px; }
 .file-end { position: sticky; bottom: -24px; grid-column: 1 / -1; margin: 0 -24px -24px; padding: 14px 24px 18px; border-top: 1px solid var(--border); background: var(--surface); }
 @media (max-width: 860px) {
   .file-summary { grid-template-columns: minmax(0, 1fr); }
+  .dialog:has(.file-end) { scroll-padding-bottom: 128px; }
   .first-pages > div { max-height: 420px; }
 }

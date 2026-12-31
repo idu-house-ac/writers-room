@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { can, NO_NAME, ROLE_DESCRIPTIONS, ROLE_LABELS, ROLES, type InviteSummary, type MailResult, type MemberSummary, type ProjectDetail, type Role } from '@writers-room/shared';
 import { api, errorMessage } from '../api';
 import { useAuth } from '../auth';
-import { focusAgain, inView } from '../lib/focus';
+import { focusAgain, inView, useKeptFocus } from '../lib/focus';
 import { timeAgo } from '../lib/time';
 import { Avatar } from './Avatar';
 import { copyText, CopyLink } from './copy';
@@ -20,7 +20,8 @@ interface Answer {
   text: string;
   email: string;
   link: string;
-  copied: boolean;
+  /** null: nobody has tried. */
+  copied: boolean | null;
   /** An email with the link is on its way. */
   sent?: boolean;
 }
@@ -107,6 +108,7 @@ export function ShareDialog(props: {
     focusAgain(pressed.current.button, pressed.current.headline);
     pressed.current = null;
   }, [busy]);
+  const onFocus = useKeptFocus(project);
   const ask = (next: Asking | null) => {
     setAsking(next);
     setError(null);
@@ -126,7 +128,7 @@ export function ShareDialog(props: {
       const r = await api<{ invites: InviteSummary[]; link: string; mail: MailResult }>(`/projects/${project.id}/invites`, { method: 'POST', body: { email: to, role } });
       applyInvites(r.invites);
       const account = r.invites.find((invitation) => invitation.email === to)?.account ?? null;
-      setAnswer({ place: 'form', text: inviteAnswer(r.mail, to, account, iAmAdmin), email: to, link: r.link, copied: false, sent: r.mail === 'sent' });
+      setAnswer({ place: 'form', text: inviteAnswer(r.mail, to, account, iAmAdmin), email: to, link: r.link, copied: null, sent: r.mail === 'sent' });
       // They can be typing the next one already.
       setEmail((now) => (now.trim().toLowerCase() === to ? '' : now));
     });
@@ -136,7 +138,7 @@ export function ShareDialog(props: {
     run(invitation.id, async () => {
       const r = await api<{ invites: InviteSummary[]; link: string; mail: MailResult }>(`/projects/${project.id}/invites/${invitation.id}/resend`, { method: 'POST' });
       applyInvites(r.invites);
-      setAnswer({ place: invitation.id, text: inviteAnswer(r.mail, invitation.email, invitation.account, iAmAdmin), email: invitation.email, link: r.link, copied: false, sent: r.mail === 'sent' });
+      setAnswer({ place: invitation.id, text: inviteAnswer(r.mail, invitation.email, invitation.account, iAmAdmin), email: invitation.email, link: r.link, copied: null, sent: r.mail === 'sent' });
     });
 
   const newLink = (invitation: InviteSummary) =>
@@ -409,6 +411,7 @@ export function ShareDialog(props: {
       <div
         className="stack"
         style={{ gap: 22 }}
+        onFocus={onFocus}
         onKeyDown={(e) => {
           if (e.key !== 'Escape' || !asking || !isThere(asking.place)) return;
           // Only the question goes away, not the window.

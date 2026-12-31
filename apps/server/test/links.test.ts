@@ -136,7 +136,7 @@ describe('making a link', () => {
 
   it('is refused with a name across the pages that would be a row of boxes', async () => {
     for (const wrong of ['漢字', 'שלום', 'Dana 漢']) expect((await make(ada, { watermark: wrong })).json().error.message, wrong).toBe('The PDF has no typeface for some letters of the name across the pages. Write it in Latin letters.');
-    for (const right of ['Žofie Ọlá', 'Ελένη', 'Дарья', 'Dana 🎬']) expect((await make(ada, { watermark: right })).statusCode, right).toBe(201);
+    for (const right of ['Žofie Ọlá', 'Ελένη', 'Дарья', 'Dana 🎬', '👩\u200d💻 Dana']) expect((await make(ada, { watermark: right })).statusCode, right).toBe(201);
     // On the screen every browser has typefaces of its own.
     expect((await make(ada, { watermark: '漢字', buttons: false })).statusCode).toBe(201);
   });
@@ -306,9 +306,9 @@ describe('a link ends', () => {
   it('when its time is over, and whoever made it can go on with the same address', async () => {
     const key = await keyFor(ada, { lasts: 'week' });
     const [{ id, expiresAt }] = (await links()) as [ReadLink];
-    // A day longer than the week, so that the day that the list says is a whole one.
-    expect(Date.parse(expiresAt!) - Date.now()).toBeGreaterThan(7.9 * 86_400_000);
-    expect(Date.parse(expiresAt!) - Date.now()).toBeLessThan(8.1 * 86_400_000);
+    // Two days longer than the week, so that the day that the list says is a whole one, also for a reader far away.
+    expect(Date.parse(expiresAt!) - Date.now()).toBeGreaterThan(8.9 * 86_400_000);
+    expect(Date.parse(expiresAt!) - Date.now()).toBeLessThan(9.1 * 86_400_000);
     await ctx.db.query(`update read_links set expires_at = now() - interval '1 minute' where id = $1`, [id]);
     expect(await opens(key)).toBe('410 ended');
     expect(await links()).toMatchObject([{ state: 'over', canRenew: true, stoppedBy: null, endedAt: expect.any(String) as string }]);
@@ -520,7 +520,7 @@ describe('a server on the internet', () => {
     expect(page.body).toContain('Wait a minute and try again.');
     expect(log).toContain('/api/read/…');
     // In whatever way it is written.
-    for (const url of [`/READ/${key}`, `/api/%72ead/${key.toUpperCase()}`, `/api//read//${key}`, `/api/read%2F${key}/pdf`, `/api/read/%${key}`]) await get(url, '203.0.113.22');
+    for (const url of [`/READ/${key}`, `/api/%72ead/${key.toUpperCase()}`, `/api//read//${key}`, `/api/read%2F${key}/pdf`, `/api/read/%${key}`, `/api/rea%64/${key}`, `/read?key=${key}`, `/read/x/${key}`, `/${key}`]) await get(url, '203.0.113.22');
     expect(log.toLowerCase()).not.toContain(key.slice(32));
     await site.close();
     await rm(dir, { recursive: true });

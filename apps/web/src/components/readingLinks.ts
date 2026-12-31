@@ -3,8 +3,8 @@ import { isSentTo, type ReadLink } from '@writers-room/shared';
 import { capital } from '../lib/accountWords';
 import { DAY_MS, dayOf, shortDay as day, timeAgo } from '../lib/time';
 
-/** The last day on which somebody can open a link from the morning to the evening, wherever they are. The server lets it work for a day longer than was chosen. */
-const lastDay = (expiresAt: string, now: number) => day(Date.parse(expiresAt) - DAY_MS, now);
+/** The last day on which somebody can open a link from the morning to the evening, also in another part of the world. The server lets it work for two days longer than was chosen. */
+const lastDay = (expiresAt: string, now: number) => day(Date.parse(expiresAt) - 2 * DAY_MS, now);
 
 /** What somebody reads with a link. The draft that was made for them is called after them, which says nothing here. */
 export const readsText = ({ draft }: Pick<ReadLink, 'draft'>, now = Date.now()): string => (!draft ? 'Always the newest script' : isSentTo(draft.name) ? `The script as it was on ${day(draft.createdAt, now)}` : draft.name);

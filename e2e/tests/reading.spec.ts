@@ -213,9 +213,20 @@ test('a link that opens nothing says why, and one that cannot be reached can be 
   }
   await page.route('**/api/read/*', (route) => route.abort('internetdisconnected'));
   await page.goto(link);
-  await expect(page.getByRole('alert')).toHaveText('Look whether you are online.');
+  await expect(page.getByRole('alert')).toHaveText('Look whether you are online, or try again in a moment.');
+  const again = page.getByRole('button', { name: 'Try again' });
+  const answers = async (status: number, body: string) => {
+    await page.unroute('**/api/read/*');
+    await page.route('**/api/read/*', (route) => route.fulfill({ status, contentType: 'application/json', body }));
+    await again.click();
+  };
+  // The server is away for a moment, and an answer that breaks off in the middle.
+  await answers(503, JSON.stringify({ error: { code: 'away', message: 'Writers Room is restarting. Please try again in a moment.' } }));
+  await expect(page.getByRole('alert')).toHaveText('Writers Room is restarting. Please try again in a moment.');
+  await answers(200, '{"title":"The Lo');
+  await expect(page.getByRole('alert')).toHaveText('Look whether you are online, or try again in a moment.');
   await page.unroute('**/api/read/*');
-  await page.getByRole('button', { name: 'Try again' }).click();
+  await again.click();
   await expect(page.getByText('Last changed just now. Load the page again to see the newest.')).toBeVisible();
 
   // Made somewhere else, so the window has to look first.
@@ -245,6 +256,58 @@ test('a script in which nothing is written yet says so', async ({ ada, arrive })
   await expect(page.getByRole('link', { name: 'Download PDF' })).toHaveCount(0);
 });
 
+test('names stand as written on the finished pages, and can be found, in whatever letters', async ({ ada, arrive, browserName }) => {
+  const names = ['Ọláníyì', 'Мария', 'Ελένη', 'Nguyễn', '₦500'];
+  const lines = [...names, 'שלום, עולם', '漢字'].map((name, i) => ({ id: `n${i}`, element: 'action', runs: [{ text: `He says ${name} softly.` }] }));
+  const { project } = await post<{ project: Project }>(ada.api, '/projects', { title: 'Letters', formatProfile: 'feature', lines });
+  const { link } = await post<{ link: { address: string } }>(ada.api, `/projects/${project.id}/links`, { reader: 'Dana Reed', reads: 'newest', titlePage: true, watermark: null, buttons: true, lasts: 'month' });
+  const { page } = await arrive();
+  await page.goto(link.address);
+  await expect(page.getByText('softly').first()).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const rows = await page.locator('.sheet .row-of-text').evaluateAll((all) =>
+    all.map((row) => {
+      const text = row.textContent!;
+      /** Where the letter at this place stands, counted in letters from the left. */
+      const at = (place: number) => {
+        const walk = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        for (let node = walk.nextNode(); node; place -= node.textContent!.length, node = walk.nextNode())
+          if (place < node.textContent!.length) {
+            const range = document.createRange();
+            range.setStart(node, place);
+            range.setEnd(node, place + 1);
+            const cell = parseFloat(getComputedStyle(row).fontSize) * 0.6;
+            return (range.getBoundingClientRect().left - row.getBoundingClientRect().left) / (cell * (row.getBoundingClientRect().height / parseFloat(getComputedStyle(row).lineHeight)));
+          }
+        return NaN;
+      };
+      return { text, first: at(8), last: at(text.indexOf(' softly') - 1), softly: at(text.indexOf('softly')) };
+    }),
+  );
+  for (const { text, first, last, softly } of rows) {
+    // Chinese signs have the room of two letters.
+    const wanted = text.indexOf('softly') + (text.includes('漢') ? 2 : 0);
+    expect(Math.abs(softly - wanted), `${text}: ${softly}`).toBeLessThan(0.1);
+    if (text.includes('ש')) expect(first, text).toBeGreaterThan(last);
+    else expect(Math.abs(first - 8), text).toBeLessThan(0.3);
+  }
+  expect(await page.locator('.sheet .sign').allTextContents()).toEqual(['שלום, עולם', '漢字']);
+  // What Ctrl+F does. Playwright cannot open the field of the browser itself.
+  const finds = (words: string) => page.evaluate((text) => (getSelection()?.removeAllRanges(), (window as unknown as { find: (text: string) => boolean }).find(text)), words);
+  for (const name of [...names.map((each) => `says ${each} softly`), 'שלום', '漢字']) expect(await finds(name), `${name} in ${browserName}`).toBe(true);
+});
+
+test('a link that the browser does not copy is said to be not copied', async ({ ada }) => {
+  await ada.link();
+  await ada.page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error('no'));
+    document.execCommand = () => false;
+  });
+  const box = await ada.share();
+  await box.getByRole('button', { name: 'Copy reading link for Dana Reed' }).click();
+  await expect(box.getByText('Your browser did not copy it. Select the link and copy it yourself.')).toBeVisible();
+});
+
 test('links end with the Owner who has made them, who is named before, and the other Owners hear of it', async ({ ada, arrive, playwright }) => {
   const join1 = async (name: string) => {
     const api = await connect(playwright);
@@ -258,6 +321,15 @@ test('links end with the Owner who has made them, who is named before, and the o
     expect(await olive.patch(`/api/people/${id}`, { data: { standing: 'team' } })).toBeOK();
     expect(await ada.api.patch(`/api/projects/${ada.project.id}/members/${id}`, { data: { role: 'owner' } })).toBeOK();
   }
+  // The keyboard stays in the window when another Owner stops the link that it is on.
+  await ada.link();
+  const open = await ada.share();
+  await open.getByRole('button', { name: 'Stop the link for Dana Reed' }).focus();
+  const { project } = (await (await ben.api.get(`/api/projects/${ada.project.id}`)).json()) as { project: { links: { id: string }[] } };
+  expect(await ben.api.delete(`/api/projects/${ada.project.id}/links/${project.links[0]!.id}`)).toBeOK();
+  await expect(open.getByLabel('Ended')).toContainText('stopped by Ben Ito');
+  await expect(open.getByRole('heading', { name: 'Reading links' })).toBeFocused();
+
   const { link } = await post<{ link: { address: string } }>(ben.api, `/projects/${ada.project.id}/links`, { reader: 'Kite Films', reads: 'newest', titlePage: true, watermark: null, buttons: true, lasts: 'always' });
 
   const box = await ada.share();

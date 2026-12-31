@@ -4,20 +4,21 @@ import type { HeadingSpace } from '../format/profiles';
 import type { SheetLine } from '../format/sheets';
 import type { TitlePage } from '../format/titlePage';
 import { pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
+import { plainSigns, withoutUnseen } from './clean';
 
 export type FileLine = SheetLine;
 
 /** What was in a file and has no place in a script here, or has another one now. */
 export const WHAT = [
-  'dual', 'note', 'omittedText', 'omittedScene', 'section', 'synopsis', 'song', 'tight', 'emptyLines', 'pageBreak', 'sceneNumber', 'titlePage',
+  'dual', 'note', 'alternative', 'omittedText', 'omittedScene', 'section', 'synopsis', 'song', 'tight', 'emptyLines', 'pageBreak', 'sceneNumber', 'titlePage',
   'otherKind', 'outline', 'look', 'tag', 'revision', 'picture', 'header', 'boards', 'continued',
 ] as const;
 export type What = (typeof WHAT)[number];
 
 export interface Left {
   what: What;
-  /** The line of the script that it stood in or behind; -1 in front of the first one. */
-  line: number;
+  /** The line of the script that it stood in or behind; -1 in front of the first one. Null: it had no place among them, or the file does not say which. */
+  line: number | null;
   /** Its words, or what it was about. */
   text: string;
 }
@@ -43,6 +44,12 @@ export function plainCharacters(text: string): string {
 export const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 export const TAB = '    ';
+
+/**
+ * A line of a file without what nobody sees. A space at which no line may end stays where it is, but "MR. SMITH" with
+ * one is nobody else than without, and a place in a heading is the same place.
+ */
+export const withoutOddSigns = (element: ElementType, line: string) => (element === 'character' || element === 'sceneHeading' ? plainSigns(line) : withoutUnseen(line));
 
 /** Marked text cut into its lines. */
 export function linesOfRuns(runs: readonly TextRun[]): TextRun[][] {
@@ -99,7 +106,7 @@ export function tidy(lines: readonly FileLine[]): { lines: FileLine[]; at: numbe
   /** Empty lines of a speech, until its next line shows that it goes on. */
   let waiting = 0;
   for (const { element, runs } of lines) {
-    const clean = mapRuns(runs, (text) => plainCharacters(text).replaceAll('\t', TAB));
+    const clean = mapRuns(runs, (text) => withoutOddSigns(element, plainCharacters(text)).replaceAll('\t', TAB));
     const parts = element === 'action' || element === 'dialogue' || element === 'centered' ? linesOfRuns(clean) : [mapRuns(clean, (text) => text.replaceAll('\n', ' '))];
     for (const part of parts) {
       const trimmed = trimRuns(part, element !== 'action');

@@ -4,18 +4,45 @@ import { memo, type CSSProperties, type ReactNode } from 'react';
 import { signsOf, WATERMARK_GREY, watermarkShape, type FormatProfile, type Sheet, type SheetRow, type TextRun } from '@writers-room/shared';
 import './sheets.css';
 
-/** Courier Prime has all of these. Whatever is not among them can come from another typeface, with letters of another width. */
-const OWN = /^[\x20-\x7e\xa0-\xac\xae-\u017f\u2013\u2014\u2018-\u201a\u201c-\u201e\u2026\u20ac]*$/;
+/**
+ * These are all as wide as they should be, with the accents behind them. They come from Courier Prime or, for example
+ * ọ, ₦, Greek and Cyrillic, from Noto Sans Mono. Measured in both, see docs/decisions.md, Stage 4.
+ */
+const EVEN =
+  /^(?:[\x20-\x7e\xa0-\xac\xae-\u01a1\u01a3-\u01c3\u01cd-\u01f0\u01f4-\u0236\u0384-\u03e1\u03f0-\u0467\u048a-\u0517\u1e00-\u1eff\u2013\u2014\u2018-\u201a\u201c-\u201e\u2020\u2022\u2026\u2032\u2033\u2039\u203a\u20a0-\u20a7\u20a9-\u20ac\u2116\u2122\u2212][\u0300\u0301\u0303\u0304\u0308\u0309\u0323\u0329]*)*$/;
+
+interface Piece {
+  text: string;
+  /** `box`: gets the room that was counted for it, wherever its letters come from. */
+  is: 'even' | 'phrase' | 'box';
+  cells: number;
+}
+
+/** Words of other scripts stay together with what stands between them. Otherwise nobody could find them, and Hebrew would run from left to right. */
+function piecesOf(text: string): Piece[] {
+  const out: Piece[] = [];
+  for (const { from, to, cells } of signsOf(text)) {
+    const sign = text.slice(from, to);
+    const is = EVEN.test(sign) ? 'even' : /^\p{L}/u.test(sign) ? 'phrase' : 'box';
+    const between = is === 'phrase' && out.at(-1)?.is === 'even' && out.at(-2)?.is === 'phrase' && !/\p{L}/u.test(out.at(-1)!.text) ? out.pop()! : null;
+    const last = out.at(-1);
+    if (last?.is === is && is !== 'box') {
+      last.text += (between?.text ?? '') + sign;
+      last.cells += (between?.cells ?? 0) + cells;
+    } else out.push({ text: sign, is, cells });
+  }
+  return out;
+}
 
 function Letters({ text }: { text: string }): ReactNode {
-  if (OWN.test(text)) return text;
-  // Every sign gets the room that was counted for it, wherever it comes from.
-  return signsOf(text).map(({ from, to, cells }) =>
-    OWN.test(text.slice(from, to)) ? (
-      text.slice(from, to)
+  if (EVEN.test(text)) return text;
+  return piecesOf(text).map(({ text, is, cells }, i) =>
+    is === 'even' ? (
+      text
     ) : (
-      <span key={from} className="sign" style={{ width: `calc(${cells} * var(--cell))` }}>
-        {text.slice(from, to)}
+      // Chinese, Japanese and Korean signs are square, and get the room of two letters.
+      <span key={i} className={is === 'phrase' && cells === 2 * signsOf(text).length ? 'sign square' : 'sign'} style={{ width: `calc(${cells} * var(--cell))` }}>
+        {text}
       </span>
     ),
   );

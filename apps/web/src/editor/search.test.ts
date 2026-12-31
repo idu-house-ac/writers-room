@@ -219,6 +219,9 @@ describe('find', () => {
       expect(["Don't", 'Don’t', '"Hello', '“Hello', 'Hello”', "'Hello'"].map(count)).toEqual([2, 2, 2, 2, 1, 1]);
     }
     expect(lines(state)).toEqual(typed);
+    // Spaces at which no line may end, as they come with a file.
+    const kept = start('Tomas waits\u00a0here.', 'He waits here.');
+    expect(['waits here', 'waits\u00a0here'].map((query) => found(does(kept, setSearch(kept.tr, query))).matches.length)).toEqual([2, 2]);
     state = does(state, setSearch(state.tr, "don't", { matchCase: false, wholeWords: true }));
     expect(lines(does(state, replaceAll(state, 'Never')))[0]).toBe('Never stop. Never go.');
   });

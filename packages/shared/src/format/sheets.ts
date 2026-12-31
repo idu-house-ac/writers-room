@@ -103,6 +103,8 @@ export function sheets(lines: readonly SheetLine[], profile: FormatProfile, opti
   });
 
   if (options.titlePage && !isEmptyTitlePage(options.titlePage)) {
+    // Before anything is written there is only the title page.
+    if (!blocks.some(({ text }) => text.trim())) out.length = 0;
     const rows = titlePageLines(options.titlePage, options.title, profile).map(({ row, xIn, text }): SheetRow => ({ row, xIn, runs: [{ text }], kind: 'titlePage' }));
     out.unshift({ number: null, rows, scenes: [] });
   }

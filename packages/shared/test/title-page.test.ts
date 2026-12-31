@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { ScriptDoc } from '../src/script/index';
-import { EMPTY_TITLE_PAGE, getProfile, isEmptyTitlePage, linesPerPage, TITLE_PAGE_FIELDS, TITLE_PAGE_LIMITS, titlePageLines, titlePageOf, titlePageRoom, titlePageText, type TitlePage } from '../src/index';
+import { EMPTY_TITLE_PAGE, getProfile, isEmptyTitlePage, linesPerPage, sheets, TITLE_PAGE_FIELDS, TITLE_PAGE_LIMITS, titlePageLines, titlePageOf, titlePageRoom, titlePageText, type TitlePage } from '../src/index';
 
 const profile = getProfile({ formatProfile: 'feature' });
 const page = (fields: Partial<TitlePage>): TitlePage => ({ ...EMPTY_TITLE_PAGE, ...fields });
@@ -33,6 +33,13 @@ describe('title page', () => {
     expect(lines({ credit: 'Teleplay by', authors: 'Ada' })[1]!.text).toBe('Teleplay by');
     // A credit for nobody says nothing.
     expect(lines({ credit: 'Teleplay by' }).map(({ text }) => text)).toEqual(['The Long Way']);
+  });
+
+  it('stands alone as long as nothing else is written', () => {
+    const numbers = (text: string, titlePage: TitlePage | null) => sheets([{ element: 'action', runs: [{ text }] }], profile, { title: 'x', titlePage }).sheets.map(({ number }) => number);
+    expect(numbers(' ', page({ authors: 'Ada' }))).toEqual([null]);
+    expect(numbers('Rain.', page({ authors: 'Ada' }))).toEqual([null, 1]);
+    expect(numbers('', EMPTY_TITLE_PAGE)).toEqual([1]);
   });
 
   it('keeps empty lines between others', () => {

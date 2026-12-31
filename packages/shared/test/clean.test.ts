@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { lettersOf, plainLine, plainSigns } from '../src/files/clean';
+import { lettersOf, plainLine, plainSigns, withoutUnseen } from '../src/files/clean';
 
 describe('what nobody sees in text from another program', () => {
   it.each([
@@ -12,6 +12,8 @@ describe('what nobody sees in text from another program', () => {
     ['the place of a picture', 'She \ufffcwaits.', 'She waits.'],
     ['directions where all is read from the left', '\u202aShe\u200e waits.\u202c', 'She waits.'],
   ])('%s', (_, line, plain) => expect(plainSigns(line)).toBe(plain));
+
+  it('keeps the spaces of a file, because somebody has put them there on purpose', () => expect(withoutUnseen('INT.\u00a0LIGHT\u00adHOUSE\u200b, 10\u202fpm')).toBe('INT.\u00a0LIGHTHOUSE, 10\u202fpm'));
 
   it.each([
     ['a family of four', '👨\u200d👩\u200d👧\u200d👦 at the door'],

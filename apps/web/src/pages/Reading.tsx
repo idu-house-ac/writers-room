@@ -45,7 +45,7 @@ function Reading() {
       (err: unknown) => {
         const { status, message } = err instanceof ApiError ? err : { status: 0, message: '' };
         if (status === 404 || status === 410) return setState({ is: status === 404 ? 'unknown' : 'ended' });
-        setState({ is: 'away', text: status === 429 ? message : 'Look whether you are online.' });
+        setState({ is: 'away', text: status ? message : 'Look whether you are online, or try again in a moment.' });
       },
     );
   }, [key]);

@@ -28,7 +28,8 @@ export function ReadingLinks({ project, onChange, onWrong, signInEnds }: Props) 
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ place: string; text: string } | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
-  const [shown, setShown] = useState<{ id: string; address: string; copied: boolean } | null>(null);
+  /** `copied`: null = nobody has tried. */
+  const [shown, setShown] = useState<{ id: string; address: string; copied: boolean | null } | null>(null);
   const latest = useRef({ project, onChange });
   latest.current = { project, onChange };
   const headline = useRef<HTMLHeadingElement>(null);
@@ -65,7 +66,7 @@ export function ReadingLinks({ project, onChange, onWrong, signInEnds }: Props) 
     await run('form', async () => {
       const r = await api<{ links: ReadLink[]; link: { id: string; address: string } }>(`/projects/${project.id}/links`, { method: 'POST', body: choices });
       take(r.links);
-      setShown({ ...r.link, copied: false });
+      setShown({ ...r.link, copied: null });
       setMaking(false);
     });
   };
@@ -148,7 +149,7 @@ export function ReadingLinks({ project, onChange, onWrong, signInEnds }: Props) 
   return (
     <div className="stack" style={{ gap: 18 }}>
       <p className="small muted">
-        Somebody with a reading link can read the script without an account, also on a phone. They see the script and your name, and what a draft from History is called. They see nothing else: no comments, no other versions, nobody’s account. The link also works for whoever they pass it on to.
+        Somebody with a reading link can read the script without an account, also on a phone. They see the script with its title, or the name of the project if the title page has none, and your name, and what a draft from History is called. They see nothing else: no comments, no other versions, nobody’s account. The link also works for whoever they pass it on to.
       </p>
       {project.archivedAt && <p className="notice">This project is archived. As long as it is, reading links open nothing.</p>}
       {!project.canMakeLinks ? (
@@ -198,7 +199,7 @@ export function ReadingLinks({ project, onChange, onWrong, signInEnds }: Props) 
   );
 }
 
-function Address({ reader, address, copied }: { reader: string; address: string; copied: boolean }) {
+function Address({ reader, address, copied }: { reader: string; address: string; copied: boolean | null }) {
   return (
     <div className="notice notice-ok stack" ref={inView}>
       <p role="status">Send this link to {reader} yourself. Writers Room does not send it.</p>

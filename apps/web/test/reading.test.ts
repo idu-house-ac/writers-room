@@ -117,8 +117,8 @@ describe('the list of reading links', () => {
 
   it('says how long one works, or why it does not', () => {
     const says = (more: Partial<ReadLink>, at = now) => stateText(link(more), at);
-    // The day before its end: on that one it still works from the morning to the evening, for everybody.
-    const end = new Date(2026, 5, 13, 12).toISOString();
+    // Two days before its end: on that one it still works from the morning to the evening, for everybody.
+    const end = new Date(2026, 5, 14, 12).toISOString();
     expect(says({ state: 'works', expiresAt: end })).toBe(`works until ${shown}`);
     expect(says({ state: 'works' })).toBe('works until you stop it');
     expect(says({ state: 'over', expiresAt: end, endedAt: end })).toBe(`worked until ${shown}`);

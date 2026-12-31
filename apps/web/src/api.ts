@@ -15,7 +15,7 @@ const AWAY = 'Writers Room cannot be reached right now.';
 /** Happens on the window when an answer shows that nobody is signed in here any more. */
 export const SIGNED_OUT = 'wr:signed-out';
 
-const away = () => {
+const away = (): never => {
   throw new ApiError(0, 'away', AWAY);
 };
 
@@ -36,7 +36,13 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   }).catch(away);
   if (res.status === 204) return undefined as T;
   if (!res.ok) throw await refused(path, res);
-  return (await res.json().catch(() => null)) as T;
+  // Some answers have nothing in them. One that broke off, or that somebody else has given, is none.
+  const text = await res.text().catch(away);
+  try {
+    return (text ? JSON.parse(text) : null) as T;
+  } catch {
+    return away();
+  }
 }
 
 /** A file that the server makes, and the name that it gives it. */

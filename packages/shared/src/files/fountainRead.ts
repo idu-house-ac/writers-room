@@ -5,7 +5,7 @@ import { EMPTY_TITLE_PAGE, type TitlePage } from '../format/titlePage';
 import { pushRun, runsText, type TextRun } from '../script/runs';
 import { isEscape, readMarks } from './emphasis';
 import { FIELD_OF, GAPS, isParenthetical, kindOf, NOTE, OMITTED, TITLE_KEY, titlePageEnd, withoutGaps, type Kind } from './fountain';
-import { nameOf, plainCharacters, TAB, tidyValue, trimRuns, withMarks, type FileLine, type Left, type ReadScript, type What } from './script';
+import { nameOf, plainCharacters, TAB, tidyValue, trimRuns, withMarks, withoutOddSigns, type FileLine, type Left, type ReadScript, type What } from './script';
 import { draftAndDate, fitTitlePage } from './titlePages';
 
 /** Where the next one of these signs is. Remembers the answer, so that a file full of "/*" is not searched again and again. */
@@ -72,7 +72,7 @@ function takeGaps(runs: TextRun[]): TextRun[] {
 
 const SCENE_NUMBER = /#([\p{L}\p{N}.-]{1,20})#[\s\0\x01]*$/u;
 
-function readTitlePage(lines: readonly string[]): { titlePage: TitlePage | null; other: string[] } {
+function readTitlePage(lines: readonly string[]): { titlePage: TitlePage | null; other: string[]; looks: string[] } {
   const values: { key: string; lines: string[] }[] = [];
   for (const line of lines) {
     const match = /^(?: {3}|\t)/.test(line) ? null : TITLE_KEY.exec(line);
@@ -81,11 +81,14 @@ function readTitlePage(lines: readonly string[]): { titlePage: TitlePage | null;
   }
   const page = { ...EMPTY_TITLE_PAGE };
   const other: string[] = [];
+  const looks: string[] = [];
   const put = (field: keyof TitlePage, value: string) => (page[field] = [page[field], value].filter(Boolean).join('\n'));
   for (const { key, lines: raw } of values) {
     // An empty line would end the title page, so none can be part of it.
-    const value = tidyValue(raw.map((line) => runsText(readMarks(line))).join('\n')).replace(/\n+/g, '\n');
+    const runs = raw.map(readMarks);
+    const value = tidyValue(runs.map(runsText).join('\n')).replace(/\n+/g, '\n');
     if (!value) continue;
+    if (runs.flat().some(({ marks }) => marks?.length)) looks.push(value);
     const field = FIELD_OF.get(key.toLowerCase());
     if (field === 'date' && value.includes('\n')) {
       const { draft, date } = draftAndDate(value.split('\n'));
@@ -95,7 +98,7 @@ function readTitlePage(lines: readonly string[]): { titlePage: TitlePage | null;
     else other.push(`${key}: ${value}`);
   }
   const { titlePage, rest } = fitTitlePage(page);
-  return { titlePage, other: [...rest, ...other] };
+  return { titlePage, other: [...rest, ...other], looks };
 }
 
 export function readFountain(source: string): ReadScript {
@@ -116,6 +119,7 @@ export function readFountain(source: string): ReadScript {
     const page = readTitlePage(raw.slice(0, start).map(withoutGaps));
     titlePage = page.titlePage;
     for (const words of page.other) leave('titlePage', words);
+    for (const words of page.looks) leave('look', words);
     for (const line of raw.slice(0, start)) leavePieces(line);
   }
 
@@ -129,7 +133,7 @@ export function readFountain(source: string): ReadScript {
 
   /** Adds a line, and what was cut out of it. */
   const add = (element: ElementType, content: string, italic = false) => {
-    const runs = trimRuns(takeGaps(readMarks(content)), element !== 'action' || italic);
+    const runs = trimRuns(takeGaps(readMarks(withoutOddSigns(element, content))), element !== 'action' || italic);
     if (runs.length) lines.push({ element, runs: italic ? withMarks(runs, ['italic']) : runs });
     leavePieces(content);
   };

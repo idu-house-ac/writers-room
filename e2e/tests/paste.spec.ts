@@ -137,6 +137,35 @@ test('only the words with Shift, and ordinary text stays as it is', async ({ roo
   await expect(message(olive.page)).toHaveCount(0);
 });
 
+test('signs around words are only signs, in one line and in several', async ({ room }) => {
+  const { olive } = await room();
+  await olive.click('Rain. Tomas');
+  await olive.page.keyboard.press('Enter');
+  await copied(olive, 'Dial *69* or **call** _now_ and __hear__ it.');
+  await paste(olive);
+  await olive.reads(withLines(SCRIPT, 'action: Rain.', 'action: Dial *69* or **call** _now_ and __hear__ it.'));
+  await expect(olive.paper.locator('strong, em, u')).toHaveCount(0);
+});
+
+test('on a phone the message does not lie over the line that somebody goes on writing in', async ({ room }) => {
+  const { olive } = await room();
+  await olive.page.setViewportSize({ width: 390, height: 844 });
+  await olive.click('You will have to read');
+  await olive.page.keyboard.press('Enter');
+  await copied(olive, `${TEXT}\n`.repeat(8));
+  await paste(olive);
+  await expect(message(olive.page)).toContainText('Pasted as a script');
+  await olive.type(' Where are you?');
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await olive.page.keyboard.press('ControlOrMeta+z');
+  await paste(olive);
+  await expect(message(olive.page)).toContainText('Pasted as a script');
+  const line = olive.lines.last();
+  await expect(line).toBeInViewport();
+  const [toast, last] = [(await message(olive.page).boundingBox())!, (await line.boundingBox())!];
+  expect(last.y + last.height).toBeLessThanOrEqual(toast.y);
+});
+
 test('in the boxes around the script everything is pasted as it was copied', async ({ room }) => {
   const { olive } = await room();
   const { page } = olive;

@@ -30,6 +30,9 @@ function plain(found: string, offset: number, line: string): string {
 /** A line of text with plain spaces only, and without what cannot be seen. Tabs stay: they can say where something stands on the page. */
 export const plainSigns = (line: string): string => line.replace(ODD, plain);
 
+/** The same, but its spaces stay. In the file of a script, one at which no line may end has been put there on purpose. */
+export const withoutUnseen = (line: string): string => line.replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufffc]+/g, plain);
+
 /** What can stand in front of the first letter of a line without being seen. */
 const MARGIN = /^[\s\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufffc]+/;
 

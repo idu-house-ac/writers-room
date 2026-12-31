@@ -69,6 +69,9 @@ test('whoever withdraws an invitation too late is told who has joined with it', 
     await box.getByRole('button', { name: /^(Send invitation|Make an invitation link)$/ }).click();
     await expect(box.getByRole('button', { name: `Withdraw the invitation to ${email}` })).toBeVisible();
   }
+  // Nobody has tried to copy it yet, so nothing has failed.
+  await expect(box.getByRole('textbox', { name: `Invitation link for ${fay}` })).toBeVisible();
+  await expect(box).not.toContainText('did not copy');
   // Nothing tells this window, because no script is open.
   await box.getByRole('button', { name: `Copy invitation link for ${eve}` }).click();
   const link = await box.getByRole('textbox', { name: `Invitation link for ${eve}` }).inputValue();
@@ -88,6 +91,19 @@ test('whoever withdraws an invitation too late is told who has joined with it', 
   await expect(box).toContainText('No open invitations.');
   await expect(box.getByRole('heading', { name: 'Open invitations' })).toBeFocused();
   await expect(box.getByRole('alert')).toHaveCount(0);
+});
+
+test('the keyboard stays in the Share window when another Owner withdraws the invitation that it is on', async ({ arrive, project, owner }) => {
+  const { page } = await arrive(OLIVE);
+  const eve = newAddress('Eve');
+  const { invites } = await post<{ invites: { id: string }[] }>(owner, `/projects/${project.id}/invites`, { email: eve, role: 'reader' });
+  await page.goto(`/projects/${project.id}`);
+  await page.getByRole('button', { name: 'Share' }).click();
+  const box = page.getByRole('dialog');
+  await box.getByRole('button', { name: `Withdraw the invitation to ${eve}` }).focus();
+  expect(await owner.delete(`/api/projects/${project.id}/invites/${invites[0]!.id}`)).toBeOK();
+  await expect(box).toContainText('No open invitations.');
+  await expect(box.getByRole('heading', { name: 'Open invitations' })).toBeFocused();
 });
 
 test('whoever invites several people can type the next address while the first email is on its way', async ({ arrive, project }) => {

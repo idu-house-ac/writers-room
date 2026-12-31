@@ -6,6 +6,7 @@
 .sheet [aria-hidden] { user-select: none; }
 .row-of-text { position: absolute; top: calc(var(--sheet-top) + var(--row) * var(--line)); white-space: pre; tab-size: 1; }
 .sheet .sign { display: inline-block; text-align: center; }
+.sheet .square { letter-spacing: 0.2em; }
 .sheet .bold { font-weight: 700; }
 .sheet .italic { font-style: italic; }
 .sheet .underline, .sheet .underline .sign { text-decoration: underline; }

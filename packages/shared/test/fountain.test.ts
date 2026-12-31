@@ -69,7 +69,8 @@ describe('the rules of fountain.io', () => {
   it('title page', () => {
     const { titlePage, left, lines } = readFountain('Title:\n\t_**THE SHED**_\n    PART TWO\nCredit: written by\nAuthors: A. N. Body\nSource: a true story\nDraft date: 1/2/2026\nRevision: Blue\nCopyright: (c) me\nContact:\n   Some Street\n\nFADE IN:');
     expect(titlePage).toEqual({ title: 'THE SHED\nPART TWO', credit: 'written by', authors: 'A. N. Body', basedOn: 'a true story', draft: 'Blue', date: '1/2/2026', contact: 'Some Street' });
-    expect(left.map((one) => one.text)).toEqual(['Copyright: (c) me']);
+    // The title page here has no bold words.
+    expect(left.map((one) => [one.what, one.text])).toEqual([['titlePage', 'Copyright: (c) me'], ['look', 'THE SHED\nPART TWO']]);
     expect(lines).toHaveLength(1);
     expect(readFountain('FADE IN:\n\nx').titlePage).toBeNull();
     expect(readFountain('Note: x\n\nx').lines).toHaveLength(2);

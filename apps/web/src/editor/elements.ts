@@ -72,4 +72,7 @@ const Line = Node.create({
   },
 });
 
-export const baseExtensions: Extensions = [Document, Text, Line, Bold, Italic, Underline];
+/** Signs in pasted words are only signs: "*69*" is not 69 in italics. */
+const withItsSigns = { addPasteRules: () => [] };
+
+export const baseExtensions: Extensions = [Document, Text, Line, Bold.extend(withItsSigns), Italic.extend(withItsSigns), Underline];

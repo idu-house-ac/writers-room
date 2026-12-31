@@ -67,8 +67,16 @@ const MIXED = 'The selected lines are different elements. Choose one in the list
 
 const KEYS_ID = 'script-keys';
 
-/** So much of the script stays in view below and above the line that is being written, in pixels. */
-const ROOM = { scrollThreshold: { top: 48, bottom: 96, left: 0, right: 0 }, scrollMargin: { top: 48, bottom: 96, left: 5, right: 5 } };
+/** So much of the script stays in view above and below the line that is being written, in pixels. Below there is room for a message, which is higher in a narrow window. */
+const room = (atSides: number) => ({
+  top: 48,
+  left: atSides,
+  right: atSides,
+  // Asked anew each time: a phone can be turned round.
+  get bottom() {
+    return window.innerWidth < 600 ? 152 : 96;
+  },
+});
 
 /** So long everybody can read that somebody has gone back to a version, and so long whoever did it can take that back at once. */
 const WENT_BACK_S = { others: 20, mine: 60 };
@@ -159,7 +167,7 @@ export function EditorScreen(props: {
       ],
       editable: canEdit,
       autofocus: false,
-      editorProps: { attributes: { class: 'paper', spellcheck: 'true', 'aria-label': 'Script', 'aria-describedby': KEYS_ID }, ...ROOM },
+      editorProps: { attributes: { class: 'paper', spellcheck: 'true', 'aria-label': 'Script', 'aria-describedby': KEYS_ID }, scrollThreshold: room(0), scrollMargin: room(5) },
     },
     [script],
   );
@@ -442,7 +450,7 @@ export function EditorScreen(props: {
   const sceneCount = blocks.filter((b) => b.type === 'sceneHeading' && b.text.trim()).length;
 
   // Whoever prints gets the pages, whatever is on the screen: the toolbar, a window or the draft view. Under the card it is somebody else, perhaps.
-  usePrintable(() => (loaded && !covered ? { profile, sheets: sheets(script.script.read(), profile, { title: project.title, titlePage }).sheets } : null));
+  usePrintable(() => (loaded && !covered ? { profile, sheets: sheets(script.script.read(), profile, { title: project.title, titlePage }).sheets } : null), titlePage ? project.title + Object.values(titlePage).join('') : '');
   const closeWindow = useCallback(() => setFileWindow(null), []);
   // It would come back by itself if this person may write again later.
   useEffect(() => {

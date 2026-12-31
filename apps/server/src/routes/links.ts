@@ -38,7 +38,7 @@ const newLinkSchema = z.object({
  * A day longer than somebody chooses. The list says until when a link works, and that is the day before its end: a whole day, for
  * whoever reads it wherever they are.
  */
-const LASTS: Record<LinkLasts, string | null> = { week: '1 week 1 day', month: '1 month 1 day', always: null };
+const LASTS: Record<LinkLasts, string | null> = { week: '1 week 2 days', month: '1 month 2 days', always: null };
 /** So often a minute one place may ask with a genuine key, where a whole company can sit behind one address, and with any other. */
 const ASKS = { genuine: 120, other: 30 };
 

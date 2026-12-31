@@ -8,6 +8,9 @@ import '@fontsource/courier-prime/400.css';
 import '@fontsource/courier-prime/700.css';
 import '@fontsource/courier-prime/400-italic.css';
 import '@fontsource/courier-prime/700-italic.css';
+// For the letters that Courier Prime lacks, as in the PDF. A browser fetches only the alphabets that a page needs.
+import '@fontsource/noto-sans-mono/400.css';
+import '@fontsource/noto-sans-mono/700.css';
 import { applyTheme, loadTheme, showReadersTheme } from './lib/theme';
 import './styles.css';
 import './styles/accounts.css';

@@ -163,6 +163,31 @@ test('what has no place here is said before anything is created, and can be copi
   await expect(start(page)).toHaveCount(0);
 });
 
+test('in a long list of what was left out, what has the keyboard is never behind the bar at the end', async ({ arrive }) => {
+  const olive = await arrive(OLIVE);
+  const script = 'Title: x\nCopyright: me\n\n# Act\n\n= Sum\n\nINT. A - DAY #7A#\n\nANNA\nYes.\n\nBEN ^\nNo.\n\n/* old */\n\nx [[note]]\n\n~Song\n\n===\n\nINT. B - DAY\n\nOne.\nTwo.\n';
+  for (const height of [664, 844]) {
+    await olive.page.setViewportSize({ width: 390, height });
+    await olive.page.goto('/');
+    await choose(olive, file('long.fountain', script));
+    await expect(heading(olive.page)).toBeVisible();
+    const seen = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      await olive.page.keyboard.press('Tab');
+      const on = await olive.page.evaluate(() => {
+        const at = document.activeElement!;
+        if (at.closest('.file-end') || !at.closest('.dialog')) return null;
+        const { top, bottom } = at.getBoundingClientRect();
+        return { name: at.textContent!.slice(0, 40) + at.getAttribute('aria-label'), hidden: bottom > document.querySelector('.file-end')!.getBoundingClientRect().top && top > 100 };
+      });
+      if (!on) continue;
+      seen.add(on.name);
+      expect(on.hidden, `${on.name} at ${height}`).toBe(false);
+    }
+    expect(seen.size).toBeGreaterThan(5);
+  }
+});
+
 test('a file that cannot be read says why and what to do, and the next one can be chosen at once', async ({ arrive }) => {
   const olive = await arrive(OLIVE);
   const { page } = olive;

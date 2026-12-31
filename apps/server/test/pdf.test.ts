@@ -102,6 +102,8 @@ describe('a PDF', () => {
 
   it('can be made of an empty script', async () => {
     expect((await readBack(await makePdf({ title: 'x', lines: [], titlePage: null, setup }))).document.numPages).toBe(1);
+    // Only its title page, and no empty one behind it.
+    expect(await wordsOf(await makePdf({ title: 'x', lines: [line('action', '')], titlePage: { ...EMPTY_TITLE_PAGE, title: 'Night Office' }, setup }))).toEqual(['Night Office']);
   });
 
   it('does not keep everybody waiting for signs and pieces that nobody writes', async () => {

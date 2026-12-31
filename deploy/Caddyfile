@@ -12,12 +12,13 @@
 	}
 	# When somebody goes away before an answer is there, Caddy writes down the whole address. In links
 	# for reading, invitations and new passwords that is the key, so it is taken out, as in the log of
-	# the app (`logged` in apps/server/src/app.ts).
+	# the app (`logged` in apps/server/src/app.ts). The last part is what the key of a reading link looks
+	# like: it goes wherever it stands.
 	log {
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp "(?i)((?:read|invites?|reset-password|confirm-email)(?:/|%2f)+)[^/?#]+|(/export)\?.*" "${1}${2}…"
+				request>uri regexp "(?i)((?:read|invites?|reset-password|confirm-email)(?:/|%2f)+)[^/?#]+|(/export)\?.*|[0-9a-f]{32}[0-9a-z]{26}" "${1}${2}…"
 				request>headers>Referer delete
 			}
 		}

@@ -5,16 +5,19 @@ import type { ElementType } from '../format/elements';
 import { getProfile } from '../format/profiles';
 import { EMPTY_TITLE_PAGE, TITLE_PAGE_LABELS, type TitlePage } from '../format/titlePage';
 import { MARKS, pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
-import { nameOf, tidy, type FileLine, type Left, type ReadScript, type What } from './script';
+import { nameOf, oneLine, tidy, type FileLine, type Left, type ReadScript, type What } from './script';
 import { draftAndDate, fitTitlePage, isAboutDraft, isDay } from './titlePages';
 import { UnreadableFile } from './unreadable';
 
 // ---------------------------------------------------------------- XML
 
 const isElement = (node: unknown): node is XmlElement => node instanceof XmlElement;
-const children = (node: XmlElement | undefined, name: string) => (node?.children ?? []).filter((child): child is XmlElement => isElement(child) && child.name === name);
+const elementsOf = (node: XmlElement | undefined): XmlElement[] => (node?.children ?? []).filter(isElement);
+const children = (node: XmlElement | undefined, name: string) => elementsOf(node).filter((child) => child.name === name);
 const child = (node: XmlElement | undefined, name: string) => children(node, name)[0];
-const ownText = (node: XmlElement) => node.children.map((part) => (part instanceof XmlText ? part.text : '')).join('');
+/** All words in it. Other programs put more elements around some of them. `without`: gets the elements of this kind, and their words are not among these. */
+const ownText = (node: XmlElement, name?: string, without?: XmlElement[]): string =>
+  node.children.map((part) => (part instanceof XmlText ? part.text : !isElement(part) ? '' : part.name === name ? (without?.push(part), '') : ownText(part, name, without))).join('');
 
 /** Characters that XML does not allow, also when they are written as numbers. Other programs leave them in now and then. */
 const cleanXml = (xml: string) =>
@@ -103,6 +106,8 @@ function elementOf(type: string, look: Look | undefined, align: string): { eleme
 
 /** Looks that a script here cannot have. */
 const isOtherLook = (style: string) => ['strikeout', 'smallcaps', 'superscript', 'subscript'].includes(style);
+/** Neither black on white nor, in a dark window, white on black. */
+const isColour = (value: string | undefined) => value !== undefined && !/^#?(?:0+|f+)$/i.test(value);
 
 // ---------------------------------------------------------------- reading
 
@@ -114,7 +119,10 @@ export function readFdx(xml: string): ReadScript {
   const settings = looks(root);
   const lines: FileLine[] = [];
   const left: Left[] = [];
-  const leave = (what: What, text: string) => left.push({ what, line: lines.length - 1, text });
+  const leave = (what: What, text: string, line: number | null = lines.length - 1) => void left.push({ what, line, text });
+  /** Which line each paragraph has become, and how many letters stand in front of it. The end of a paragraph counts as one. */
+  const places: { from: number; line: number }[] = [];
+  let letters = 0;
   let scenes = 0;
   /** Who spoke last in this scene, and whether something stood between. */
   let speaker = '';
@@ -122,31 +130,38 @@ export function readFdx(xml: string): ReadScript {
   const continued = child(child(root, 'MoresAndContinueds'), 'DialogueBreaks')?.attributes['AutomaticCharacterContinueds'] === 'Yes';
 
   /** The words of a paragraph, and what else there is about them. */
-  function runsOf(paragraph: XmlElement, look: Look | undefined, ours: boolean, upper: boolean): { runs: TextRun[]; whats: Set<What> } {
+  function runsOf(paragraph: XmlElement, look: Look | undefined, ours: boolean, upper: boolean): { runs: TextRun[]; whats: Set<What>; inside: XmlElement[] } {
     const runs: TextRun[] = [];
     const whats = new Set<What>();
+    /** Whole paragraphs in the middle of its words, by mistake of another program. */
+    const inside: XmlElement[] = [];
     for (const part of paragraph.children) {
+      if (part instanceof XmlText && part.text.trim()) pushRun(runs, part.text.replace(/\s+/g, ' '));
       if (!isElement(part)) continue;
       if (part.name === 'Picture') whats.add('picture');
       if (part.name !== 'Text') continue;
       const own = part.attributes['Style'] === undefined ? (look?.styles ?? new Set<string>()) : styles(part.attributes['Style']);
       if ([...own].some(isOtherLook)) whats.add('look');
       if (Number(part.attributes['RevisionID'] ?? 0) > 0) whats.add('revision');
+      else if (isColour(part.attributes['Color']) || isColour(part.attributes['Background'])) whats.add('look');
       if (part.attributes['TagNumber'] !== undefined) whats.add('tag');
       // What a kind of line always is (bold headings) is no emphasis of these words.
       const marks: MarkName[] = MARKS.filter((mark) => own.has(mark) && !(ours && look?.styles.has(mark)));
-      const text = ownText(part);
+      const text = ownText(part, 'Paragraph', inside);
       pushRun(runs, own.has('allcaps') && upper ? text.toUpperCase() : text, marks);
     }
-    return { runs, whats };
+    return { runs, whats, inside };
   }
 
   function read(paragraph: XmlElement): void {
     const dual = child(paragraph, 'DualDialogue');
     if (dual) {
       readDual(dual);
+      leaveOthers(paragraph, ['DualDialogue', 'SceneProperties']);
       return;
     }
+    places.push({ from: letters, line: lines.length });
+    letters += children(paragraph, 'Text').reduce((sum, part) => sum + ownText(part, 'Paragraph', []).length, 1);
     const type = key(paragraph.attributes['Type']);
     const look = settings.get(type);
     const kind = elementOf(type, look, key(paragraph.attributes['Alignment']));
@@ -156,10 +171,12 @@ export function readFdx(xml: string): ReadScript {
       return;
     }
     const { element, song } = kind;
-    const { runs, whats } = runsOf(paragraph, look, OURS.has(type), elements[element].textCase !== 'upper');
+    const { runs, whats, inside } = runsOf(paragraph, look, OURS.has(type), elements[element].textCase !== 'upper');
     const text = runsText(runs).trim();
     if (paragraph.attributes['StartsNewPage'] === 'Yes') leave('pageBreak', '');
     lines.push({ element, runs: song ? runs.map((run) => ({ ...run, marks: MARKS.filter((mark) => mark === 'italic' || run.marks?.includes(mark)) })) : runs });
+    // Such lines stand directly below each other in the file.
+    if (element === 'action' || element === 'centered') for (const line of text.split('\n').slice(1)) if (line.trim()) leave('tight', line.trim());
     for (const note of children(paragraph, 'ScriptNote')) leave('note', plainText(note));
     if (text) for (const what of whats) leave(what, text);
     if (song && text) leave('song', text);
@@ -175,10 +192,24 @@ export function readFdx(xml: string): ReadScript {
       [speaker, interrupted] = [name, false];
     } else if (text && element !== 'dialogue' && element !== 'parenthetical') interrupted = true;
     const properties = child(paragraph, 'SceneProperties');
-    const about = [properties?.attributes['Title']?.trim(), plainText(child(properties, 'Summary'))].filter(Boolean).join(': ');
+    const about = [properties?.attributes['Title']?.trim(), ...elementsOf(properties).filter((part) => part.name !== 'SceneArcBeats').map(plainText)].filter(Boolean).join(': ');
     if (about) leave('synopsis', about);
+    for (const beat of children(child(properties, 'SceneArcBeats'), 'CharacterArcBeat')) {
+      const words = oneLine(ownText(beat));
+      if (words) leave('outline', [beat.attributes['Name']?.trim(), words].filter(Boolean).join(': '));
+    }
     const omitted = child(paragraph, 'OmittedScene');
     if (omitted) leave('omittedScene', plainText(omitted));
+    leaveOthers(paragraph, ['Text', 'ScriptNote', 'SceneProperties', 'OmittedScene', 'Alts'], false);
+    inside.forEach(read);
+  }
+
+  /** What Final Draft does not have in this place. Some program has written it, and nobody else says that it is gone. */
+  function leaveOthers(node: XmlElement, known: readonly string[], loose = true): void {
+    for (const part of node.children) {
+      const words = part instanceof XmlText ? (loose ? oneLine(part.text) : '') : isElement(part) && !known.includes(part.name) ? plainText(part) : '';
+      if (words) leave('note', words);
+    }
   }
 
   function readDual(dual: XmlElement): void {
@@ -186,26 +217,44 @@ export function readFdx(xml: string): ReadScript {
     children(dual, 'Paragraph').forEach(read);
     const names = lines.slice(from).flatMap((line) => (line.element === 'character' && runsText(line.runs).trim() ? [nameOf(line)] : []));
     leave('dual', names.join(' and '));
+    leaveOthers(dual, ['Paragraph']);
   }
 
-  for (const part of child(root, 'Content')!.children) {
-    if (!isElement(part)) continue;
-    if (part.name === 'Paragraph') read(part);
-    else if (part.name === 'DualDialogue') readDual(part);
+  for (const part of elementsOf(child(root, 'Content'))) {
+    const words = part.name === 'Paragraph' ? read(part) : part.name === 'DualDialogue' ? readDual(part) : plainText(part);
+    if (words) leave('note', words);
   }
 
   for (const [type, name] of [['scene heading', 'Scene headings'], ['character', 'Names'], ['dialogue', 'Dialogue'], ['action', 'Action']] as const) {
     const marks = MARKS.filter((mark) => settings.get(type)?.styles.has(mark));
-    if (marks.length) left.push({ what: 'look', line: -1, text: `${name}: ${marks.join(', ')}` });
+    if (marks.length) leave('look', `${name}: ${marks.join(', ')}`, null);
   }
   const header = child(root, 'HeaderAndFooter');
   const above = [child(header, 'Header'), child(header, 'Footer')].map(plainText).join(' ').replace(/[\s.]+/g, ' ').trim();
-  if (/\p{L}/u.test(above)) left.push({ what: 'header', line: -1, text: above });
-  const board = plainText(child(root, 'ListItems'));
-  if (board) left.push({ what: 'boards', line: -1, text: board });
+  if (/\p{L}/u.test(above)) leave('header', above, null);
+  for (const card of children(child(root, 'ListItems'), 'ListItem')) {
+    const words = [card.attributes['Title']?.trim(), plainText(card)].filter(Boolean).join('\n');
+    if (words) leave('boards', words, null);
+  }
+  // In files of Final Draft 13 all notes stand at the end, with the number of letters in front of the words that they are about.
+  const notes = ['ScriptNotes', 'UnanchoredScriptNotes'].flatMap((place) => children(child(root, place), 'ScriptNote')).flatMap((note) => {
+    const from = /^\d+(?=,\d+$)/.exec(note.attributes['Range'] ?? '')?.[0];
+    const words = [note.attributes['Name']?.trim(), plainText(note)].filter(Boolean).join('\n');
+    return words ? [{ words, from: from && Number(from) < letters ? Number(from) : Infinity }] : [];
+  });
+  let place = 0;
+  for (const { words, from } of notes.sort((a, b) => a.from - b.from || 0)) {
+    while (from < Infinity && places[place + 1] && places[place + 1]!.from <= from) place++;
+    leave('note', words, from < Infinity ? places[place]!.line : null);
+  }
+  const written = new Set(lines.map(({ runs }) => oneLine(runsText(runs))));
+  for (const other of children(child(root, 'AltCollection'), 'Alt')) {
+    const words = plainText(other);
+    if (words && !written.has(oneLine(words))) leave('alternative', words, null);
+  }
 
   const { lines: clean, at } = tidy(lines);
-  for (const one of left) one.line = at[one.line] ?? -1;
+  for (const one of left) if (one.line !== null) one.line = at[one.line] ?? -1;
   const { titlePage, rest } = readTitlePage(root);
   for (const text of rest) left.push({ what: 'titlePage', line: -1, text });
   const space = settings.get('scene heading')?.spaceBefore ?? null;
@@ -215,8 +264,8 @@ export function readFdx(xml: string): ReadScript {
 /** All words of the paragraphs in it, one line each. */
 function plainText(node: XmlElement | undefined): string {
   if (!node) return '';
-  const own = children(node, 'Text').map(ownText).join('').trim();
-  return [own, ...node.children.filter((part): part is XmlElement => isElement(part) && part.name !== 'Text').map(plainText)].filter(Boolean).join('\n');
+  const own = node.children.map((part) => (part instanceof XmlText ? oneLine(part.text) : isElement(part) && part.name === 'Text' ? ownText(part) : '')).join('').trim();
+  return [own, ...elementsOf(node).filter(({ name }) => name !== 'Text').map(plainText)].filter(Boolean).join('\n');
 }
 
 // ---------------------------------------------------------------- the title page
@@ -246,7 +295,7 @@ function readTitlePage(root: XmlElement): { titlePage: TitlePage | null; rest: s
   const groups: { side: string; lines: string[] }[] = [];
   let open = false;
   for (const paragraph of children(child(child(root, 'TitlePage'), 'Content'), 'Paragraph')) {
-    const text = children(paragraph, 'Text').map(ownText).join('').replace(/\r\n?/g, '\n').replace(/[ \t\u00a0]+/g, ' ').trim();
+    const text = children(paragraph, 'Text').map((part) => ownText(part)).join('').replace(/\r\n?/g, '\n').replace(/[ \t\u00a0]+/g, ' ').trim();
     if (!text) {
       open = false;
       continue;
@@ -284,9 +333,19 @@ function readTitlePage(root: XmlElement): { titlePage: TitlePage | null; rest: s
   scores.forEach((group, i) => group.forEach((score, at) => score === 2 && !below(i, at) && (group[at] = 0)));
   const best = Math.max(0, ...scores.flat());
   const creditAt = best ? scores.findIndex((group) => group.includes(best)) : -1;
+  // "Story and screenplay", "Drehbuch": one short line between the title and the names is what stands above the names, whatever it says.
+  const middle = groups.filter(({ side }) => side === 'center');
+  const isPlain = (group: (typeof groups)[number] | undefined) => group !== undefined && !isDraft(group.lines) && !group.lines.some((line) => BASED.test(line) || CONTACT.test(line));
+  const unknownCredit = creditAt < 0 && middle[1]?.lines.length === 1 && isPlain(middle[1]) && isPlain(middle[2]) ? middle[1] : null;
   let next: 'title' | 'names' | 'rest' = 'title';
-  groups.forEach(({ side, lines }, i) => {
+  groups.forEach((group, i) => {
+    const { side, lines } = group;
     if (side === 'right') return putDraft(lines);
+    if (group === unknownCredit) {
+      page.credit = lines[0]!;
+      next = 'names';
+      return;
+    }
     const credit = i === creditAt ? scores[i]!.indexOf(best) : -1;
     if (side !== 'center' && credit < 0 && next !== 'names') return sort(lines);
     const based = lines.findIndex((line) => BASED.test(line));

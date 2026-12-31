@@ -6,6 +6,7 @@
 import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
+import { breakPlaces } from '@writers-room/shared';
 import type { Point, SavedSelection, ScriptBinding } from './sync/binding';
 import { positionOf } from './sync/lines';
 import { hearCaret, keepSteady } from './steady';
@@ -66,9 +67,9 @@ export const presenceKey = new PluginKey<PresenceState>('presence');
 /** Everybody else who is in this script now. */
 export const collaborators = (state: EditorState): Collaborator[] => presenceKey.getState(state)?.people ?? [];
 
-function caretDom({ name, color, behind }: Collaborator): HTMLElement {
+function caretDom({ name, color, behind }: Collaborator, atBreak: boolean): HTMLElement {
   const caret = document.createElement('span');
-  caret.className = 'remote-caret';
+  caret.className = atBreak ? 'remote-caret at-break' : 'remote-caret';
   caret.style.setProperty('--c', color);
   caret.style.setProperty('--behind', String(behind));
   const label = document.createElement('span');
@@ -85,6 +86,13 @@ function spacesBefore(doc: PmNode, pos: number): number {
   return /^[^ ]/.test(text.slice(parentOffset)) ? 0 : / *$/.exec(text.slice(0, parentOffset))![0].length;
 }
 
+/** Whether a line may end where a caret is, with no space there. In Firefox a caret with a name takes that away, unless it says so itself. */
+function isAtBreak(doc: PmNode, pos: number): boolean {
+  const { parent, parentOffset } = doc.resolve(pos);
+  const text = parent.textContent;
+  return parentOffset > 0 && parentOffset < text.length && text[parentOffset - 1] !== ' ' && breakPlaces(text).includes(parentOffset);
+}
+
 /**
  * Spaces at the end of a full row take no room, but anything that stands behind them begins a new row.
  * So a caret behind or between them goes into the page in front of them, and the style sheet moves it to
@@ -95,7 +103,8 @@ function draw(doc: PmNode, people: readonly Collaborator[]): DecorationSet {
   for (const person of people) {
     const { pos, anchor, behind, clientId, name, color } = person;
     if (pos === null) continue;
-    decorations.push(Decoration.widget(pos - behind, () => caretDom(person), { side: -1, relaxedSide: true, key: `caret-${clientId}-${color}-${name}-${behind}`, ignoreSelection: true }));
+    const atBreak = isAtBreak(doc, pos);
+    decorations.push(Decoration.widget(pos - behind, () => caretDom(person, atBreak), { side: -1, relaxedSide: true, key: `caret-${clientId}-${color}-${name}-${behind}-${atBreak}`, ignoreSelection: true }));
     if (anchor !== null && anchor !== pos) decorations.push(Decoration.inline(Math.min(anchor, pos), Math.max(anchor, pos), { class: 'remote-selection', style: `--c: ${color}` }));
   }
   return DecorationSet.create(doc, decorations);

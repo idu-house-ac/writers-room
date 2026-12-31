@@ -1,5 +1,6 @@
 // Page view: runs the shared pagination engine on the document and draws page breaks, (MORE) and
 // NAME (CONT'D) as decorations. Draft view skips all of it.
+import type { Node as PmNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { paginate, type FormatProfile, type PaginationResult, type WrappedLine } from '@writers-room/shared';
@@ -137,6 +138,12 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
       };
     },
   });
+}
+
+/** Where in this line a new page begins: behind how many of its characters. */
+export function pageBreaksIn(state: EditorState, pos: number, line: PmNode): number[] {
+  const widgets = paginationKey.getState(state)!.decorations.find(pos + 2, pos + line.nodeSize - 2, ({ key }) => typeof key === 'string' && key.startsWith('pb-'));
+  return widgets.map(({ from }) => from - pos - 1).sort((a, b) => a - b);
 }
 
 /** The profile that the pages are laid out with now. */

@@ -109,7 +109,7 @@ describe('the version history', () => {
         { element: 'action', runs: [{ text: 'First version of the scene.' }] },
         { element: 'action', runs: [{ text: 'Written this very moment.' }] },
       ],
-      titlePage: EMPTY_TITLE_PAGE,
+      titlePage: null,
     });
     expect((await get(commenter, `/${draft.id}`)).statusCode).toBe(200);
     expect((await get(owner, `/${crypto.randomUUID()}`)).statusCode).toBe(404);

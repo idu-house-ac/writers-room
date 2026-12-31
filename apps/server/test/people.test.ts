@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { PeopleList, Person } from '@writers-room/shared';
+import { PAGE_RULES, type PeopleList, type Person } from '@writers-room/shared';
+import { SCRIPT_FORMAT } from '@writers-room/shared/script';
 import { addMember, afterQuery, confirmAddress, createProject, createTestApp, makeUser, signIn, tokenFromMail, until, whileChanging, type TestContext, type TestUser } from './helpers';
 import { openPage } from './page';
 
@@ -86,7 +87,7 @@ describe('closing an account', () => {
     expect((await enter('wrong one')).json().error.code).toBe('invalid_credentials');
     expect((await enter('password123')).json().error.code).toBe('account_closed');
     // A page that is still open somewhere, or opens again, gets the same answer.
-    const late = await openPage(ctx, ada.cookie, project, { hello: { v: 2, edition: project.edition, user: ada.id } });
+    const late = await openPage(ctx, ada.cookie, project, { hello: { v: SCRIPT_FORMAT, rules: PAGE_RULES, edition: project.edition, user: ada.id } });
     expect(late.refused).toBe('account-closed');
     late.close();
 

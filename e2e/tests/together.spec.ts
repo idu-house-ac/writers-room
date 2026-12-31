@@ -334,8 +334,8 @@ test('the line that somebody writes in stays where it is while a colleague adds 
 
 test('the window does not jump when a colleague moves the scene in it, but follows what one is writing or selecting', async ({ room }) => {
   const names = [...'ABCDEFGHIJKLMN'];
-  const lines = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
-  const scenes = names.flatMap((name) => [`sceneHeading: INT. ROOM ${name} - DAY`, ...lines.slice(0, name === 'H' ? 10 : 3).map((n) => `action: ${n} in ${name}. Somebody looks out of the window.`)]);
+  const lines = ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen'];
+  const scenes = names.flatMap((name) => [`sceneHeading: INT. ROOM ${name} - DAY`, ...lines.slice(0, name === 'A' ? 15 : name === 'H' ? 10 : 3).map((n) => `action: ${n} in ${name}. Somebody looks out of the window.`)]);
   const { olive, ben } = await room({ script: scenes });
   const scroller = ben.page.locator('.paper-scroll');
   const topOf = async (line: Locator) => (await line.boundingBox())!.y - (await scroller.boundingBox())!.y;
@@ -345,10 +345,11 @@ test('the window does not jump when a colleague moves the scene in it, but follo
     await expect.poll(headings).toBe(expected);
     await ben.page.waitForTimeout(500);
   };
-  // This scene begins above the window. Once it has gone, there is a page break for a moment, but further up later.
-  await (await ben.line('INT. ROOM H')).evaluate((heading) => heading.scrollIntoView({ block: 'start' }));
+  // This scene begins above the window, and most of what is in the window are others. Once it has gone, there is a page
+  // break for a moment, but further up later.
+  await (await ben.line('Six in H.')).evaluate((line) => line.scrollIntoView({ block: 'start' }));
   await scroller.evaluate((area) => area.scrollBy(0, 30));
-  await ben.click('Two in H.');
+  await ben.click('Eight in H.');
   const below = await ben.line('INT. ROOM I');
   const was = await topOf(below);
   await olive.moveScene('ROOM H', 'ROOM B');

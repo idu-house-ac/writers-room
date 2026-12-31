@@ -6,6 +6,7 @@ import { byItselfPlugin } from './byItself';
 import { clipboardPlugin } from './clipboard';
 import { writingPlugin } from './commands';
 import type { Leaving } from './leaving';
+import { lineBreaksPlugin } from './lineBreaks';
 import { paginationPlugin, type ViewMode } from './pagination';
 import { remoteCaretsPlugin, type Presence } from './presence';
 import { searchPlugin } from './search';
@@ -45,6 +46,7 @@ export const EditorPlugins = Extension.create<EditorPluginOptions>({
       writingPlugin(),
       autocompletePlugin(profile, undo, leaving),
       paginationPlugin(profile, mode),
+      lineBreaksPlugin(),
       searchPlugin(profile),
       commentMarksPlugin(binding.script),
       remoteCaretsPlugin(binding, presence),

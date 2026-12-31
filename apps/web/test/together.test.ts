@@ -1382,6 +1382,40 @@ describe('undo', () => {
     });
   });
 
+  describe('of words that were written over several lines, after a colleague has pressed Enter in them', () => {
+    const LINES: Parameters<typeof L>[] = [['1', 'INT. SHED', 'sceneHeading'], ['2', 'Ann ties the boat.'], ['3', 'Fog comes in.'], ['4', 'ANN', 'character'], ['5', 'Nobody has rung it.', 'dialogue'], ['6', 'A gull lands.']];
+    const seen = (person: Person) => person.lines.map(({ element, text }) => `${element}: ${text}`);
+    const choices: Record<string, [number, number, number, number]> = { 'two lines': [1, 8, 2, 3], 'a name and its speech': [3, 2, 4, 6], 'up to a name': [1, 8, 3, 2], 'up to a speech': [1, 8, 4, 6], 'up to the line below it': [1, 8, 5, 2], 'from the beginning of a line': [1, 0, 4, 6] };
+    const deeds: Record<string, (ben: Person) => void> = {
+      'Enter': (ben) => ben.enter(),
+      'Enter twice': (ben) => (ben.enter(), ben.enter()),
+      'Enter and a word': (ben) => (ben.enter(), ben.type('Hm')),
+      'a word and Enter': (ben) => (ben.type('Hm'), ben.enter()),
+      'Enter, and that taken back': (ben) => (ben.enter(), ben.backspace()),
+    };
+    it.each(Object.keys(choices).flatMap((over) => Object.keys(deeds).map((deed) => [over, deed])))('brings the lines back in their order: %s, %s', (over, deed) => {
+      for (const behind of [0, 3, 9]) {
+        const { room, ann, ben } = two(...LINES);
+        const before = seen(ann);
+        const [row, offset] = choices[over]!;
+        ann.goTo(...choices[over]!);
+        ann.type('new words');
+        room.settle();
+        ann.clock = ben.clock = 5000;
+        ben.goTo(row, offset + behind);
+        deeds[deed]!(ben);
+        room.settle();
+        ann.undo.undo(ann.state);
+        room.settle();
+        expect(seen(ben)).toEqual(seen(ann));
+        // The Enter of the colleague may stay, in one of the lines.
+        const now = seen(ann).map((line) => line.replace('Hm', '')).filter((line) => !line.endsWith(': '));
+        expect(now.map((line) => line.replace(/^\w+: /, '')).join(''), `${behind} behind`).toBe(before.map((line) => line.replace(/^\w+: /, '')).join(''));
+        expect(before.filter((line) => !now.includes(line)).length, `${behind} behind: ${now.join(' / ')}`).toBeLessThan(2);
+        if (deed.includes('taken back')) expect(now).toEqual(before);
+      }
+    });
+  });
   it('says whether there was nothing left to take back, or only nothing to show for it', () => {
     const { room, ann, ben } = two(['1', 'one'], ['2', 'two']);
     const told: string[] = [];

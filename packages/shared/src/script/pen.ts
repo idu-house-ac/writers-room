@@ -203,16 +203,33 @@ export class Pen {
     if (done.length) this.deeds?.push({ did: 'mark', ids: done, mark, on });
   }
 
+  /** While deeds are taken back: the text that they wrote or erased, by the numbers that it had at first. */
+  private taking = new IdSet([]);
+
   /**
    * Whether a line is still switched off, or on, the way a deed left it. Undo can have added to the
    * list what was joined to it since, or have joined it again to the same letter under another number.
+   * When a colleague presses Enter in words that somebody has written over several lines, the rest of
+   * the last one is joined to other letters of theirs, or to the new line. That says nothing about it.
    */
   private isStill(off: Off | null, left: Off | null): boolean {
     if (sameOff(off, left)) return true;
     if (!off || !left) return isOn({ off: off ?? left });
     if ('gone' in off) return 'gone' in left && sameIds(off.gone.slice(0, left.gone.length), left.gone);
     const first = (to: CharId) => this.script.copies().first([[to[0], to[1], 1]]);
-    return 'to' in off && 'to' in left && sameIds(first(off.to), first(left.to));
+    return 'to' in off && 'to' in left && (sameIds(first(off.to), first(left.to)) || this.isTaken(off.to));
+  }
+
+  /** Whether a place is in the text of the deeds that are taken back, or a line start that was put in right behind some of it. */
+  private isTaken(to: CharId): boolean {
+    const { script } = this;
+    for (let id = to; ; ) {
+      const [first] = script.copies().first([[id[0], id[1], 1]]);
+      if (first && this.taking.has([first[0], first[1]])) return true;
+      const item = script.item(id);
+      if (!item || !isStart(item) || !item.origin) return false;
+      id = [item.origin.client, item.origin.clock];
+    }
   }
 
   private switchOff(start: Y.Item, off: Off | null): void {
@@ -669,6 +686,7 @@ export class Pen {
   takeBack(deeds: readonly Deed[]): void {
     const { script } = this;
     this.looseLines();
+    this.taking = new IdSet(script.copies().first(deeds.flatMap((deed) => (deed.did === 'write' || deed.did === 'erase' ? deed.ids : []))));
     const shown = new Set(script.layout().segments.filter((segment) => segment.line));
     /** Erased text whose line is not in the script. It can be there again after one of the next deeds. */
     let waiting: Extract<Deed, { did: 'erase' }>[] = [];
@@ -702,6 +720,7 @@ export class Pen {
     }
     this.followJoins(deeds);
     this.countAlong(shown);
+    this.taking = new IdSet([]);
   }
 
   /**

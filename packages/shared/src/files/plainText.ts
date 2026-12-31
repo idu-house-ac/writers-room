@@ -3,7 +3,8 @@
 import type { FormatProfile } from '../format/elements';
 import type { TitlePage } from '../format/titlePage';
 import { wrapText } from '../format/wrap';
-import { runsText } from '../script/runs';
+import { pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
+import { lettersOf, plainSigns } from './clean';
 import { plainCharacters, shownRuns, TAB, tidyLines, tidyValue, type FileLine } from './script';
 
 // ---------------------------------------------------------------- writing
@@ -53,6 +54,8 @@ export function writePlainText(script: { lines: readonly FileLine[]; titlePage: 
 
 interface Row {
   text: string;
+  /** So many letters of the whole text stand in front of it, see `MarksOf`. */
+  from: number;
   indent: number;
   /** Empty lines above it. */
   above: number;
@@ -70,19 +73,23 @@ const NUMBERED = new RegExp(String.raw`^([A-Z]{0,2}\d{1,4}[A-Z]{0,2})\.?\s+(?=${
 const MARGIN = /^([A-Z]{0,2}\d{1,4}[A-Z]{0,2})\.?\s{2,}(?=[^\p{Ll}]*\p{Lu}[^\p{Ll}]*$)/u;
 const HEADING = new RegExp(String.raw`^${PREFIX}(?:\.\s*|\s+)\S`);
 const LOOSE_HEADING = new RegExp(String.raw`^${PREFIX}\.\s*\S.*\s[-–—]\s*\S`, 'i');
+/** Reads like the beginning of a heading, in small letters too. That is enough when somebody has said that it is a script. */
+const HALF_HEADING = /^(?:(?:INT\.?\s?\/\s?EXT|EXT\.?\s?\/\s?INT|I\.?\/E)(?:\.\s*|\s+)|(?:INT|EXT)\.\s*)\p{L}/iu;
 const TRANSITION = /^[^\p{Ll}]{0,40}\bTO:$|^(?:FADE OUT|FADE TO BLACK|CUT TO BLACK|SMASH TO BLACK|END CREDITS)[.:]?$/u;
 /** Single lines in capitals that are no names. */
-const NO_NAME = /\b(?:POV|P\.O\.V|LATER|CONTINUOUS|ANGLE|CLOSE|WIDE|INSERT|MONTAGE|INTERCUT|SERIES|FLASHBACK|CREDITS?|TITLES?|SUPER|THE END|END OF|BLACK|BACK TO|DAY|NIGHT|MORNING|EVENING|SHOT|ACT|SCENE|CHAPTER|PART|EPISODE|FADE)\b/;
+const NO_NAME = /\b(?:POV|P\.O\.V|LATER|CONTINUOUS|ANGLE|CLOSE|WIDE|INSERT|MONTAGE|INTERCUT|SERIES|FLASHBACK|CREDITS?|TITLES?|SUPER|THE END|END OF|BLACK|BACK TO|DAY|NIGHT|MORNING|EVENING|SHOT|ACT|SCENE|CHAPTER|PART|EPISODE|FADE|VERSE|CHORUS|REFRAIN|BRIDGE|WARNING|NOTES?)\b/;
 const PLACE = /^(?:ON|AT|IN|INSIDE|OUTSIDE|UNDER|OVER|BACK|FROM|NEAR|BEHIND|ACROSS|FURTHER|MEANWHILE|SAME|VARIOUS|HOURS|MINUTES|MOMENTS)\b/;
 const EXTENSION = /\((?:V\.?\s?O\.?|O\.?\s?S\.?|O\.?\s?C\.?|CONT[’'.]?D?\.?|ON (?:THE )?PHONE|FILTERED|PRE-?LAP|SUBTITLED?)[^()]*\)/i;
 const CONTINUED = /\(\s*CONT(?:[’'.]?D|INUED|INUING)?\.?\s*\)/i;
 
 const inCapitals = (text: string) => text === text.toUpperCase() && text !== text.toLowerCase();
-const isHeading = (text: string) => text.length < 120 && ((HEADING.test(text) && inCapitals(text.replace(/\([^()]*\)/g, '')) && !/[.!?]$/.test(text.replace(/\b(?:DAY|NIGHT)\.$/, ''))) || LOOSE_HEADING.test(text));
+const isHeading = (text: string, asked = false) =>
+  text.length < 120 &&
+  ((((HEADING.test(text) && inCapitals(text.replace(/\([^()]*\)/g, ''))) || LOOSE_HEADING.test(text)) && !/[.!?]$/.test(text.replace(/\b(?:DAY|NIGHT)\.$/i, ''))) || (asked && HALF_HEADING.test(text)));
 
 /** What only the paper needs is taken out: page numbers, headers, "(MORE)", "CONTINUED", numbers and stars in the margins. */
 function rowsOf(text: string): Row[] {
-  const pages = text.split('\f').map((page) => plainCharacters(page).replaceAll('\u00a0', ' ').replaceAll('\t', TAB).split('\n'));
+  const pages = text.split('\f').map((page) => plainCharacters(page).split('\n').map((line) => plainSigns(line).replaceAll('\t', TAB)));
   const raw = pages.flat();
   /** The first line of each new page. */
   const tops = new Set<number>();
@@ -98,7 +105,10 @@ function rowsOf(text: string): Row[] {
   const numbers = raw.some((line) => NUMBERED.test(line.trim())) ? MARGIN : NUMBERED;
   const rows: Row[] = [];
   let [above, page, more] = [0, false, false];
+  let next = 0;
   raw.forEach((line, i) => {
+    const letters = next;
+    next += lettersOf(line).length;
     const words = line.trim().replace(/\s{4,}/g, '   ');
     if (!words) return void above++;
     const pageNumber = /^(?:page )?\(?\d{1,3}[A-Z]?\)?\.?$|^-\s?\d{1,3}\s?-$/i.test(words);
@@ -113,12 +123,13 @@ function rowsOf(text: string): Row[] {
     const from = line.length - line.trimStart().length + (front?.[0].length ?? 0);
     if (front) own = own.slice(front[0].length);
     if (front || HEADING.test(own)) own = own.replace(number ? new RegExp(String.raw`\s+${number}\.?$`) : /\s{3,}[A-Z]?\d{1,4}[A-Z]?\.?$/, '');
-    rows.push({ text: own.replace(/\s{3,}/g, ' '), indent: from, above, page, more, numbered: front !== null });
+    rows.push({ text: own.replace(/\s{3,}/g, ' '), from: letters + lettersOf(front?.[0] ?? '').length, indent: from, above, page, more, numbered: front !== null });
     [above, page, more] = [0, false, false];
   });
   return rows;
 }
 
+const isSentence = ({ runs }: FileLine) => /[.!?…—–-]["'”’)]*$/.test(runsText(runs));
 const bareName = (text: string) => text.replace(/\s*\([^()]*\)/g, '').trim();
 
 function couldBeName({ text }: Row): boolean {
@@ -131,15 +142,43 @@ export interface Recognised {
   lines: FileLine[];
   /** Whether this really looks like a script. If not, pasted text has to stay as it is. */
   isScript: boolean;
+  /** One of the lines begins like a scene heading, so it could be one after all. */
+  hasHeading: boolean;
+}
+
+/** Which marks a letter has. They are counted as `lettersOf` gives them, from the first one of the whole text. */
+export type MarksOf = (letter: number) => readonly MarkName[];
+
+/** A space has the marks that the letters on both sides have. */
+const between = (marksOf: MarksOf, letter: number) => marksOf(letter - 1).filter((mark) => marksOf(letter).includes(mark));
+
+/** A piece of the text with its marks. `from`: how many letters stand in front of it. */
+export function markedRuns(text: string, from: number, marksOf: MarksOf | null): TextRun[] {
+  const runs: TextRun[] = [];
+  if (!marksOf) pushRun(runs, text);
+  else for (const unit of text.split('')) pushRun(runs, unit, lettersOf(unit) ? marksOf(from++) : between(marksOf, from));
+  return runs;
+}
+
+export interface HowToRead {
+  /** Somebody has said that it is a script. */
+  asked?: boolean;
+  marksOf?: MarksOf | null;
 }
 
 /** `names`: who already speaks in the script that this is pasted into. */
-export function readPlainText(text: string, names: readonly string[] = []): Recognised {
+export function readPlainText(text: string, names: readonly string[] = [], { asked = false, marksOf = null }: HowToRead = {}): Recognised {
   const rows = rowsOf(text);
   const inner = rows.slice(1).filter((row) => !row.page);
   const withSpace = inner.filter((row) => row.above).length / Math.max(1, inner.length);
-  /** Some paragraphs have an empty line between them and some do not: then the empty lines mean something. */
-  const spacesTell = withSpace > 0.1 && withSpace < 0.95;
+  const isSpoken = (row: Row | undefined): row is Row => row !== undefined && !row.numbered && !isHeading(row.text, asked) && !TRANSITION.test(row.text);
+  /** Those that could be names, and what stands below them. */
+  const cues = rows.flatMap((row, i) => (!row.numbered && isSpoken(rows[i + 1]) && !rows[i + 1]!.page && couldBeName(row) ? [rows[i + 1]!] : []));
+  /**
+   * Some paragraphs have an empty line between them and some do not: then the empty lines mean something. On web pages they
+   * can stand between a name and its speech as well, and mean nothing.
+   */
+  const spacesTell = withSpace > 0.1 && withSpace < 0.95 && cues.filter((below) => below.above).length * 2 <= cues.length;
   const longest = rows.reduce((most, row) => Math.max(most, row.text.length), 0);
   /** Lines broken where the column ends, as on paper; otherwise each line is a whole paragraph. */
   const broken = longest <= 80 && rows.length > 2;
@@ -148,7 +187,7 @@ export function readPlainText(text: string, names: readonly string[] = []): Reco
   const seen = new Map<string, number>();
   const candidates = rows.map((row, i) => {
     const next = rows[i + 1];
-    if (!next || row.numbered || next.numbered || !couldBeName(row) || isHeading(next.text) || TRANSITION.test(next.text)) return false;
+    if (row.numbered || !isSpoken(next) || !couldBeName(row)) return false;
     if (spacesTell && ((!row.above && !row.page && i > 0) || (next.above > 0 && !next.page))) return false;
     seen.set(bareName(row.text), (seen.get(bareName(row.text)) ?? 0) + 1);
     return true;
@@ -156,7 +195,7 @@ export function readPlainText(text: string, names: readonly string[] = []): Reco
   const known = new Set(names.map((name) => name.toUpperCase()));
   const sure = (i: number) => {
     const name = bareName(rows[i]!.text);
-    return known.has(name) || EXTENSION.test(rows[i]!.text) || (seen.get(name)! > 1 && !NO_NAME.test(name) && !PLACE.test(name)) || /^\([^()]*\)?$/.test(rows[i + 1]!.text);
+    return known.has(name) || EXTENSION.test(rows[i]!.text) || (seen.get(name)! > 1 && name.length > 1 && !NO_NAME.test(name) && !PLACE.test(name)) || /^\([^()]*\)?$/.test(rows[i + 1]!.text);
   };
   const left = rows.reduce((least, row, i) => (candidates[i] ? least : Math.min(least, row.indent)), Infinity);
   const deep = rows.filter((row, i) => candidates[i] && row.indent - left >= 8).length;
@@ -178,10 +217,12 @@ export function readPlainText(text: string, names: readonly string[] = []): Reco
   const wentOn = (above: Row, row: Row, across: number) =>
     broken && (above.text.length + 1 + row.text.split(' ')[0]!.length > across || (/^\p{Ll}/u.test(row.text) && !/[.!?:…]["”’')]*$/.test(above.text)));
   const lines: FileLine[] = [];
-  const add = (element: FileLine['element'], words: string) => lines.push({ element, runs: [{ text: words }] });
+  const add = (element: FileLine['element'], row: Row) => lines.push({ element, runs: markedRuns(row.text, row.from, marksOf) });
   /** Behind the words of the row above. A word that was cut at its hyphen is one word again. */
-  const goOn = (words: string, above: string) => {
-    lines[lines.length - 1]!.runs[0]!.text += (/[\p{L}\p{N}]-$/u.test(above) ? '' : ' ') + words;
+  const goOn = (row: Row, above: string) => {
+    const { runs } = lines[lines.length - 1]!;
+    if (!/[\p{L}\p{N}]-$/u.test(above)) pushRun(runs, ' ', marksOf ? between(marksOf, row.from) : []);
+    for (const run of markedRuns(row.text, row.from, marksOf)) pushRun(runs, run.text, run.marks);
   };
   /** `open`: how many more rows a parenthetical may take until its bracket has to close. */
   let [speech, open, speaker, headings, speeches, certain] = [false, 0, '', 0, 0, 0];
@@ -193,34 +234,36 @@ export function readPlainText(text: string, names: readonly string[] = []): Reco
     const unfinished = row.page && above !== undefined && !/[.!?:…"”)]$/.test(above.text);
     const words = row.text;
     if (open && last) {
-      goOn(words, above!.text);
+      goOn(row, above!.text);
       open = words.includes(')') ? 0 : open - 1;
-    } else if (row.numbered || isHeading(words)) {
-      add('sceneHeading', words);
+    } else if (row.numbered || isHeading(words, asked)) {
+      add('sceneHeading', row);
       headings++;
       speech = false;
     } else if (TRANSITION.test(words)) {
-      add('transition', words);
+      add('transition', row);
       speech = false;
     } else if (isName[i]) {
       const same = row.more || (row.page && CONTINUED.test(words));
       if (!(same && speech && speaker === bareName(words))) {
-        add('character', words);
+        add('character', row);
         speeches++;
         if (sure(i)) certain++;
         speaker = bareName(words);
       }
       speech = true;
     } else if (speech && last && words.startsWith('(') && (close || placed) && !(placed && row.indent - left < 3)) {
-      add('parenthetical', words);
+      add('parenthetical', row);
       open = broken && !words.includes(')') ? 3 : 0;
     } else if (speech && last && goesOnSpeaking(row, i)) {
-      if (last.element === 'dialogue' && (row.more || (above && !(row.above && !row.page) && wentOn(above, row, speechWidth)) || (unfinished && /^\p{Ll}/u.test(words)) || isName[i - 1])) goOn(words, above!.text);
-      else add('dialogue', words);
+      if (last.element === 'dialogue' && (row.more || (above && !(row.above && !row.page) && wentOn(above, row, speechWidth)) || (unfinished && /^\p{Ll}/u.test(words)) || isName[i - 1])) goOn(row, above!.text);
+      else add('dialogue', row);
+    } else if (last?.element === 'sceneHeading' && !row.above && inCapitals(words) && wentOn(above!, row, width)) {
+      goOn(row, above!.text);
     } else {
       const joined = !speech && last?.element === 'action' && above && (row.page ? unfinished : !row.above) && (row.page || wentOn(above, row, width));
-      if (joined) goOn(words, above.text);
-      else add('action', words);
+      if (joined) goOn(row, above.text);
+      else add('action', row);
       speech = false;
     }
   });
@@ -237,11 +280,11 @@ export function readPlainText(text: string, names: readonly string[] = []): Reco
   const enough =
     // A heading alone could be a quotation in a letter.
     (headings > 0 && (headings + speeches > 1 || rows.length < 12)) ||
-    // Two speeches, and at least one name that is surely one.
-    (speeches > 1 && certain > 0) ||
+    // Two speeches, and at least one name that is surely one. A list with titles in capitals has words below them, but hardly any sentences.
+    (speeches > 1 && certain > 0 && lines.filter(({ element }, i) => element === 'dialogue' && lines[i + 1]?.element !== 'dialogue').filter(isSentence).length * 2 >= speeches) ||
     // Everybody who speaks is already in this script.
     (speeches > 0 && certain === speeches && known.size > 0) ||
     // Name, speech and action stand in three columns.
     (placed && speeches > 0 && rows.some((row, i) => isName[i - 1] && row.indent - left >= 3));
-  return { lines, isScript: rows.length > 1 && enough };
+  return { lines, isScript: rows.length > 1 && enough, hasHeading: headings > 0 || rows.some((row) => HALF_HEADING.test(row.text)) };
 }

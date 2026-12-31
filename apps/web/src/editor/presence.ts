@@ -3,12 +3,13 @@
 // A caret is sent as the characters beside it, not as a number, so it is right on every screen
 // whatever is being written elsewhere. Names and colours come from other people's browsers through
 // the server; nothing in them is trusted to be well-formed.
-import { Plugin, PluginKey, type EditorState } from '@tiptap/pm/state';
+import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/pm/state';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { breakPlaces } from '@writers-room/shared';
 import type { Point, SavedSelection, ScriptBinding } from './sync/binding';
 import { positionOf } from './sync/lines';
+import { LOOK_MS } from './patience';
 import { hearCaret, keepSteady } from './steady';
 
 export interface Collaborator {
@@ -59,6 +60,8 @@ export function readPerson(clientId: number, state: unknown): Person | null {
 
 interface PresenceState {
   people: Collaborator[];
+  /** Whom the page does not show until a letter is done (see `hideColleagues`). */
+  hidden: ReadonlySet<number>;
   decorations: DecorationSet;
 }
 
@@ -66,6 +69,13 @@ export const presenceKey = new PluginKey<PresenceState>('presence');
 
 /** Everybody else who is in this script now. */
 export const collaborators = (state: EditorState): Collaborator[] => presenceKey.getState(state)?.people ?? [];
+
+/** Not to show those who are in these words, or right beside them, while a letter is being composed in their place. Says whether there is anybody. */
+export function hideColleagues(tr: Transaction, state: EditorState, from: number, to: number): boolean {
+  const hidden = collaborators(state).filter(({ pos, anchor, behind }) => pos !== null && Math.min(pos - behind, anchor ?? pos) <= to && Math.max(pos, anchor ?? pos) >= from);
+  if (hidden.length) tr.setMeta(presenceKey, { hidden: new Set(hidden.map(({ clientId }) => clientId)) } satisfies Partial<PresenceState>);
+  return hidden.length > 0;
+}
 
 function caretDom({ clientId, name, color, behind }: Collaborator): HTMLElement {
   const caret = document.createElement('span');
@@ -75,7 +85,8 @@ function caretDom({ clientId, name, color, behind }: Collaborator): HTMLElement 
   caret.style.setProperty('--behind', String(behind));
   const label = document.createElement('span');
   label.className = 'remote-caret-label';
-  label.textContent = name;
+  // Not as text: Chrome (159) counts the letters in front of a letter that is being composed, and would count these too.
+  label.dataset.name = name;
   caret.append(label);
   return caret;
 }
@@ -107,11 +118,11 @@ function markBreaks({ dom, state }: EditorView): void {
  * So a caret behind or between them goes into the page in front of them, and the style sheet moves it to
  * its place.
  */
-function draw(doc: PmNode, people: readonly Collaborator[]): DecorationSet {
+function draw(doc: PmNode, people: readonly Collaborator[], hidden: PresenceState['hidden']): DecorationSet {
   const decorations: Decoration[] = [];
   for (const person of people) {
     const { pos, anchor, behind, clientId, name, color } = person;
-    if (pos === null) continue;
+    if (pos === null || hidden.has(clientId)) continue;
     decorations.push(Decoration.widget(pos - behind, () => caretDom(person), { side: -1, relaxedSide: true, key: `caret-${clientId}-${color}-${name}-${behind}`, ignoreSelection: true }));
     if (anchor !== null && anchor !== pos) decorations.push(Decoration.inline(Math.min(anchor, pos), Math.max(anchor, pos), { class: 'remote-selection', style: `--c: ${color}` }));
   }
@@ -144,15 +155,15 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
     state: {
       init(_config, state) {
         const people = located(state);
-        return { people, decorations: draw(state.doc, people) };
+        return { people, hidden: new Set(), decorations: draw(state.doc, people, new Set()) };
       },
       apply(tr, previous) {
-        const people = tr.getMeta(presenceKey) as Collaborator[] | undefined;
-        if (people) return { people, decorations: draw(tr.doc, people) };
-        if (!tr.docChanged || !previous.people.length) return previous;
+        const meta = tr.getMeta(presenceKey) as Partial<PresenceState> | undefined;
+        if (!meta && (!tr.docChanged || !previous.people.length)) return previous;
         // Good enough for this moment; `update` below looks the places up in the script again.
         const map = (pos: number | null) => pos && tr.mapping.map(pos, -1);
-        return { people: previous.people.map((p) => ({ ...p, pos: map(p.pos), anchor: map(p.anchor) })), decorations: previous.decorations.map(tr.mapping, tr.doc) };
+        const next = { ...previous, people: previous.people.map((p) => ({ ...p, pos: map(p.pos), anchor: map(p.anchor) })), ...meta };
+        return { ...next, decorations: meta ? draw(tr.doc, next.people, next.hidden) : previous.decorations.map(tr.mapping, tr.doc) };
       },
     },
     props: {
@@ -171,11 +182,25 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
         sent = text;
         presence.setLocalStateField('cursor', cursor);
       };
+      const draws = (change: Partial<PresenceState>) => view.dispatch(view.state.tr.setMeta(presenceKey, change).setMeta('addToHistory', false));
+      let watch: ReturnType<typeof setInterval> | undefined;
+      /** Those who are not shown now come back when the letter is done. The editor still takes a moment then to put it in. */
+      const waitForLetter = () => {
+        let quiet = 0;
+        watch ??= setInterval(() => {
+          quiet = view.composing ? 0 : quiet + 1;
+          if (quiet < 2) return;
+          clearInterval(watch);
+          watch = undefined;
+          hearCaret(view);
+          keepSteady(view, () => draws({ people: located(view.state), hidden: new Set() }));
+        }, LOOK_MS);
+      };
       const show = () => {
-        if (view.isDestroyed) return;
+        if (view.isDestroyed || presenceKey.getState(view.state)!.hidden.size) return;
         const people = located(view.state);
         // A caret takes no room, but a script can also change its height because of one.
-        if (!sameAs(people, collaborators(view.state))) keepSteady(view, () => view.dispatch(view.state.tr.setMeta(presenceKey, people).setMeta('addToHistory', false)));
+        if (!sameAs(people, collaborators(view.state))) keepSteady(view, () => draws({ people }));
       };
       const changed = () => {
         if (!view.isDestroyed) hearCaret(view);
@@ -185,11 +210,15 @@ export function remoteCaretsPlugin(binding: ScriptBinding, presence: Presence): 
       markBreaks(view);
       return {
         update(_view, previous) {
+          if (presenceKey.getState(view.state)!.hidden.size) waitForLetter();
           if (view.state.doc !== previous.doc) show();
           if (collaborators(view.state) !== collaborators(previous)) markBreaks(view);
           tell(view);
         },
-        destroy: () => presence.off('change', changed),
+        destroy: () => {
+          clearInterval(watch);
+          presence.off('change', changed);
+        },
       };
     },
   });

@@ -1,9 +1,9 @@
 import { HocuspocusProvider, MessageType, type HocuspocusProviderConfiguration } from '@hocuspocus/provider';
 
 /** Longer than this nobody has to wait for what others write. */
-const PATIENCE_MS = 10_000;
+export const PATIENCE_MS = 10_000;
 /** How often to look whether the letter is done. After that the editor still takes a moment to put it in. */
-const LOOK_MS = 25;
+export const LOOK_MS = 25;
 
 /** The server asks what this page has that it does not have itself. */
 const QUESTION = 0;

@@ -49,7 +49,7 @@ test('a chosen word stays the only one while one colleague is right in front of 
   const chosen = () => olive.page.evaluate(() => getSelection()!.toString().trim());
   const word = await cleo.placeOf('109', 'Rain falls');
   await cleo.page.mouse.click(word.left, word.y);
-  await expect(olive.paper.locator('.remote-caret', { hasText: 'Cleo' })).toHaveCount(1);
+  await expect(olive.paper.locator('.remote-caret-label[data-name="Cleo"]')).toHaveCount(1);
   await olive.select('109', 'Rain falls');
   const above = await ben.placeOf('101', 'Rain falls');
   await ben.page.mouse.click(above.left, above.y);
@@ -330,6 +330,90 @@ test('a letter that takes several keys replaces what is chosen, also beside the 
   await olive.page.keyboard.press('ControlOrMeta+a');
   await olive.compose(['´'], 'É');
   for (const page of [olive, ben]) await page.reads(['action: É']);
+});
+
+test('a letter that takes several keys does the same as one from a single key', async ({ room }) => {
+  const { olive, ben } = await room({ script: [] });
+  const { page } = olive;
+  const boats = Array.from({ length: 150 }, (_, i) => `Boat number ${i} comes in and <em>nobody waves.</em>`).join(' ');
+  await olive.paste(['sceneHeading: INT. BOAT HOUSE - NIGHT', 'action: <strong>Rain falls</strong> on the roof.', `dialogue: ${boats}`, 'character: ROSA', 'action: Thunder rolls over the pier.', 'character: TOMAS']);
+  await ben.shows('Thunder');
+  const press = async (key: string, times = 1) => {
+    for (let i = 0; i < times; i++) await page.keyboard.press(key);
+  };
+  await olive.select('pier', 'Thunder');
+  await press('Control+Alt+m');
+  await page.getByPlaceholder('Comment on this selection.').fill('Which one?');
+  await page.getByLabel('Comments').getByRole('button', { name: 'Comment', exact: true }).click();
+  await expect(olive.paper.locator('.comment-mark')).toHaveText('pier');
+
+  /** Behind the last words of the first page, which are in italics. */
+  const toPageEnd = async () => {
+    const pageBreak = olive.paper.locator('[data-element="dialogue"] .page-break').first();
+    await pageBreak.scrollIntoViewIfNeeded();
+    const { x, y } = (await pageBreak.boundingBox())!;
+    const height = await pageBreak.evaluate((element) => parseFloat(getComputedStyle(element.closest('[data-element]')!).lineHeight));
+    await page.mouse.click(x + 150, y - height / 2);
+    await press('End');
+  };
+  /** Where Ben's caret is, and what Olive chooses then. */
+  const cases: [what: string, ben: () => Promise<void>, choose: () => Promise<void>][] = [
+    ['the first word of a line, from its end, behind his caret', () => ben.click('Thunder', 'start'), async () => {
+      await (await olive.line('Thunder')).scrollIntoViewIfNeeded();
+      const { right, y } = await olive.placeOf('Thunder', 'Thunder');
+      await page.mouse.click(right, y);
+      await press(process.platform === 'darwin' ? 'Alt+Shift+ArrowLeft' : 'Control+Shift+ArrowLeft');
+    }],
+    ['a whole line behind his caret', () => ben.click('ROSA', 'start'), () => olive.select('ROSA')],
+    ['bold words and the next one', () => ben.click('INT. BOAT'), async () => {
+      await olive.click('Rain falls', 'start');
+      await press('Shift+ArrowRight', 'Rain falls on'.length);
+    }],
+    ['words on two pages', () => ben.click('INT. BOAT'), async () => {
+      await toPageEnd();
+      await press('ArrowLeft', 5);
+      await press('Shift+ArrowRight', 6);
+    }],
+    ['nothing, at the end of a page', () => ben.click('INT. BOAT'), toPageEnd],
+    ['a line up to the beginning of the next one', () => ben.click('TOMAS'), async () => {
+      await olive.click('Thunder', 'start');
+      await press('Shift+ArrowDown');
+    }],
+    ['a word with a comment and with him in it', async () => {
+      await (await ben.line('Thunder')).scrollIntoViewIfNeeded();
+      const { left, right, y } = await ben.placeOf('pier', 'Thunder');
+      await ben.page.mouse.click((left + right) / 2, y);
+    }, async () => {
+      await olive.click('Thunder');
+      await press('ArrowLeft');
+      await press('Shift+ArrowLeft', 'pier'.length);
+    }],
+  ];
+  const before = await olive.read();
+  const marked = async () => (await olive.paper.locator('.comment-mark').allTextContents()).join('');
+  for (const [what, place, choose] of cases) {
+    await place();
+    const outcomes: string[] = [];
+    for (const [steps, result] of [[[], '#'], [['´'], 'É'], [['k', 'か', 'かz', 'かぜ', 'かぜn', 'かぜの'], '風の']] as const) {
+      // Without this the browser would count on from the last double click.
+      await olive.click('INT. BOAT');
+      await choose();
+      await page.waitForTimeout(100);
+      if (steps.length) await olive.compose([...steps], result);
+      else await page.keyboard.press(result);
+      const lines = async () => JSON.stringify([await olive.read(), await marked()]).replaceAll(result, '#');
+      if (!steps.length) {
+        await olive.shows('#');
+        outcomes.push(await lines());
+      }
+      await expect.poll(lines, `${result} for ${what}`).toBe(outcomes[0]);
+      await ben.reads(await olive.read());
+      // One press of Undo takes it back, once the letter is done.
+      await page.waitForTimeout(100);
+      await press('ControlOrMeta+z');
+      for (const each of [olive, ben]) await each.reads(before);
+    }
+  }
 });
 
 test('what somebody writes at the top stays there when a colleague puts lines in front', async ({ room }) => {

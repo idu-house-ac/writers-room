@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { Plugin, PluginView } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { L, Room, type Person } from '../../test/room';
-import { collaborators, presenceKey, readPerson, remoteCaretsPlugin, type Presence } from './presence';
+import { LOOK_MS } from './patience';
+import { collaborators, hideColleagues, presenceKey, readPerson, remoteCaretsPlugin, type Presence } from './presence';
 
 /** A shared list of who is here, as the server keeps it. */
 class Lobby {
@@ -131,6 +132,34 @@ describe("a colleague's caret", () => {
     ann.backspace();
     room.settle();
     expect(drawn()).toEqual([[3, 1]]);
+  });
+  it('is not shown while a letter is being composed in place of the words beside it', async () => {
+    const { room, ann, ben, sees } = pair();
+    const drawn = () => presenceKey.getState(ann.state)!.decorations.find().map((d) => d.from);
+    const near = (from: number, to: number) => {
+      const { tr } = ann.state;
+      const is = hideColleagues(tr, ann.state, from, to);
+      ann.view.dispatch(tr);
+      return is;
+    };
+    ben.goTo(1, 4);
+    room.settle();
+    const at = ann.state.doc.child(0).nodeSize + 5;
+    expect(drawn()).toEqual([at]);
+    expect(near(at - 4, at - 1)).toBe(false);
+    expect(drawn()).toEqual([at]);
+    const composing = Object.assign(ann.view, { composing: true });
+    expect(near(at, at + 5)).toBe(true);
+    expect(drawn()).toEqual([]);
+    // Whatever he does meanwhile, or somebody else.
+    ben.goTo(1, 9);
+    room.settle();
+    ann.type('!');
+    await new Promise((done) => setTimeout(done, 4 * LOOK_MS));
+    expect(drawn()).toEqual([]);
+    composing.composing = false;
+    await expect.poll(drawn).toEqual([ann.state.doc.child(0).nodeSize + 10]);
+    expect(sees(ann)).toBe('two words|');
   });
   it('is not told before somebody has been in the text, and disappears with that person', () => {
     const { room, ann, ben, lobby, sees } = pair();

@@ -5,6 +5,7 @@ import { Plugin, PluginKey, type EditorState, type Transaction } from '@tiptap/p
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { paginate, type FormatProfile, type PaginationResult, type WrappedLine } from '@writers-room/shared';
 import { docBlocks } from './blocks';
+import { PATIENCE_MS } from './patience';
 import { hearCaret, keepSteady } from './steady';
 
 export type ViewMode = 'page' | 'draft';
@@ -16,6 +17,8 @@ export interface PaginationState {
   result: PaginationResult | null;
   decorations: DecorationSet;
   dirty: boolean;
+  /** Without a page break that stood between words that a letter replaces (see `withoutPageBreaks`). */
+  isShort: boolean;
 }
 
 export const paginationKey = new PluginKey<PaginationState>('pagination');
@@ -93,16 +96,17 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
     key: paginationKey,
     state: {
       init(_config, state) {
-        return { mode: initialMode, profile, dirty: false, ...compute(state, profile, initialMode, cache) };
+        return { mode: initialMode, profile, dirty: false, isShort: false, ...compute(state, profile, initialMode, cache) };
       },
       apply(tr, prev, _old, state) {
-        const meta = tr.getMeta(paginationKey) as { mode?: ViewMode; profile?: FormatProfile; recompute?: boolean } | undefined;
+        const meta = tr.getMeta(paginationKey) as { mode?: ViewMode; profile?: FormatProfile; recompute?: boolean; without?: Decoration[] } | undefined;
         const { mode, profile } = { ...prev, ...meta };
         if (meta?.recompute || mode !== prev.mode || profile !== prev.profile) {
-          return { mode, profile, dirty: false, ...compute(state, profile, mode, cache) };
+          return { mode, profile, dirty: false, isShort: false, ...compute(state, profile, mode, cache) };
         }
-        if (tr.docChanged) {
-          return { ...prev, dirty: true, decorations: prev.decorations.map(tr.mapping, tr.doc) };
+        if (tr.docChanged || meta?.without) {
+          const decorations = meta?.without ? prev.decorations.remove(meta.without) : prev.decorations;
+          return { ...prev, dirty: true, isShort: prev.isShort || Boolean(meta?.without), decorations: decorations.map(tr.mapping, tr.doc) };
         }
         return prev;
       },
@@ -126,11 +130,15 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
         update(v) {
           const st = paginationKey.getState(v.state);
           if (st?.dirty && !timer) {
-            timer = setTimeout(() => {
+            const since = Date.now();
+            const lookAgain = () => {
+              // A page break that moves in a line takes the letter apart that is being composed there.
+              if (v.composing && isSplit(v.state) && Date.now() - since < PATIENCE_MS) return void (timer = setTimeout(lookAgain, RECOMPUTE_DELAY_MS));
               timer = null;
               hearCaret(v);
               keepSteady(v, () => v.dispatch(v.state.tr.setMeta(paginationKey, { recompute: true }).setMeta('addToHistory', false)));
-            }, RECOMPUTE_DELAY_MS);
+            };
+            timer = setTimeout(lookAgain, RECOMPUTE_DELAY_MS);
           }
           if (!st?.dirty) fill(v);
         },
@@ -142,13 +150,23 @@ export function paginationPlugin(profile: FormatProfile, initialMode: ViewMode):
   });
 }
 
+/** Whether a page ends in the line of the caret, or did so just now. */
+function isSplit(state: EditorState): boolean {
+  const { $head } = state.selection;
+  return paginationKey.getState(state)!.isShort || pageBreaksOf(state).some((pos) => pos > $head.start() && pos <= $head.end());
+}
+
 /** Where new pages begin, in lines and between them. */
 export const pageBreaksOf = (state: EditorState): number[] =>
-  paginationKey
-    .getState(state)!
-    .decorations.find(undefined, undefined, ({ key }) => typeof key === 'string' && key.startsWith('pb-'))
+  breaksIn(state)
     .map(({ from }) => from)
     .sort((a, b) => a - b);
+
+const breaksIn = (state: EditorState, from?: number, to?: number): Decoration[] =>
+  paginationKey.getState(state)!.decorations.find(from, to, ({ key }) => typeof key === 'string' && key.startsWith('pb-'));
+
+/** To do without the page breaks there until the pages are laid out anew. That waits until a letter that is being composed is done. */
+export const withoutPageBreaks = (tr: Transaction, state: EditorState, from: number, to: number): Transaction => tr.setMeta(paginationKey, { without: breaksIn(state, from, to) });
 
 /** The profile that the pages are laid out with now. */
 export const profileOf = (state: EditorState): FormatProfile => paginationKey.getState(state)!.profile;

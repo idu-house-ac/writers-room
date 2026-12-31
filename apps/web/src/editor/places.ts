@@ -3,7 +3,8 @@
 import { AllSelection, Plugin, TextSelection } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { lineBreaksKey } from './lineBreaks';
-import { pageBreaksOf } from './pagination';
+import { pageBreaksOf, withoutPageBreaks } from './pagination';
+import { hideColleagues } from './presence';
 import { hearCaret } from './steady';
 
 const { platform, userAgent } = typeof navigator === 'undefined' ? { platform: '', userAgent: '' } : navigator;
@@ -78,23 +79,27 @@ function stepOver(view: EditorView, direction: 'left' | 'right', isChoosing: boo
 }
 
 /**
- * When a colleague's caret or the end of a page stands in what is chosen, or right beside it, Chrome (159) takes that for a
- * part of it. A letter that is being composed then comes beside the chosen words instead of in their place, and the page
- * goes on believing that somebody is composing. So the chosen words go first.
+ * For a letter that is composed in place of chosen words. Chrome (159) gets that wrong when they are more than one piece on
+ * the page, or when a colleague's caret or the end of a page stands in them or right beside them: the letter comes twice, or
+ * beside them, or takes other words with it, and the page goes on believing that somebody is composing. So the colleagues and
+ * the page ends there are not shown until the letter is done, and only the first of the chosen letters is left for the browser
+ * to replace. From that one the new letter gets its look, its comment and its element, as one from a single key does.
  */
 function makeRoom(view: EditorView, { data }: CompositionEvent): void {
   const { doc, selection, tr } = view.state;
   const chosen = view.dom.ownerDocument.getSelection();
   // The browser names the words that the letter replaces. It names none when a keyboard only marks a word that is there.
-  if (!isChrome || !data || !view.editable || view.composing || selection.empty || !chosen?.rangeCount) return;
-  if (selection instanceof AllSelection) {
-    // The first line stays, because the letter needs one that is there already. Like any letter over a whole script it is action.
-    tr.delete(1, doc.content.size - 1).setNodeAttribute(0, 'element', 'action');
-    tr.setSelection(TextSelection.create(tr.doc, 1));
-  } else if (chosen.getRangeAt(0).cloneContents().querySelector('.ProseMirror-widget')) tr.deleteSelection();
-  else return;
-  // It is not bold in place of bold words, because the browser would put the first letter there twice.
-  view.dispatch(tr.setStoredMarks(null));
+  if (!isChrome || !data || !view.editable || view.composing || selection.empty || !chosen) return;
+  const isAll = selection instanceof AllSelection;
+  const [from, to] = isAll ? [1, doc.content.size - 1] : [selection.from, selection.to];
+  const isWhole = !isAll && chosen.anchorNode === chosen.focusNode && chosen.anchorNode?.nodeType === Node.TEXT_NODE;
+  const isAlone = !hideColleagues(tr, view.state, from, to) && !pageBreaksOf(view.state).some((pos) => pos > from && pos <= to);
+  if (isWhole && isAlone) return;
+  const [first = ''] = doc.textBetween(from, Math.min(to, doc.resolve(from).end()));
+  withoutPageBreaks(tr, view.state, from + 1, to).delete(from + first.length, to);
+  // Like any letter over a whole script.
+  if (isAll) tr.setNodeAttribute(0, 'element', 'action');
+  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from, from + first.length)));
 }
 
 export function placesPlugin(): Plugin {

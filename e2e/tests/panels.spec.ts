@@ -89,7 +89,17 @@ test.describe('going back to a version', () => {
   });
 
   test('can be done, and taken back, with the keyboard alone', async ({ room }) => {
-    const { olive, ben } = await room();
+    // So long everything that comes from the server over the open connection takes to get to Olive.
+    let late = 0;
+    const { olive, ben } = await room({
+      prepare: async ({ page }, person) => {
+        if (person !== OLIVE) return;
+        await page.routeWebSocket(/\/collab/, (toPage) => {
+          const toServer = toPage.connectToServer();
+          toServer.onMessage((message) => void setTimeout(() => toPage.send(message), late));
+        });
+      },
+    });
     const { keyboard } = olive.page;
     olive.page.on('dialog', (dialog) => void dialog.accept());
     await openHistory(olive);
@@ -106,9 +116,13 @@ test.describe('going back to a version', () => {
     await keyboard.press('Tab');
     await expect(olive.page.getByRole('button', { name: 'Take that back' })).toBeFocused();
     await ben.reads(SCRIPT);
+    // The message about it comes a little later than the answer to the button, and gets the keyboard all the same.
+    late = 40;
     await keyboard.press('Enter');
     await ben.reads(rainWith(' And another chair.'));
     await expect(olive.page.getByRole('status').filter({ hasText: 'You went back to the copy from before a restore' })).toBeVisible();
+    await expect(olive.page.locator('.toast')).toBeFocused();
+    late = 0;
     await keyboard.press('Escape');
     await expect(olive.page.locator('.toast')).toHaveCount(0);
 

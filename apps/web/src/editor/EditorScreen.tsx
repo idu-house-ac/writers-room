@@ -206,6 +206,12 @@ export function EditorScreen(props: {
   };
 
   useEffect(() => {
+    const takeBack = async (version: string) => {
+      script.binding.letGo();
+      await goBackTo(project.id, version);
+      // The message about it comes another way, and can be a moment later. The keyboard goes there, not into the script.
+      await new Promise((done) => setTimeout(done, 100));
+    };
     // "Amadin went back to Draft 2"
     let hasGoneBack = false;
     let forget: (() => void) | undefined;
@@ -213,7 +219,7 @@ export function EditorScreen(props: {
       if (message.type !== 'restore') return;
       const { before } = message;
       hasGoneBack = true;
-      const id = stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => (script.binding.letGo(), goBackTo(project.id, before)) } : undefined);
+      const id = stay(wentBack(message), before ? WENT_BACK_S.mine : WENT_BACK_S.others, before ? { label: 'Take that back', run: () => takeBack(before) } : undefined);
       // Later it would take back what somebody has written since. The copy stays in History.
       forget?.();
       forget = before ? onceChanged(script.script, () => withoutButton(id)) : undefined;

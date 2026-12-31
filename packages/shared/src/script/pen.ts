@@ -4,7 +4,7 @@
 // so `takeBack` can undo them wherever things are by then, and whatever others did around them.
 import * as Y from 'yjs';
 import type { ElementType } from '../format/elements';
-import { IdSet, countIds, inBoth, indexOfId, joinIds, lastId, notIn, pushIds, sameIds, sliceIds } from './ids';
+import { IdSet, countIds, inBoth, indexOfId, joinIds, lastId, notIn, partition, pushIds, sameIds, sliceIds } from './ids';
 import { goneIn, goneTogether, isHead, isHeld, isOn, isStart, joinsTo, mapOf, readOff, tookOut, type Line, type Segment } from './layout';
 import { MARKS, isKind, joinRuns, newLineId, pushRun, runsText, sameRuns, sliceRuns, type CharId, type Copy, type IdRun, type MarkName, type Move, type Off, type ScriptDoc, type ScriptLine, type TextRun, type Writing } from './model';
 import { idOf, leftOf, livingBefore } from './place';
@@ -679,8 +679,12 @@ export class Pen {
       const together: Deed[] = [];
       while (i >= 0 && kinds.includes(deeds[i]!.did)) together.push(deeds[i--]!);
       script.forget();
-      if (did === 'write' || did === 'start') this.takeWritingBack(together);
-      else if (did === 'off') this.switchBack(together, deeds.slice(0, i + 1));
+      if (did === 'write' || did === 'start') {
+        this.takeWritingBack(together);
+        // What was written and erased in these deeds does not come back, also when its line is not in the script now.
+        const written = new IdSet(script.copies().first(together.flatMap((deed) => (deed.did === 'write' ? deed.ids : []))));
+        waiting = waiting.map((deed) => this.without(deed, written));
+      } else if (did === 'off') this.switchBack(together, deeds.slice(0, i + 1));
       for (const deed of together) {
         if (deed.did === 'erase') waiting.push(deed);
         else this.takeOneBack(deed);
@@ -696,7 +700,39 @@ export class Pen {
       script.forget();
       this.putBack(ids, runs, true);
     }
+    this.followJoins(deeds);
     this.countAlong(shown);
+  }
+
+  /**
+   * A line that is joined again goes by the letter that it was joined to. When that was erased as well,
+   * and has not come back where it is stored, but in the line above, the line has to follow it there.
+   */
+  private followJoins(deeds: readonly Deed[]): void {
+    const { script } = this;
+    script.forget();
+    for (const deed of deeds) {
+      if (deed.did !== 'off' || !deed.was || !('to' in deed.was)) continue;
+      const segment = script.segmentOf(deed.start);
+      const to = script.living(deed.was.to);
+      if (!segment || !to || !isHead(segment) || !sameOff(readOff(segment.map.get('off')), deed.was)) continue;
+      const { lines } = script.layout();
+      const above = script.segmentOf(to)?.line;
+      if (!above || above !== lines[lines.indexOf(segment.line!) - 1]) continue;
+      this.switchOff(segment.item, { ...deed.was, to });
+      script.forget();
+    }
+  }
+
+  /** Erased text without these characters, which are given by the numbers that they had at first. */
+  private without({ did, ids, runs }: Extract<Deed, { did: 'erase' }>, others: IdSet): Extract<Deed, { did: 'erase' }> {
+    let at = 0;
+    const rest = partition(this.script.copies().first(ids), others).flatMap(({ run, shared }) => {
+      const from = at;
+      at += run[2];
+      return shared ? [] : [{ ids: sliceIds(ids, from, at), runs: sliceRuns(runs, from, at) }];
+    });
+    return { did, ids: joinIds(...rest.map((piece) => piece.ids)), runs: joinRuns(rest) };
   }
 
   /**
@@ -851,22 +887,39 @@ export class Pen {
       if (deed.did !== 'start' || !segment || segment.item !== script.item(deed.start) || !isHead(segment)) return [];
       return [{ deed, segment, ids: segment.line!.ids }];
     });
-    /** Those that go, and what each of them was put in behind. */
-    const goes = new Map(starts.flatMap(({ deed, segment, ids }) => (ids.length ? [] : [[segment, deed.behind] as const])));
-    for (const { deed, segment, ids } of starts) {
-      if (goes.has(segment)) {
-        this.switchOff(segment.item, { gone: [] });
-        continue;
+    /** Those that go. */
+    const goes = new Set(starts.flatMap(({ segment, ids }) => (ids.length ? [] : [segment])));
+    /** What the new line starts that go, and those that somebody has taken out, were put in behind. */
+    const behind = new Map<Segment, CharId | null>();
+    for (const deed of deeds) {
+      const segment = deed.did === 'start' && script.segmentOf(deed.start);
+      if (deed.did === 'start' && segment && (!segment.line || goes.has(segment))) behind.set(segment, deed.behind);
+    }
+    /** The line that a new line start was put in behind, past these. */
+    const lineBehind = (id: CharId | null | undefined): Line | null => {
+      // Somebody can have moved and joined these lines, so that this leads back to where it has been already.
+      for (const passed = new Set<Segment>(); id; ) {
+        const line = this.lineOf(id);
+        const from = line ? line.parts[0]! : script.segmentOf(script.copies().end(id));
+        if (!from || !behind.has(from) || passed.has(from)) return line;
+        passed.add(from);
+        id = behind.get(from);
       }
-      // A line that was split goes together again. A new line that somebody else has written in stays.
-      if (!inBoth(ids, script.stillThere(deed.took)).length) continue;
-      let place = segment.place - 1;
-      while (place >= 0 && (!order[place]!.line || goes.has(order[place]!.line!.parts[0]!))) place--;
-      const above = order[place]?.line;
-      let behind: CharId | null | undefined = deed.behind;
-      let next: Line | null | undefined;
-      while (behind && (next = script.segmentOf(behind)?.line) && goes.has(next.parts[0]!)) behind = goes.get(next.parts[0]!);
-      if (above && behind && next === above) this.switchOff(segment.item, { to: leftOf(above, lengthOf(above)) });
+      return null;
+    };
+    for (const { deed, segment, ids } of starts) {
+      // A line that was split goes together again. A new line that somebody else has written in stays. In one
+      // that is empty now there can still be what is left of a line that had been joined before the split.
+      if (goes.has(segment) ? segment.line!.parts.length > 1 : inBoth(ids, script.stillThere(deed.took)).length) {
+        let place = segment.place - 1;
+        while (place >= 0 && (!order[place]!.line || goes.has(order[place]!.line!.parts[0]!))) place--;
+        const above = order[place]?.line;
+        if (above && above === lineBehind(deed.behind)) {
+          this.switchOff(segment.item, { to: leftOf(above, lengthOf(above)) });
+          continue;
+        }
+      }
+      if (goes.has(segment)) this.switchOff(segment.item, { gone: [] });
     }
   }
 
@@ -909,12 +962,26 @@ export class Pen {
       const from = stretch?.end ?? clock;
       const to = left === item ? at : clock + length;
       const there = left.content instanceof Y.ContentFormat || from >= to ? null : lastId(script.stillThere([[client, from, to - from]]));
-      if (there && script.segmentOf(there)?.line) return there;
+      // Text that was put back beside something can have stood behind this one. It counts where it was at first.
+      if (there && (own || !isKind('returned', client)) && script.segmentOf(there)?.line) return there;
       if (there && own) return null;
       if (stretch) return stretch;
       if (own) origin = left.origin;
     }
     return null;
+  }
+
+  /**
+   * The line that this character is in, or was in when it was erased. When that is not there, because the line
+   * start in front of it has come and gone since, it is the line of what the character was written behind.
+   */
+  private lineOf(id: CharId): Line | null {
+    const { script } = this;
+    const now = script.copies().end(id);
+    const segment = script.segmentOf(now);
+    if (!segment || segment.line) return segment?.line ?? null;
+    const beside = this.besideOf(script.item(now)!, now[1] + 1, new Map()) as CharId | null;
+    return (beside && script.segmentOf(beside)?.line) ?? null;
   }
 
   /**
@@ -936,13 +1003,15 @@ export class Pen {
         const size = item ? Math.min(clock + length, item.id.clock + item.length) - from : 1;
         const away = item?.deleted;
         const segment = away ? script.segmentOf([client, from]) : undefined;
-        const there = segment && (segment.line || this.wentWith(segment, [client, from, size]) || (instead && isEmptied(segment)));
+        const there = segment && (segment.line || this.wentWith(segment, [client, from, size]));
         const lost = instead && segment && !there ? segment : null;
+        // First what it was written behind: the line start that it stands behind can have been put in and joined since.
         const beside = lost && this.besideOf(item!, from, going);
-        const into = lost && !beside ? this.leftFor(lost) : null;
+        const emptied = lost && !beside && isEmptied(lost);
+        const into = lost && !beside && !emptied ? this.leftFor(lost) : null;
         // It is in the script again, but in a line that has been taken out since.
         if (item && !away && !instead && !script.segmentOf([client, from])?.line) all = false;
-        if (away && !there && !beside && !into) all = false;
+        if (away && !there && !beside && !emptied && !into) all = false;
         else if (away) {
           let stretch = beside && 'was' in beside ? beside : stretches[stretches.length - 1];
           const goes = beside ? stretch === beside && 'next' : stretch?.into === into && (into ? 'next' : goesOn(script, stretch.last, stretch.end, item, from));

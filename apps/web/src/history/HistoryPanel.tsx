@@ -5,14 +5,14 @@ import { can, type ProjectDetail, type SnapshotDetail, type SnapshotList, type S
 import { api, errorMessage } from '../api';
 import { Avatar } from '../components/Avatar';
 import { listOf } from '../components/sharing';
-import { docBlocks } from '../editor/blocks';
+import type { OpenScript } from '../editor/collab';
 import { focusAgain } from '../lib/focus';
 import { pagesText } from '../lib/pages';
 import { clockOf, dayOf } from '../lib/time';
-import { bindingOf } from '../editor/sync/binding';
+import type { Side } from './Comparison';
 import { goBackTo } from './goBack';
-import { snapshotLabel, snapshotName, snapshotTitle } from './names';
-import { VersionDialog } from './VersionDialog';
+import { goBackQuestion, snapshotLabel, snapshotName, snapshotTitle } from './names';
+import { CompareDialog, PreviewDialog } from './VersionDialog';
 
 /** So many versions are shown at first, and so many more each time. */
 const PIECE = 50;
@@ -24,6 +24,7 @@ const LISTS: { list: SnapshotList; title: string }[] = [
 
 interface Props {
   project: ProjectDetail;
+  script: OpenScript;
   editor: Editor | null;
   /** The script is there, so versions can be compared with it. */
   loaded: boolean;
@@ -32,12 +33,21 @@ interface Props {
 }
 
 /** A script can have thousands of versions, so the list is not drawn again with every letter that is typed. */
-export const HistoryPanel = memo(Panel, (a, b) => a.project === b.project && a.editor === b.editor && a.loaded === b.loaded && a.refreshKey === b.refreshKey);
+export const HistoryPanel = memo(Panel, (a, b) => a.project === b.project && a.script === b.script && a.editor === b.editor && a.loaded === b.loaded && a.refreshKey === b.refreshKey);
 
 const writtenBy = ({ authors }: SnapshotSummary): string => (authors.length ? `Edited by ${listOf(authors.map(({ name }) => name))}` : 'It is not known who wrote this');
 
+/** Draws the list anew, and what somebody is looking at stays where it is. */
+function inPlace(list: HTMLElement, draw: () => void): void {
+  const { top } = list.getBoundingClientRect();
+  const first = [...list.querySelectorAll('.version')].find((row) => row.getBoundingClientRect().bottom > top);
+  const was = first?.getBoundingClientRect().top;
+  flushSync(draw);
+  if (first?.isConnected) list.scrollTop += first.getBoundingClientRect().top - was!;
+}
+
 function Panel(props: Props) {
-  const { project, editor, loaded } = props;
+  const { project, script, editor, loaded } = props;
   const canName = can(project.myRole, 'name_draft');
   const canRestore = can(project.myRole, 'restore_version');
   const [pages, setPages] = useState<Record<SnapshotList, SnapshotPage> | null>(null);
@@ -47,19 +57,25 @@ function Panel(props: Props) {
   const nameButton = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [compareA, setCompareA] = useState<SnapshotSummary | null>(null);
-  const [dialog, setDialog] = useState<{ mode: 'preview'; a: SnapshotDetail } | { mode: 'compare'; a: SnapshotDetail | 'current'; b: SnapshotDetail | 'current' } | null>(null);
+  const [dialog, setDialog] = useState<{ preview: SnapshotDetail } | { a: Side; b: Side } | null>(null);
 
+  const panel = useRef<HTMLElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   /** How many of each list are shown. */
   const shown = useRef<Record<SnapshotList, number>>({ named: PIECE, others: PIECE });
   /** An older answer does not replace a newer one. */
   const asked = useRef(0);
-  const load = useCallback(async () => {
+  /** `steadily`: nobody has asked for it here, so nothing in the list may move. */
+  const load = useCallback(async (steadily = false) => {
     const turn = ++asked.current;
     setError(null);
     const get = (list: SnapshotList) => api<SnapshotPage>(`/projects/${project.id}/snapshots?list=${list}&limit=${shown.current[list]}`);
     try {
       const [named, others] = await Promise.all([get('named'), get('others')]);
-      if (turn === asked.current) setPages({ named, others });
+      if (turn !== asked.current) return true;
+      const show = () => setPages({ named, others });
+      if (steadily && list.current) inPlace(list.current, show);
+      else show();
       return true;
     } catch (err) {
       if (turn === asked.current) setError(errorMessage(err));
@@ -69,8 +85,9 @@ function Panel(props: Props) {
   useEffect(() => {
     void load();
   }, [load, props.refreshKey]);
+  // The numbers of pages are other ones after somebody has changed the page setup.
+  useEffect(() => script.onLive((message) => void (message.type === 'counted' && load(true))), [script, load]);
 
-  const panel = useRef<HTMLElement>(null);
   /** The last version that was there before somebody asked for older ones. */
   const last = useRef<string | null>(null);
   const showOlder = async (list: SnapshotList) => {
@@ -134,17 +151,30 @@ function Panel(props: Props) {
     });
   };
 
-  const restore = (s: SnapshotSummary, byMouse: boolean) =>
+  /** Asks first. What becomes of the title page is only known from the whole version. */
+  const restore = (s: SnapshotSummary, byMouse: boolean, whole?: SnapshotDetail) =>
     run(async () => {
-      if (!confirm(`Restore ${snapshotLabel(s)}? Everybody in the project gets this version. What is in the script now stays in History, under \u201cBefore restore\u201d.`)) return;
-      setDialog(null);
+      const version = whole ?? (await fetchDetail(s.id));
+      if (!confirm(goBackQuestion(version, script.script.titlePage()))) return;
+      // The window gives the keyboard back to the button that it came from.
+      flushSync(() => setDialog(null));
+      const { activeElement } = document;
+      // Whoever came with the keyboard lets go of the button, so that the message with "Take that back" gets it.
       if (byMouse) editor?.view.focus();
-      if (editor) bindingOf(editor.state)?.letGo();
-      await goBackTo(project.id, s.id);
+      else if (activeElement instanceof HTMLElement) activeElement.blur();
+      script.binding.letGo();
+      try {
+        await goBackTo(project.id, s.id);
+      } catch (err) {
+        focusAgain(activeElement);
+        throw err;
+      }
       await load();
     });
 
-  const currentBlocks = () => (editor ? docBlocks(editor.state.doc).blocks : []);
+  const sideOf = (version: SnapshotDetail): Side => ({ version, lines: version.lines, titlePage: version.titlePage });
+  /** The script as it reads at this moment. */
+  const now = (): Side => ({ version: null, lines: script.script.read(), titlePage: script.script.titlePage() });
   const row = (s: SnapshotSummary) => (
     <div className={`version${compareA?.id === s.id ? ' selected' : ''}`} key={s.id} id={`version-${s.id}`} role="group" aria-label={snapshotName(s)}>
       <div className="row" style={{ gap: 8 }}>
@@ -164,31 +194,34 @@ function Panel(props: Props) {
         </div>
       </div>
       <div className="row version-actions">
-        <button className="btn btn-ghost btn-sm" onClick={() => run(async () => setDialog({ mode: 'preview', a: await fetchDetail(s.id) }))}>
+        <button className="btn btn-ghost btn-sm" onClick={() => run(async () => setDialog({ preview: await fetchDetail(s.id) }))}>
           Preview
         </button>
+        <div className="grow" />
+        {canRestore && (
+          <button className="btn btn-ghost btn-sm" aria-disabled={busy} onClick={(e) => void (busy || restore(s, e.detail > 0))}>
+            Restore
+          </button>
+        )}
+      </div>
+      <div className="row version-actions">
+        <button className="btn btn-ghost btn-sm" disabled={!loaded} onClick={() => run(async () => setDialog({ a: sideOf(await fetchDetail(s.id)), b: now() }))}>
+          Compare with now
+        </button>
         {compareA && compareA.id !== s.id ? (
-          <button className="btn btn-sm" onClick={() => run(async () => { setDialog({ mode: 'compare', a: await fetchDetail(compareA.id), b: await fetchDetail(s.id) }); setCompareA(null); })}>
+          <button className="btn btn-sm" onClick={() => run(async () => { setDialog({ a: sideOf(await fetchDetail(compareA.id)), b: sideOf(await fetchDetail(s.id)) }); setCompareA(null); })}>
             Compare with selected
           </button>
         ) : (
           <button className="btn btn-ghost btn-sm" aria-pressed={compareA?.id === s.id} onClick={() => setCompareA(compareA?.id === s.id ? null : s)}>
-            {compareA?.id === s.id ? 'Selected' : 'Compare…'}
-          </button>
-        )}
-        <button className="btn btn-ghost btn-sm" disabled={!loaded} onClick={() => run(async () => setDialog({ mode: 'compare', a: await fetchDetail(s.id), b: 'current' }))} title="Compare with the script as it is now">
-          vs now
-        </button>
-        <div className="grow" />
-        {canRestore && (
-          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={(e) => restore(s, e.detail > 0)}>
-            Restore
+            {compareA?.id === s.id ? 'Selected' : 'Compare with another…'}
           </button>
         )}
       </div>
     </div>
   );
 
+  const restoring = { canRestore, onRestore: (version: SnapshotDetail, byMouse: boolean) => void restore(version, byMouse, version) };
   return (
     <aside className="comments-panel history-panel" aria-label="Version history" ref={panel}>
       <div className="comments-head">
@@ -218,9 +251,9 @@ function Panel(props: Props) {
         {compareA && <p className="small muted" style={{ marginTop: 8 }}>Comparing from <b>{snapshotLabel(compareA)}</b>. Pick the other version.</p>}
         {error && <p className="error">{error}</p>}
       </div>
-      <div className="comments-list">
+      <div className="comments-list" ref={list}>
         {pages === null && error ? (
-          <button className="btn btn-sm" onClick={load}>
+          <button className="btn btn-sm" onClick={() => void load()}>
             Try again
           </button>
         ) : pages === null ? (
@@ -254,18 +287,8 @@ function Panel(props: Props) {
           })
         )}
       </div>
-      {dialog && (
-        <VersionDialog
-          project={project}
-          mode={dialog.mode}
-          a={dialog.a}
-          b={dialog.mode === 'compare' ? dialog.b : undefined}
-          currentBlocks={currentBlocks}
-          canRestore={canRestore}
-          onRestore={restore}
-          onClose={() => setDialog(null)}
-        />
-      )}
+      {dialog && 'preview' in dialog && <PreviewDialog project={project} version={dialog.preview} {...restoring} onClose={() => setDialog(null)} />}
+      {dialog && 'a' in dialog && <CompareDialog project={project} a={dialog.a} b={dialog.b} {...restoring} onClose={() => setDialog(null)} />}
     </aside>
   );
 }

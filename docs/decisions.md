@@ -16,6 +16,14 @@ Kept short, newest first. Each entry says what was chosen, why, and what was che
 
 **Without the buttons** a link shows no PDF and prints only a sentence. That is a wish and no lock: whoever can read a text can also copy it. The Share window says so, and offers a name across every page.
 
+**A preview is the finished pages** (`sheets()` drawn by `Sheets`), the same ones that the PDF and the printer get, so its number of pages is the number of sheets that one sees. The first three are drawn at once and the rest a moment later. All of them stay in the page with `content-visibility: auto`: only what is near is laid out, and the browser's own search (Ctrl+F) still finds words in the others. In front of the script, Ctrl+F is therefore left to the browser. Checked in Chromium only; a browser that does not know `content-visibility` lays out everything and is slower.
+
+**Fitted to the window.** A window that is too narrow for whole sheets shows them without the white on the left and on the right, so that nothing has to be moved sideways and the letters stay larger. How much is white is read from the format profile.
+
+**Compare** *(replaces the entry in M4)*. Lines are matched by a longest common subsequence found with Hirschberg's method (1975), which needs two rows of numbers instead of a whole table (short scripts still use the table): with 5,000 lines on both sides the table took 99 MB and 420 ms, now it is next to nothing and about 100 ms. Lines at the beginning and at the end that are the same are left out first. Where lines were replaced, those of the same element are compared word by word. Words that only became bold, italic or underlined count as "formatting", with what has changed in words. An underline is a mark of the script, so what was added has a background and dots below it. The title page is compared field by field.
+
+**Printing Compare** puts on paper what one sees, inline or side by side, with the explanation of the colours on top. It is not divided by our pagination, because it is not a script: the browser breaks it between lines.
+
 ## Stage 3: typing and finding your way (Dec 2026)
 
 **When the program writes by itself.** It puts in letters only in answer to a key or a choice of this person, never while a letter is being composed, and never because of what a colleague did. What it puts in (dots, brackets, a suggestion) is one step of its own for Undo. A colleague who is typing at that place stays in front of a bracket that comes by itself.
@@ -219,7 +227,7 @@ A page of zeros in one of Postgres' own lists reads like an empty list, without 
 
 **Two gotchas found by tests.** Postgres `jsonb` reorders object keys, so block comparison uses a canonical key (type, text, sorted marks) instead of `JSON.stringify` of the stored JSON. Node's pooled `Buffer.from(base64)` returns a view with a non-zero byte offset, which the Yjs decoder cannot read; anchors are copied into a fresh `Uint8Array` first.
 
-**Compare** runs in the browser (`apps/web/src/history/diff.ts`): block-level LCS, then word-level LCS inside replaced blocks, rendered inline (one column) or side by side. Added text is underlined and green, removed text struck through and red, so colour is never the only signal.
+**Compare** *(Replaced in Stage 4, see above.)* runs in the browser (`apps/web/src/history/diff.ts`): block-level LCS, then word-level LCS inside replaced blocks, rendered inline (one column) or side by side. Added text is underlined and green, removed text struck through and red, so colour is never the only signal.
 
 **Verified with two browsers:** restoring a draft dated an hour earlier showed the restored text and the notice in both; the pre-restore copy appeared in history; a comment on removed text showed as detached.
 

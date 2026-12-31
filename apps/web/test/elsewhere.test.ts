@@ -59,16 +59,21 @@ describe('what is said when a script was pasted', () => {
     expect(countOf([line('sceneHeading', 'INT. A'), line('sceneHeading', 'INT. B'), line('action', 'x')])).toBe('2 scenes');
     expect(countOf([line('character', 'Nina'), line('character', "NINA (CONT'D)")])).toBe('1 character');
   });
-  it('names the headers of pages that were left out, but not what pages here have by themselves', () => {
+  it('names the headers and the numbers of pages that were left out, but not what pages here have by themselves', () => {
     const rain = Array.from({ length: 20 }, (_, i) => `It rains for the ${i + 1}th hour, and the harbour is empty.\n\n`).join('');
     const paper = (header: string) => `INT. SHED - DAY\n\n${rain}${header}2.\n\n${rain}MARTHA\nI knew\n(MORE)\n\n${header}3.\n\nMARTHA (CONT'D)\nit.\n\n${rain}${header}4.\n\n${rain}`;
     const { ann, at } = open(['1', '']);
     at.paste(paper(''));
-    expect(at.message).toBe('Pasted as a script: 1 scene, 1 character. Paste as plain lines');
+    expect(at.message).toBe('Pasted as a script: 1 scene, 1 character. Left out: the page numbers 2 to 4. Paste as plain lines');
     expect(read(ann)).toHaveLength(1 + 4 * 20 + 2);
     at.paste(paper('BLUE REVISION 3/4/26     '));
-    expect(at.message).toBe('Pasted as a script: 1 scene, 1 character. Left out as page headers: “BLUE REVISION 3/4/26 2.” and 2 more. Paste as plain lines');
-    expect(leftOutOf([`${'The Keeper of the Light '.repeat(3)}7.`])).toBe(' Left out as a page header: “The Keeper of the Light The K…”.');
+    expect(at.message).toBe('Pasted as a script: 1 scene, 1 character. Left out: page headers (“BLUE REVISION 3/4/26 2.” and 2 more). Paste as plain lines');
+    expect(leftOutOf({ headers: [`${'The Keeper of the Light '.repeat(3)}7.`], numbers: ['12A'] })).toBe(' Left out: a page header (“The Keeper of the Light The K…”) and the page number 12A.');
+    const numbers = (...all: string[]) => leftOutOf({ headers: [], numbers: all });
+    expect(numbers('4', '5')).toBe(' Left out: the page numbers 4 and 5.');
+    expect(numbers('4', '5', '5A')).toBe(' Left out: the page numbers 4, 5 and 5A.');
+    expect(numbers('4', '5', '7', '8', '9', '10')).toBe(' Left out: the page numbers 4, 5, 7 and 3 more.');
+    expect(numbers()).toBe('');
   });
   it('has it all in the plain lines, which the button brings', async () => {
     const { ann, at } = open(['1', '']);

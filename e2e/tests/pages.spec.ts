@@ -102,7 +102,7 @@ test('what is easily pushed aside stands on the page where it stands on paper', 
     { element: 'transition', runs: [{ text: 'dissolve to:   ' }] },
     { element: 'centered', runs: [{ text: 'the end  ' }] },
     { element: 'sceneHeading', runs: [{ text: 'int. große straße am fluss hinter dem alten bahnhof von köln, zweiter hof - nacht' }] },
-    { element: 'action', runs: [{ text: 'Она ждёт', marks: ['underline'] }] },
+    { element: 'action', runs: [{ text: 'Она ждёт 雨', marks: ['underline'] }] },
     { element: 'character', runs: [{ text: 'dana' }] },
     { element: 'dialogue', runs: [{ text: speech, marks: ['bold', 'italic', 'underline'] }] },
   ];
@@ -156,14 +156,14 @@ test('what is easily pushed aside stands on the page where it stands on paper', 
     expect(style, sign).toEqual(['400', 'normal', false]);
   }
 
-  // Letters that Courier Prime does not have are underlined in print as well.
+  // Letters that none of our typefaces has are underlined in print as well.
   const underlined = await page.evaluate(() => {
     window.dispatchEvent(new Event('beforeprint'));
     const signs = [...document.querySelectorAll('.print-sheets .underline .sign')].map((sign) => getComputedStyle(sign).textDecorationLine);
     window.dispatchEvent(new Event('afterprint'));
     return signs;
   });
-  expect(underlined).toEqual(Array(7).fill('underline'));
+  expect(underlined).toEqual(['underline']);
   await archive(api, project.id);
   await api.dispose();
 });

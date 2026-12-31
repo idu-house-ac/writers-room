@@ -19,14 +19,25 @@ export function countOf(script: readonly FileLine[]): string {
 }
 
 /**
- * The headers of pages have words of their own, so the message says that they are gone. Page numbers, "(MORE)", "CONTINUED"
- * and the numbers of scenes are not worth a sentence: pages here have them by themselves.
+ * The headers of pages have words of their own, and a number could be a word of the script, so the message says that they are
+ * gone. "(MORE)", "CONTINUED" and the numbers of scenes are not worth a sentence: pages here have them by themselves.
  */
-export function leftOutOf(headers: readonly string[]): string {
-  if (!headers.length) return '';
-  const words = headers.reduce((most, one) => (letters(one) > letters(most) ? one : most));
-  const shown = words.length > MOST_SHOWN ? `${words.slice(0, MOST_SHOWN - 1).trimEnd()}…` : words;
-  return headers.length > 1 ? ` Left out as page headers: “${shown}” and ${headers.length - 1} more.` : ` Left out as a page header: “${shown}”.`;
+export function leftOutOf({ headers, numbers }: Pick<Pasted, 'headers' | 'numbers'>): string {
+  const all: string[] = [];
+  if (headers.length) {
+    const words = headers.reduce((most, one) => (letters(one) > letters(most) ? one : most));
+    const shown = words.length > MOST_SHOWN ? `${words.slice(0, MOST_SHOWN - 1).trimEnd()}…` : words;
+    all.push(headers.length > 1 ? `page headers (“${shown}” and ${headers.length - 1} more)` : `a page header (“${shown}”)`);
+  }
+  if (numbers.length) all.push(numbers.length > 1 ? `the page numbers ${inShort(numbers)}` : `the page number ${numbers[0]}`);
+  return all.length ? ` Left out: ${all.join(' and ')}.` : '';
+}
+/** "2 to 14", or "2, 3, 9 and 4 more" when some of them are missing or stand in another order. */
+function inShort(numbers: readonly string[]): string {
+  const isRow = numbers.length > 2 && numbers.every((one, i) => !i || Number(one) === Number(numbers[i - 1]) + 1);
+  if (isRow) return `${numbers[0]} to ${numbers.at(-1)}`;
+  const shown = numbers.length > 4 ? numbers.slice(0, 3) : numbers.slice(0, -1);
+  return `${shown.join(', ')} and ${numbers.length > 4 ? `${numbers.length - 3} more` : numbers.at(-1)}`;
 }
 const MOST_SHOWN = 30;
 const letters = (text: string) => text.replace(/\P{L}+/gu, '').length;
@@ -61,7 +72,7 @@ interface Messages {
 
 /** `change`: takes the paste back and does this instead, as one step. False when nobody can write here now. `undoKey`: the keys for Undo on this computer. */
 export function tellPasted(pasted: Pasted, open: Pick<OpenScript, 'script' | 'binding' | 'undo'>, change: (work: () => void) => boolean, { stay, withoutButton, close }: Messages, undoKey: string): void {
-  const count = `${countOf(pasted.script)}.${leftOutOf(pasted.headers)}`;
+  const count = `${countOf(pasted.script)}.${leftOutOf(pasted)}`;
   const run = async () => {
     stop();
     if (!change(pasted.other)) return;

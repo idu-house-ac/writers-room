@@ -5,7 +5,7 @@ import type { TitlePage } from '../format/titlePage';
 import { cellsOf, wrapText } from '../format/wrap';
 import { pushRun, runsText, type MarkName, type TextRun } from '../script/runs';
 import { lettersOf, plainSigns } from './clean';
-import { isHeader, paperOf } from './paper';
+import { isHeader, pageNumberOf, paperOf } from './paper';
 import { plainCharacters, shownRuns, TAB, tidyLines, tidyValue, type FileLine, type Left } from './script';
 
 // ---------------------------------------------------------------- writing
@@ -91,9 +91,9 @@ const EXTENSION = /\((?:V\.?\s?O\.?|O\.?\s?S\.?|O\.?\s?C\.?|CONT[’'.]?D?\.?|ON
 const CONTINUED = /\(\s*CONT(?:[’'.]?D|INUED|INUING)?\.?\s*\)/i;
 
 const inCapitals = (text: string) => text === text.toUpperCase() && text !== text.toLowerCase();
-/** "INT. BAR. EVENING." ends with a full stop. In small letters that is a sentence, unless a time of the day stands there. */
+/** "INT. BAR. EVENING." ends with a full stop. In small letters that is a sentence, unless nothing but a time of the day stands there. */
 const STOP = /^(?!EST)[^\p{Ll}]*[^\p{Ll}.]\.$/u;
-const TIME = /\b(?:DAY|NIGHT|MORNING|AFTERNOON|EVENING|NOON|MIDNIGHT|DAWN|DUSK|SUNRISE|SUNSET|LATER|CONTINUOUS)\.$/i;
+const TIME = /[-–—.]\s*(?:DAY|NIGHT|MORNING|AFTERNOON|EVENING|NOON|MIDNIGHT|DAWN|DUSK|SUNRISE|SUNSET|LATER|CONTINUOUS)\.$/i;
 const isHeading = (text: string, asked = false) =>
   text.length < 120 &&
   ((((HEADING.test(text) && inCapitals(text.replace(/\([^()]*\)/g, ''))) || LOOSE_HEADING.test(text)) && (!/[.!?]$/.test(text) || STOP.test(text) || TIME.test(text))) || (asked && HALF_HEADING.test(text)));
@@ -102,11 +102,13 @@ const isHeading = (text: string, asked = false) =>
 function rowsOf(text: string, isNew: (letter: number) => boolean): { rows: Row[]; out: Row['out'] } {
   const lines: { letters: number; words: string; star: boolean; indent: number; above: number; page: number }[] = [];
   let [letters, above] = [0, 0];
+  // Stars in the margin mark what is new in a revision. From some PDFs they come right behind the words.
+  const stars = (text.match(/\S[ \t]\*+[ \t]*$/gm) ?? []).length > 2 ? /\s+\*+$/ : /\s{2,}\*+$/;
   text.split('\f').forEach((page, at) => {
     for (const raw of plainCharacters(page).split('\n')) {
       const line = plainSigns(raw).replaceAll('\t', TAB);
       const all = line.trim().replace(/\s{4,}/g, '   ');
-      const words = all.replace(/\s{2,}\*+$/, '');
+      const words = all.replace(stars, '');
       if (words) lines.push({ letters, words, star: words !== all, indent: line.length - line.trimStart().length, above, page: at });
       above = words ? 0 : above + 1;
       letters += lettersOf(line).length;
@@ -166,6 +168,8 @@ export interface Recognised {
   left: Left[];
   /** The headers of pages among that. They have words of their own. */
   headers: string[];
+  /** The numbers of pages, as "12A". They could be words of the script after all. */
+  numbers: string[];
 }
 
 /** Which marks a letter has. They are counted as `lettersOf` gives them, from the first one of the whole text. */
@@ -193,9 +197,10 @@ export interface HowToRead {
 /** `names`: who already speaks in the script that this is pasted into. */
 export function readPlainText(text: string, names: readonly string[] = [], { asked = false, marksOf = null, isNew = () => false }: HowToRead = {}): Recognised {
   const { rows, out } = rowsOf(text, isNew);
-  // Some programs make a paragraph of each line of a printed page. Then many of them begin in the middle of a sentence.
-  const inside = rows.filter((row, i) => i && row.isNew && /^\p{Ll}/u.test(row.text) && !isEnd(rows[i - 1]!.text) && !inCapitals(rows[i - 1]!.text)).length;
-  if (inside > 2 && inside > rows.length / 8) for (const row of rows) row.isNew = false;
+  // Some programs make a paragraph of each line of a printed page. Then some of them begin in the middle of a sentence,
+  // because there was no room for their first word in the line above.
+  const inside = rows.filter((row, i) => i && row.isNew && /^\p{Ll}/u.test(row.text) && rows[i - 1]!.text.length + row.text.split(' ')[0]!.length > 34 && !isEnd(rows[i - 1]!.text) && !inCapitals(rows[i - 1]!.text)).length;
+  if (inside > rows.length / 15) for (const row of rows) row.isNew = false;
   const inner = rows.slice(1).filter((row) => !row.page);
   const withSpace = inner.filter((row) => row.above).length / Math.max(1, inner.length);
   const isSpoken = (row: Row | undefined): row is Row => row !== undefined && !row.numbered && !isHeading(row.text, asked) && !TRANSITION.test(row.text);
@@ -248,10 +253,14 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
   const lines: FileLine[] = [];
   const left: Left[] = [];
   const headers: string[] = [];
+  const numbers: string[] = [];
   const leave = (all: Row['out']) => {
     for (const one of all) {
       left.push({ ...one, line: lines.length - 1 });
-      if (one.what === 'paper' && isHeader(one.text)) headers.push(one.text);
+      if (one.what !== 'paper') continue;
+      const number = pageNumberOf(one.text);
+      if (number) numbers.push(number);
+      else if (isHeader(one.text)) headers.push(one.text);
     }
   };
   const add = (element: FileLine['element'], row: Row) => lines.push({ element, runs: markedRuns(row.text, row.from, marksOf) });
@@ -329,5 +338,5 @@ export function readPlainText(text: string, names: readonly string[] = [], { ask
     (speeches > 0 && certain === speeches && known.size > 0) ||
     // Name, speech and action stand in three columns.
     (placed && speeches > 0 && rows.some((row, i) => isName[i - 1] && row.indent - margin >= 3));
-  return { lines, isScript: rows.length > 1 && enough, hasHeading: headings > 0 || rows.some((row) => isHeading(row.text, true)), left, headers };
+  return { lines, isScript: rows.length > 1 && enough, hasHeading: headings > 0 || rows.some((row) => isHeading(row.text, true)), left, headers, numbers };
 }

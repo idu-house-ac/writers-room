@@ -75,6 +75,9 @@ describe('text that is pasted from another program', () => {
       expect(lines([[{ text: page.join('\u2028') }]], page.join('\n'))).toEqual(whole);
       // Some programs make a paragraph of each of its lines.
       expect(lines(page.map((text) => [{ text }]), page.join('\n'))).toEqual(whole);
+      // Also when there are only a few.
+      const few = ['MARTHA', 'I never said that it would be easy', 'to find her.', 'TOMAS', 'You did.'];
+      expect(lines(few.map((text) => [{ text }]), few.join('\n'))).toEqual(['character: MARTHA', 'dialogue: I never said that it would be easy to find her.', 'character: TOMAS', 'dialogue: You did.']);
     });
     it('go on where a page ended', () => {
       const cut = ['INT. DINER - NIGHT', 'SARAH', 'They are here again, and I do', '(MORE)', '2.', "SARAH (CONT'D)", 'not know who sent them.'];
@@ -87,10 +90,10 @@ describe('text that is pasted from another program', () => {
     expect(read(lines)).toEqual(['INT. SHED - DAY', '*MARTHA*', 'Not tonight.']);
     expect(script(['Martha']).lines.map(({ element }) => element)).toEqual(['sceneHeading', 'character', 'dialogue']);
   });
-  it('says which words were left out as the headers of pages', () => {
+  it('says which words were left out as the headers and numbers of pages', () => {
     const rain = Array.from({ length: 20 }, (_, i) => `\nIt rains for the ${i + 1}th hour, and the harbour is empty.\n`).join('');
     const text = `INT. SHED - DAY\n${rain}\nTHE KEEPER 3/4/26   2.\n${rain}\nTHE KEEPER 3/4/26   3.\n${rain}\n4.\n${rain}\n5.\n`;
-    expect(pastedText(text.split('\n').map((row) => [{ text: row }]), text, false).read([]).headers).toEqual(['THE KEEPER 3/4/26 2.', 'THE KEEPER 3/4/26 3.']);
+    expect(pastedText(text.split('\n').map((row) => [{ text: row }]), text, false).read([])).toMatchObject({ headers: ['THE KEEPER 3/4/26 2.', 'THE KEEPER 3/4/26 3.'], numbers: ['4', '5'] });
   });
   it('never loses a letter', () => {
     const texts = ['a\tb', '\u00a0', 'İi\nx', '👨\u200d👩\n\u200b', 'x\u2028\n\ny\r\nz', '\n', ' '];

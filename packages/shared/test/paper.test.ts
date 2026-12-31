@@ -34,6 +34,23 @@ describe('words of a script that look like the numbers of pages', () => {
       expect(left, what).toEqual([]);
     }
   });
+  it('sentences that end in a page, a draft or a date, pages apart from each other', () => {
+    const talk = (n: number) => Array.from({ length: n }, () => ['', 'LEO', 'I left it on the boat.', '', 'ADA', 'He always does.']).flat();
+    for (const say of [(n: number) => `Please open your books on page ${n}.`, (n: number) => `He prints draft ${n}.`, (n: number) => `INSERT - DIARY, PAGE ${n}`, (n: number) => `SUPER: 3/4/26, DAY ${n}`, (n: number) => `Clue ${n}`]) {
+      const rows = [1, 2, 3, 4].flatMap((n) => ['', 'MISS HART', say(n), ...talk(8), '', say(n + 10), ...talk(8)]);
+      for (const text of [rows, rows.filter(Boolean)]) {
+        const { left } = read('INT. CLASSROOM - DAY', ...text);
+        expect(left, say(1)).toEqual([]);
+      }
+    }
+  });
+  it('chapters, which begin with 1 on the first page, and a number before a page break that is the last word of a speech', () => {
+    const talk = Array.from({ length: 9 }, () => ['', 'LEO', 'I left it on the boat.', '', 'ADA', 'He always does.']).flat();
+    expect(read('INT. SHED - DAY', '', '1.', ...talk, '', '2.', ...talk, '', '3.', ...talk).left).toEqual([]);
+    const { lines, left } = read('INT. SHED - DAY', ...talk, '', 'LEO', 'I have counted them all and there are exactly', '42.', '\f', 'ADA', 'Lamps?', ...talk);
+    expect(lines).toContain('dialogue: I have counted them all and there are exactly 42.');
+    expect(left).toEqual([]);
+  });
   it('the number of a room at the end of a heading that has a scene number in front', () => {
     expect(read('11 INT. SHED', 'Rain.', '', '12 INT. ROOM 12', 'A bed.', '', '13 INT. ROOM 14', 'No bed.').lines.filter((line) => line.startsWith('scene'))).toEqual(['sceneHeading: INT. SHED', 'sceneHeading: INT. ROOM 12', 'sceneHeading: INT. ROOM 14']);
   });
@@ -50,10 +67,63 @@ describe('what a page needs and a script does not', () => {
       expect(left).toEqual(['paper: 2.', 'paper: 3.']);
     }
   });
+  it('a page number that has come below a name, only when it is the one that is missing', () => {
+    const text = (...middle: string[]) => ['INT. SHED - DAY', ...talk(8), '', '2.', ...talk(8), ...middle, ...talk(8), '', '4.', ...talk(8), '', '5.', ...talk(1)].join('\n');
+    const missing = readPlainText(text('', 'NADIA', '3.', 'We go home.'));
+    expect(inShort(missing.lines).filter((line) => /NADIA|home|: 3/.test(line))).toEqual(['character: NADIA', 'dialogue: We go home.']);
+    expect(missing.left.map((one) => one.text)).toEqual(['2.', '3.', '4.', '5.']);
+    const answers = readPlainText(text('', '3.', ...talk(3), '', 'NADIA', '3.', ...talk(2), '', 'NADIA', '12.'));
+    expect(inShort(answers.lines).filter((line) => /: \d/.test(line))).toEqual(['dialogue: 3.', 'dialogue: 12.']);
+    expect(answers.left.map((one) => one.text)).toEqual(['2.', '3.', '4.', '5.']);
+  });
   it('headers with a date, a draft or the same words, and what is written about them', () => {
     const { lines, left } = readPlainText(['INT. SHED - DAY', ...talk(8), 'THE KEEPER', 'Blue Revision 3/4/26   2.', ...talk(8), 'THE KEEPER', 'Blue Revision 3/4/26   3.', ...talk(8), 'THE KEEPER', 'Blue Revision 3/4/26   4.', ...talk(1)].join('\n'));
     expect(lines).toHaveLength(1 + 3 * 8 * 4 + 4);
     expect(leftOut(left, lines).map(({ text }) => text)).toEqual(['6 lines that look like page numbers, headers of pages or (MORE) were left out: Blue Revision 3/4/26 2., THE KEEPER']);
+  });
+  /** Pages of a script with a header at the top, and perhaps at the foot. The page after the first one begins with a line of action if `isMixed`. */
+  const pagesWith = (header: (page: number) => string[], pages: number, { foot = false, isMixed = false } = {}) => {
+    const flat = talk(8).filter(Boolean);
+    const page = (n: number) => [...(n > 1 ? header(n) : []), ...(isMixed && n === 2 ? ['Rain beats on the roof.'] : []), ...flat, ...(foot ? header(n) : [])];
+    return { text: ['INT. SHED - DAY', ...Array.from({ length: pages }, (_, i) => page(i + 1)).flat()].join('\n'), lines: 1 + pages * flat.length + (isMixed ? 1 : 0) };
+  };
+  it.each<[string, (page: number) => string[], number, Parameters<typeof pagesWith>[2]?]>([
+    ['the title and the number', (n) => [`THE LONG BOAT ${n}.`], 5],
+    ['the same at the top and at the foot', (n) => [`THE LONG BOAT ${n}.`], 5, { foot: true }],
+    ['the number and the title', (n) => [`${n}. The Long Boat`], 5],
+    ['the title in a line above the number', (n) => ['THE LONG BOAT', `${n}.`], 5],
+    ['a revision without a full stop, above a name and once above action', (n) => [`BLUE REVISION ${n}`], 12, { isMixed: true }],
+    ['a revision with a place for its date', (n) => [`Blue Rev. (mm/dd/yy) ${n}.`], 5],
+    ['the month in words', (n) => [`THE LONG BOAT - March 4 2026 ${n}.`], 5],
+    ['the colour changes with the pages', (n) => [`${n % 2 ? 'BLUE' : 'PINK'} REVISION 3/4/26 ${n}.`], 5],
+  ])('headers without page breaks: %s', (_, header, pages, options) => {
+    const { text, lines } = pagesWith(header, pages, options);
+    const now = readPlainText(text);
+    expect(inShort(now.lines).filter((line) => /BOAT|Boat|REVISION|Rev\.|\d$|\d\.$/.test(line))).toEqual([]);
+    expect(now.lines).toHaveLength(lines);
+  });
+  it('numbers that a viewer gives behind a repeated name, two at once and at the edge of the text', () => {
+    const flat = talk(8).filter(Boolean);
+    const text = ['INT. SHED - DAY', '15.', ...flat, '15.', '16.', ...flat, "TOMAS (CONT'D)", '16.', '17.', ...flat, '17.', '18.', ...flat, "MARTHA (CONT'D)", '18.', '19.', 'Rain.'];
+    const { lines, left } = read(...text);
+    expect(lines.filter((line) => /\d\.$/.test(line))).toEqual([]);
+    expect(left.filter((line) => /\d/.test(line))).toEqual(['15.', '15.', '16.', '16.', '17.', '17.', '18.', '18.', '19.'].map((n) => `paper: ${n}`));
+  });
+  it('one number in the middle of a sentence, and one between a repeated name and its speech', () => {
+    expect(read('INT. SHED - DAY', 'MARTHA', 'I never said that it would be', '12.', 'easy to find her.', 'TOMAS', 'You did.')).toEqual({
+      lines: ['sceneHeading: INT. SHED - DAY', 'character: MARTHA', 'dialogue: I never said that it would be easy to find her.', 'character: TOMAS', 'dialogue: You did.'],
+      left: ['paper: 12.'],
+    });
+    expect(read('INT. SHED - DAY', 'MARTHA', 'I waited.', "TOMAS (CONT'D)", '12.', 'You did not.', 'MARTHA', 'I did.').lines).toEqual(['sceneHeading: INT. SHED - DAY', 'character: MARTHA', 'dialogue: I waited.', "character: TOMAS (CONT'D)", 'dialogue: You did not.', 'character: MARTHA', 'dialogue: I did.']);
+    // The same words behind each of them are no header.
+    const { lines } = read('INT. SHED - DAY', ...[2, 3, 4, 5].flatMap((n) => [...talk(8).filter(Boolean), "MARTHA (CONT'D)", `${n}.`, 'What did you do with the key?']));
+    expect(lines.filter((line) => line.endsWith('the key?'))).toHaveLength(4);
+  });
+  it('the stars of a revision, also when they come right behind the words', () => {
+    const { lines, left } = read('INT. SHED - DAY *', '', 'Rain on the roof, and nobody *', 'waits. *', '', 'MARTHA *', 'He is late. *');
+    expect(lines).toEqual(['sceneHeading: INT. SHED - DAY', 'action: Rain on the roof, and nobody waits.', 'character: MARTHA', 'dialogue: He is late.']);
+    expect(left.every((line) => line.startsWith('revision'))).toBe(true);
+    expect(read('INT. SHED - DAY', '', 'Rain. *', '', '* Or snow.').lines).toContain('action: Rain. *');
   });
   it('one number beside (MORE), also when the speech goes on in small letters', () => {
     const rows = ['INT. SHED - DAY', 'MARTHA', 'You came back. I knew you would', '(MORE)', '2.', "MARTHA (CONT'D)", 'come back, whatever they told me.', 'TOMAS', 'The boat was late.', 'MARTHA', 'Go home.'];

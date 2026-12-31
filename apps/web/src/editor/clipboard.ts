@@ -232,8 +232,9 @@ export interface Pasted {
   isScript: boolean;
   /** What it is as a script. */
   script: readonly FileLine[];
-  /** The headers of pages that are not in it. */
+  /** The headers and the numbers of pages that are not in it. */
   headers: readonly string[];
+  numbers: readonly string[];
   /** The lines that it is in now, by their ids. */
   ids: readonly (string | null)[];
   /** Puts the same text in where the caret is, in the other way. */
@@ -272,9 +273,9 @@ export function putInText(page: Page, text: PastedText, profile: FormatProfile, 
   if (isScript) asScript(found!.lines);
   else asLines();
   if (!found || !(isScript || found.hasHeading)) return null;
-  const { lines: script, headers } = isScript ? found : text.read(names, true);
+  const { lines: script, headers, numbers } = isScript ? found : text.read(names, true);
   if (!isScript && !script.some(({ element }) => element === 'sceneHeading')) return null;
-  return { isScript, script, headers, ids: changedWindow(doc, page.state.doc).after.map(({ id }) => id), other: isScript ? asLines : () => asScript(script) };
+  return { isScript, script, headers, numbers, ids: changedWindow(doc, page.state.doc).after.map(({ id }) => id), other: isScript ? asLines : () => asScript(script) };
 }
 
 /**

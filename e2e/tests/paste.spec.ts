@@ -140,7 +140,7 @@ test('the pages of a printed script lose their numbers and headers, and the mess
   await paste(olive);
   const lines = rain.map((line) => `action: ${line}`);
   await olive.reads(withLines(SCRIPT, 'action: Rain.', 'sceneHeading: INT. SHED - DAY', ...lines, ...lines, 'character: NADIA', 'dialogue: I knew that you would come back.', ...lines));
-  await expect(message(olive.page)).toContainText('Pasted as a script: 1 scene, 1 character. Left out as page headers: “BLUE REVISION 3/4/26 2.” and 1 more.');
+  await expect(message(olive.page)).toContainText('Pasted as a script: 1 scene, 1 character. Left out: page headers (“BLUE REVISION 3/4/26 2.” and 1 more).');
 });
 
 test('only the words with Shift, and ordinary text stays as it is', async ({ room }) => {

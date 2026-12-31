@@ -65,8 +65,8 @@ describe('a script that comes as plain text', () => {
 
   it('takes a heading that ends with a full stop', () => {
     const heading = (text: string) => plain(`${text}\n\nMartha drinks.\n\nMARTHA\nAnother.`)[0]![0];
-    for (const text of ['INT. BAR. EVENING.', 'EXT. STREET. DAY.', 'INT. BAR. MORNING.', 'INT. BAR.', 'INT./EXT. MARTHA’S CAR (MOVING). DUSK.', 'Int. The bar - Evening.']) expect(heading(text), text).toBe('sceneHeading');
-    for (const text of ['Int. means that it is inside - always.', 'INT. BAR...', 'INT. BAR?', 'EXT. AND INT. ARE NOT THE SAME!']) expect(heading(text), text).toBe('action');
+    for (const text of ['INT. BAR. EVENING.', 'EXT. STREET. DAY.', 'INT. BAR. MORNING.', 'INT. BAR.', 'INT./EXT. MARTHA’S CAR (MOVING). DUSK.', 'Int. The bar - Evening.', 'Int. The bar - later. Noon.']) expect(heading(text), text).toBe('sceneHeading');
+    for (const text of ['Int. means that it is inside - always.', 'Ext. 12 - best before noon.', 'INT. BAR...', 'INT. BAR?', 'EXT. AND INT. ARE NOT THE SAME!']) expect(heading(text), text).toBe('action');
   });
 
   it('keeps bold and italics on the words that had them, wherever those come to stand', () => {
@@ -91,7 +91,7 @@ describe('a script that comes as plain text', () => {
 
   it('knows who speaks in this script', () => {
     expect(readPlainText('MARTHA\nNot tonight.').isScript).toBe(false);
-    expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')], left: [], headers: [] });
+    expect(readPlainText('MARTHA\nNot tonight.', ['Martha'])).toEqual({ isScript: true, hasHeading: false, lines: [line('character', 'MARTHA'), line('dialogue', 'Not tonight.')], left: [], headers: [], numbers: [] });
   });
 });
 

@@ -78,6 +78,18 @@ describe('the title page', () => {
     page.close();
   });
 
+  it('goes again when somebody takes back that a version with one was restored', async () => {
+    const project = await createProject(ctx, owner.cookie);
+    const [lines, id] = [scenes(1), project.id];
+    const { rows } = await ctx.db.query<{ id: string }>(`insert into snapshots (project_id, lines, content_hash, kind, title_page) values ($1, $2, 'x', 'auto', $3) returning id`, [id, await packLines(lines), ADA]);
+    await send('POST', `/${id}/snapshots/${rows[0]!.id}/restore`);
+    expect(await titlePage(id)).toEqual(ADA);
+    const before = (await versions(id)).find(({ kind }) => kind === 'pre_restore')!;
+    expect((await version(id, before.id)).titlePage).toEqual(EMPTY_TITLE_PAGE);
+    await send('POST', `/${id}/snapshots/${before.id}/restore`);
+    expect(await titlePage(id)).toEqual(EMPTY_TITLE_PAGE);
+  });
+
   it('stays as it is with a version that does not know one', async () => {
     const project = (await send('POST', '', { title: 'Old', formatProfile: 'feature', lines: scenes(1), titlePage: ADA })).json().project as ProjectDetail;
     const { rows } = await ctx.db.query<{ id: string }>(`insert into snapshots (project_id, lines, content_hash, kind) values ($1, $2, 'x', 'auto') returning id`, [project.id, await packLines(scenes(2))]);
@@ -101,7 +113,7 @@ describe('the title page', () => {
     expect(await own({ lines: scenes(1) })).toBe(false);
     expect(await own({ lines: scenes(1), titlePage: null })).toBe(false);
     expect(await own({ lines: scenes(1), titlePage: ADA })).toBe(false);
-    expect(await own({ lines: scenes(1), titlePage: { ...ADA, date: 'May 4' } })).toBe(true);
+    expect(await own({ lines: scenes(1), titlePage: { ...ADA, date: 'May \ud83d4' } })).toBe(true);
     const [kept] = await versions(project.id);
     expect((await version(project.id, kept!.id)).titlePage).toEqual({ ...ADA, date: 'May 4' });
   });

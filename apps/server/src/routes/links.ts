@@ -16,7 +16,7 @@ import { requireAction } from '../permissions';
 import { requireUser } from '../plugins/auth';
 import { Shelf, Together } from '../shelf';
 import { holdPeople } from '../users';
-import { goneSignal, named, sendPdf, watermarkSchema } from './export';
+import { daySchema, goneSignal, named, sendPdf, watermarkSchema } from './export';
 
 const newLinkSchema = z.object({
   reader: z
@@ -169,8 +169,10 @@ export async function readRoutes(app: FastifyInstance, ctx: AppContext) {
 
   // A script that is sent to a whole company is opened by many people in the same minute, and nobody who is writing must notice.
   const answers = new Shelf<Buffer>((answer) => answer.length);
-  const pdfs = new Shelf<{ pdf: Buffer; name: string }>(({ pdf }) => pdf.length);
-  const [reading, making] = [new Together<Buffer>(), new Together<{ pdf: Buffer; name: string }>()];
+  /** Its name has the day in it, by the clock of the reader. */
+  type ReaderPdf = { pdf: Buffer; name: (day?: string) => string };
+  const pdfs = new Shelf<ReaderPdf>(({ pdf }) => pdf.length);
+  const [reading, making] = [new Together<Buffer>(), new Together<ReaderPdf>()];
   const answerTo = async (link: OpenLink): Promise<Buffer> => {
     const mark = markOf(ctx.live, link);
     return (
@@ -203,7 +205,7 @@ export async function readRoutes(app: FastifyInstance, ctx: AppContext) {
       const mark = markOf(ctx.live, link);
       const script = JSON.parse((await answerTo(link)).toString()) as ReadingScript;
       const pdf = await makePdf(script, { watermark: script.watermark });
-      return pdfs.put(link.id, mark, { pdf, name: fileName(script, 'pdf', script.changedAt.slice(0, 10), script.draft) });
+      return pdfs.put(link.id, mark, { pdf, name: (day = script.changedAt.slice(0, 10)) => fileName(script, 'pdf', day, script.draft) });
     };
     const ready = (link: OpenLink) => pdfs.find(link.id, markOf(ctx.live, link));
     const link = await open();
@@ -217,7 +219,7 @@ export async function readRoutes(app: FastifyInstance, ctx: AppContext) {
           return ready(now) ?? make(now);
         }),
       ));
-    return sendPdf(reply, pdf, named('inline', name));
+    return sendPdf(reply, pdf, named('inline', name(daySchema.parse((request.query as { day?: unknown }).day))));
   });
 
   // The page says so itself, once somebody has had it before their eyes for a while. A program that only looks at links does not count.

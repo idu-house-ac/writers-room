@@ -42,6 +42,13 @@ export function dayOf(iso: string, now = Date.now()): string {
 // Made once, because that takes long. History can show thousands of times.
 const clocks = { short: new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }), medium: new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' }) };
 
+/** "2026-12-30", by the clock of whoever is here, for the name of a file. `withTime`: "2026-12-30 16.21". */
+export function fileDay(iso: string | number = Date.now(), withTime = false): string {
+  const at = new Date(iso);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}${withTime ? ` ${two(at.getHours())}.${two(at.getMinutes())}` : ''}`;
+}
+
 /** "14:05" or "2:05 PM", the way it is written in the language of the browser. */
 export const clockOf = (iso: string, seconds = false): string => clocks[seconds ? 'medium' : 'short'].format(new Date(iso));
 

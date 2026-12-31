@@ -5,6 +5,8 @@ import { Choice } from '../components/Choice';
 import { Dialog } from '../components/Dialog';
 import { NOT_IN_IT, notInIt } from '../components/sharing';
 import type { OpenScript, ScriptState } from '../editor/collab';
+import { focusAgain } from '../lib/focus';
+import { fileDay } from '../lib/time';
 import { usePrintable } from '../sheets/print';
 import { makeFile, saveFile } from './save';
 import './files.css';
@@ -35,11 +37,6 @@ function whenStored(script: OpenScript, signal: AbortSignal): Promise<void> {
   });
 }
 
-function today(): string {
-  const now = new Date();
-  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, '0')).join('-');
-}
-
 const nobody = () => () => undefined;
 
 export interface DownloadProps {
@@ -47,7 +44,7 @@ export interface DownloadProps {
   /** The script, when it is open in this page. Without it, everything comes from the server. */
   script: OpenScript | null;
   /** A version from the history instead of the script as it is now. */
-  version: { id: string; name: string } | null;
+  version: { id: string; name: string; createdAt: string } | null;
   /** `done`: what to tell somebody whose file is there. The window is gone by then. */
   onClose: (done?: string) => void;
   /** Leads to the window for the title page, for those who may write one. */
@@ -85,9 +82,12 @@ export function DownloadDialog({ project, script, version, onClose, onTitlePage 
     const timer = setTimeout(() => setLong(true), step === 'making' ? LONG_MS : waited ? STORING_MS.again : STORING_MS.first);
     return () => clearTimeout(timer);
   }, [step, waited]);
+  const isWaiting = step === 'storing' && long && !isOffline;
+  const main = useRef<HTMLButtonElement>(null);
+  // The buttons of the message go away with it, also when one of them was pressed with the keyboard.
   useEffect(() => {
-    if (isOffline && step === 'storing') running.current?.stop.abort();
-  }, [isOffline, step]);
+    if (!isWaiting) focusAgain(main.current);
+  }, [isWaiting]);
 
   /** The script that is open, or the version once it is here. */
   const older = useRef<ScriptFile | null>(null);
@@ -118,7 +118,7 @@ export function DownloadDialog({ project, script, version, onClose, onTitlePage 
       onClose(`The ${isPdf ? 'PDF' : 'file'} is in your downloads: ${name}`);
     };
     const now = open && scriptNow();
-    if (now && kind !== 'pdf') return finish(makeFile(kind, now), fileName(now, kind, today()));
+    if (now && kind !== 'pdf') return finish(makeFile(kind, now), fileName(now, kind, fileDay()));
 
     const stop = new AbortController();
     try {
@@ -132,15 +132,17 @@ export function DownloadDialog({ project, script, version, onClose, onTitlePage 
       }
       running.current = { stop, goOn: () => undefined };
       setStep('making');
+      const day = version ? fileDay(version.createdAt, true) : fileDay();
       const choices = new URLSearchParams({
         format: kind,
+        day,
         titlePage: !isPdf || withTitlePage ? '1' : '0',
         ...(isPdf && sceneNumbers && { sceneNumbers: '1' }),
         ...(isPdf && watermark && { watermark }),
         ...(version && { version: version.id }),
       });
       const { blob, name } = await apiFile(`/projects/${project.id}/export?${choices}`, stop.signal);
-      if (!stop.signal.aborted) finish(blob, name ?? fileName({ title: project.title, titlePage: null }, kind, today(), version?.name));
+      if (!stop.signal.aborted) finish(blob, name ?? fileName({ title: project.title, titlePage: null }, kind, day));
     } catch (err) {
       if (stop.signal.aborted) return;
       // What the server itself says about it is meant for people, unless it does not know either.
@@ -187,6 +189,8 @@ export function DownloadDialog({ project, script, version, onClose, onTitlePage 
               checked={each === kind}
               autoFocus={each === kind}
               onChoose={() => {
+                // Whoever waits for the server chooses something else instead.
+                if (step === 'storing') running.current?.stop.abort();
                 setKind(each);
                 setError(null);
               }}
@@ -226,8 +230,12 @@ export function DownloadDialog({ project, script, version, onClose, onTitlePage 
         )}
         <div role="status">
           {doing && <span className="sr-only">{doing}</span>}
-          {isStopped && <p className="notice">You are offline, so a PDF cannot be made now. The other kinds work, and so does Print.</p>}
-          {step === 'storing' && long && (
+          {isStopped && (
+            <p className="notice">
+              {step === 'storing' ? 'You are offline. The PDF is made as soon as you are connected again.' : 'You are offline, so a PDF cannot be made now.'} The other kinds work, and so does Print.
+            </p>
+          )}
+          {isWaiting && (
             <div className="notice stack">
               <p>The server does not have your last words yet. The PDF would be without them.</p>
               <div className="row wrap">
@@ -251,7 +259,7 @@ export function DownloadDialog({ project, script, version, onClose, onTitlePage 
               Print
             </button>
           )}
-          <button className="btn btn-primary" aria-disabled={step !== null || isStopped}>
+          <button ref={main} className="btn btn-primary" aria-disabled={step !== null || isStopped}>
             {doing ?? 'Download'}
           </button>
         </div>

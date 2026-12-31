@@ -5,7 +5,7 @@ import { getProfile, NO_NAME, runsText, sheets as sheetsOf, type FormatProfile, 
 import { api, ApiError } from '../api';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { pagesText } from '../lib/pages';
-import { shortDay, timeAgo } from '../lib/time';
+import { fileDay, shortDay, timeAgo } from '../lib/time';
 import { isNewVisit, keyIn, loadPlace, loadSize, storePlace, storeSize, storeVisit, type Place } from '../reading/kept';
 import { fit, nextSize, PX_PER_INCH } from '../reading/trim';
 import { usePrintable } from '../sheets/print';
@@ -232,7 +232,7 @@ function Script({ readKey, script }: { readKey: string; script: ReadingScript })
         </div>
         {buttons && sheets.length > 0 && (
           <div className="row">
-            <a className="btn btn-sm" href={`/api/read/${readKey}/pdf`}>
+            <a className="btn btn-sm" href={`/api/read/${readKey}/pdf?day=${fileDay(script.changedAt)}`}>
               Download PDF
             </a>
             <button type="button" className="btn btn-sm" onClick={() => window.print()}>

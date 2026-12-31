@@ -25,12 +25,19 @@ export const watermarkSchema = z
   .string()
   .transform((text) => text.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim())
   .refine((text) => Array.from(text).length <= MOST_WATERMARK, `Use at most ${MOST_WATERMARK} characters for the name across the pages.`);
+/** The day by the clock of whoever gets the file, for its name: here it can be tomorrow already. For a version it has its time as well. */
+export const daySchema = z
+  .string()
+  .regex(/^\d{4}-\d\d-\d\d( \d\d\.\d\d)?$/)
+  .optional()
+  .catch(undefined);
 const choicesSchema = z.object({
   format: z.enum(FILE_KINDS),
   titlePage: yes,
   sceneNumbers: yes,
   watermark: watermarkSchema.optional(),
   version: z.string().optional(),
+  day: daySchema,
 });
 
 /** Until whoever asked for something is gone. */
@@ -61,7 +68,7 @@ export async function exportRoutes(app: FastifyInstance, ctx: AppContext) {
       if (isVersion) await requireAction(ctx.db, id, user.id, 'read_history');
     };
     await mayThey(false);
-    const { format, version, watermark, sceneNumbers, titlePage } = parseBody(choicesSchema, request.query);
+    const { format, version, watermark, sceneNumbers, titlePage, day } = parseBody(choicesSchema, request.query);
     if (version !== undefined) {
       await mayThey(true);
       if (!isId(version)) throw notFound('Version not found.');
@@ -76,11 +83,11 @@ export async function exportRoutes(app: FastifyInstance, ctx: AppContext) {
       if (!rows[0] || (version !== undefined && !snapshot)) throw notFound('Version not found.');
       const { lines, titlePage: page } = snapshot ?? now;
       const whole = { title: rows[0].title, titlePage: page };
-      const versionName = snapshot && (snapshot.detail.name ?? snapshot.detail.createdAt.slice(0, 10));
+      const then = day ?? (snapshot?.detail.createdAt ?? new Date().toISOString()).slice(0, 10);
       return {
         // It has its own title without the title page as well: the name of the project is perhaps only meant for those who write.
         script: { title: titleOf(whole), lines, titlePage: titlePage ? page : null, setup: now.setup },
-        name: named('attachment', fileName(whole, format, new Date().toISOString().slice(0, 10), versionName)),
+        name: named('attachment', fileName(whole, format, then, snapshot && (snapshot.detail.name ?? then))),
       };
     };
 

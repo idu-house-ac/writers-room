@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { clockOf, dayOf, initials, timeAgo, whenOf } from './time';
+import { clockOf, dayOf, fileDay, initials, timeAgo, whenOf } from './time';
 
 describe('timeAgo', () => {
   const now = Date.parse('2026-11-18T12:00:00Z');
@@ -8,6 +8,13 @@ describe('timeAgo', () => {
     expect(timeAgo('2026-11-18T11:45:00Z', now)).toBe('15 min ago');
     expect(timeAgo('2026-11-18T09:00:00Z', now)).toBe('3 h ago');
     expect(timeAgo('2026-11-16T12:00:00Z', now)).toBe('2 d ago');
+  });
+});
+
+describe('the day in the name of a file', () => {
+  it('goes by the clock on the wall', () => {
+    const late = new Date(2026, 11, 3, 23, 5).toISOString();
+    expect([fileDay(late), fileDay(late, true)]).toEqual(['2026-12-03', '2026-12-03 23.05']);
   });
 });
 

@@ -38,14 +38,16 @@ export const TITLE_PAGE_LABELS: Record<TitlePageField, string> = {
 
 const withoutHalf = (text: string) => text.replace(/[\uD800-\uDBFF]$/, '');
 
-/** Without control characters. Of a very long text, only the beginning is looked at. */
+/** Without control characters and halves of signs. Of a very long text, only the beginning is looked at. */
 export const titlePageLetters = (value: string): string =>
   value
     .slice(0, 10_000)
     .replace(/\r\n?|[\u2028\u2029]/g, '\n')
     .replace(/\t/g, ' ')
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g, '');
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g, '')
+    // The database refuses them.
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '');
 
 /**
  * A field as it is stored while somebody types in it: with the space at the end that the next word goes behind, but without

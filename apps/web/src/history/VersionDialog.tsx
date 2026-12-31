@@ -101,7 +101,7 @@ export function PreviewDialog({ project, version, onClose, ...restoring }: { pro
         <DownloadDialog
           project={project}
           script={null}
-          version={{ id: version.id, name: snapshotName(version) }}
+          version={{ id: version.id, name: snapshotName(version), createdAt: version.createdAt }}
           onClose={(file) => {
             setDownloading(false);
             setDone(file ?? null);

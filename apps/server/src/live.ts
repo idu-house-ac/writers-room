@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import { z } from 'zod';
-import { can, countedAs, PAGE_RULES, type LiveMessage, type LiveRefusal, type PageSetup, type Role, type UserSummary } from '@writers-room/shared';
+import { can, countedAs, EMPTY_TITLE_PAGE, PAGE_RULES, type LiveMessage, type LiveRefusal, type PageSetup, type Role, type UserSummary } from '@writers-room/shared';
 import { isUntidy, Pen, SCRIPT_FORMAT, ScriptDoc, tidy } from '@writers-room/shared/script';
 import { CommentKeeper } from './anchors';
 import type { Db } from './db';
@@ -634,11 +634,13 @@ export class LiveScripts {
       const { script, document, setup } = room;
       const stored = () => this.alone(room, () => this.storedNow(room));
       let kept = await stored();
-      const before = await takeSnapshot(this.db, projectId, kept.reading, { kind: 'pre_restore', createdBy: by.id, authors: [...room.authors], setup });
+      // Whoever takes it back wants no title page either when there was none. In other versions null says that nobody had written one yet.
+      const all = (reading: Reading): Reading => ({ ...reading, titlePage: reading.titlePage ?? EMPTY_TITLE_PAGE });
+      const before = await takeSnapshot(this.db, projectId, all(kept.reading), { kind: 'pre_restore', createdBy: by.id, authors: [...room.authors], setup });
       // Somebody may have written on while that was being stored. Nothing is taken out before it is in the history.
       for (let i = 0; i < 10 && kept.changes !== room.changes; i++) {
         kept = await stored();
-        await correctSnapshot(this.db, before!, kept.reading, setup);
+        await correctSnapshot(this.db, before!, all(kept.reading), setup);
       }
       const late = kept.changes === room.changes ? null : readingOf(script);
       await direct.transact(() => {
@@ -646,7 +648,7 @@ export class LiveScripts {
         if (titlePage) script.setTitlePage(titlePage);
       });
       Object.assign(room, { versioned: room.changes, versionAt: Date.now(), authors: new Set(), since: new Set() } satisfies Partial<Room>);
-      if (late) await correctSnapshot(this.db, before!, late, setup).catch((error: unknown) => this.opts.log(`The last words before going back in project ${projectId} are not in the history`, error));
+      if (late) await correctSnapshot(this.db, before!, all(late), setup).catch((error: unknown) => this.opts.log(`The last words before going back in project ${projectId} are not in the history`, error));
       await this.alone(room, () => this.write(room));
       await this.lookAfterComments(room);
       document.flush();

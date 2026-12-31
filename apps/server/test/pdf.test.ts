@@ -266,6 +266,19 @@ describe('downloading a script', () => {
     for (const wrong of [await versionOf(other.id), 'abc', '']) expect((await get(`format=pdf&version=${wrong}`)).statusCode).toBe(404);
   });
 
+  it('is named by the day that it is for whoever gets it', async () => {
+    const plain = (await ctx.app.inject({ method: 'POST', url: '/api/projects', headers: { cookie: owner.cookie }, payload: { title: 'Plain', formatProfile: 'feature' } })).json().project as ProjectDetail;
+    const { rows } = await ctx.db.query<{ id: string }>(`insert into snapshots (project_id, content, content_hash, kind, created_at) values ($1, '[]', 'x', 'auto', '2026-12-31T00:21:28Z') returning id`, [plain.id]);
+    const nameOf = async (query: string) => {
+      const res = await ctx.app.inject({ url: `/api/projects/${plain.id}/export?format=pdf&${query}`, headers: { cookie: owner.cookie } });
+      return /filename="([^"]*)"/.exec(res.headers['content-disposition'] as string)![1];
+    };
+    expect(await nameOf('day=2026-12-30')).toBe('Plain - 2026-12-30.pdf');
+    expect(await nameOf(`day=2026-12-30%2016.21&version=${rows[0]!.id}`)).toBe('Plain - 2026-12-30 16.21.pdf');
+    expect(await nameOf(`version=${rows[0]!.id}`)).toBe('Plain - 2026-12-31.pdf');
+    expect(await nameOf('day=..%2F..%2Fetc')).toBe(`Plain - ${new Date().toISOString().slice(0, 10)}.pdf`);
+  });
+
   it('says what is wrong with what was asked for', async () => {
     expect((await get('format=doc')).statusCode).toBe(400);
     const long = await get(`format=pdf&watermark=${'x'.repeat(61)}`);
